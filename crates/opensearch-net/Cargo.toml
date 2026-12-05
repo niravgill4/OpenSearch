@@ -1,0 +1,24 @@
+[package]
+name = "opensearch-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hardened rustls networking, DoH/ODoH, tracker blocker, FPI, and per-tab Tor stream isolation"
+
+[dependencies]
+opensearch-crawler = { path = "../opensearch-crawler" }
+opensearch-index = { path = "../opensearch-index" }
+opensearch-vault = { path = "../opensearch-vault" }
+aho-corasick.workspace = true
+arti-client.workspace = true
+bincode.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+zeroize.workspace = true

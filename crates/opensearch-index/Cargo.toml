@@ -1,0 +1,16 @@
+[package]
+name = "opensearch-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sub-5ms local inverted index, FST lexicon, and encrypted vault persistence"
+
+[dependencies]
+opensearch-vault = { path = "../opensearch-vault" }
+fst.workspace = true
+roaring.workspace = true
+serde.workspace = true
+bincode.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+rand.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "opensearch-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CPU/iGPU-optimized local AI: SQ8 vector index, Hybrid RRF search, and prompt-isolated RAG"
+
+[dependencies]
+opensearch-vault = { path = "../opensearch-vault" }
+opensearch-index = { path = "../opensearch-index" }
+opensearch-ranker = { path = "../opensearch-ranker" }
+bincode.workspace = true
+blake3.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

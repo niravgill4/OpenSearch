@@ -1,0 +1,26 @@
+[package]
+name = "opensearch-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windows-sandboxed multi-tab browser with Google-style search UI and pure-Rust renderer"
+
+[dependencies]
+opensearch-vault = { path = "../opensearch-vault" }
+opensearch-index = { path = "../opensearch-index" }
+opensearch-ranker = { path = "../opensearch-ranker" }
+opensearch-crawler = { path = "../opensearch-crawler" }
+opensearch-net = { path = "../opensearch-net" }
+opensearch-ipc = { path = "../opensearch-ipc" }
+opensearch-ai = { path = "../opensearch-ai" }
+eframe.workspace = true
+wry.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

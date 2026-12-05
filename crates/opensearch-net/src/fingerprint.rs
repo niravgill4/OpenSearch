@@ -1,0 +1,151 @@
+/// Anti-fingerprinting security levels modeled after Tor Browser's Security Slider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityLevel {
+    /// WebRTC relay-only, spoofed hardwareConcurrency/deviceMemory, disabled getBattery, Canvas noise.
+    Standard,
+    /// Standard + blocks WebGL, AudioContext fingerprinting, and navigator.sendBeacon.
+    Safer,
+    /// Safer + disables external JavaScript/WASM execution (renders external sites scriptless).
+    Safest,
+}
+
+impl SecurityLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Safer => "Safer",
+            Self::Safest => "Safest",
+        }
+    }
+}
+
+/// Standardized anti-fingerprinting configuration and preload hardening script.
+pub struct FingerprintShield;
+
+impl FingerprintShield {
+    /// Uniform `User-Agent` shared by all OpenSearch browser & crawler sessions.
+    pub const STANDARD_USER_AGENT: &'static str =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) OpenSearch/0.1";
+
+    /// Uniform `Accept-Language` header.
+    pub const STANDARD_ACCEPT_LANGUAGE: &'static str = "en-US,en;q=0.9";
+
+    /// Generates a pre-document JavaScript hardening script for `Standard` level.
+    pub fn preload_hardening_js(session_seed: u32) -> String {
+        Self::preload_hardening_js_with_level(session_seed, SecurityLevel::Standard)
+    }
+
+    /// Generates a pre-document JavaScript hardening script tailored to `level`.
+    pub fn preload_hardening_js_with_level(session_seed: u32, level: SecurityLevel) -> String {
+        let extra_safer = if matches!(level, SecurityLevel::Safer | SecurityLevel::Safest) {
+            r#"
+  const blockCtor = (name) => {
+    if (typeof window[name] !== 'undefined') {
+      window[name] = function() { throw new DOMException('Blocked by OpenSearch Security Level', 'SecurityError'); };
+    }
+  };
+  blockCtor('AudioContext');
+  blockCtor('webkitAudioContext');
+  blockCtor('OfflineAudioContext');
+  if (typeof HTMLCanvasElement !== 'undefined') {
+    const origGetCtx = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(type, ...rest) {
+      if (typeof type === 'string' && type.toLowerCase().includes('webgl')) {
+        return null;
+      }
+      return origGetCtx.apply(this, [type, ...rest]);
+    };
+  }
+  if ('sendBeacon' in navigator) {
+    navigator.sendBeacon = () => false;
+  }
+"#
+        } else {
+            ""
+        };
+
+        format!(
+            r#"(() => {{
+  'use strict';
+  const defineConst = (obj, prop, val) => {{
+    try {{ Object.defineProperty(obj, prop, {{ get: () => val, configurable: false }}); }} catch (_) {{}}
+  }};
+  defineConst(navigator, 'hardwareConcurrency', 4);
+  defineConst(navigator, 'deviceMemory', 8);
+  defineConst(navigator, 'doNotTrack', '1');
+  if ('getBattery' in navigator) {{
+    navigator.getBattery = () => Promise.reject(new DOMException('Disabled', 'NotAllowedError'));
+  }}
+  if (typeof RTCPeerConnection !== 'undefined') {{
+    const OrigRTC = RTCPeerConnection;
+    window.RTCPeerConnection = function(cfg, ...rest) {{
+      const safeCfg = Object.assign({{}}, cfg, {{ iceTransportPolicy: 'relay' }});
+      return new OrigRTC(safeCfg, ...rest);
+    }};
+  }}
+  const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+  HTMLCanvasElement.prototype.toDataURL = function(...args) {{
+    const ctx = this.getContext('2d');
+    if (ctx && this.width > 0 && this.height > 0) {{
+      try {{
+        const img = ctx.getImageData(0, 0, 1, 1);
+        img.data[0] = (img.data[0] ^ ({session_seed} & 1)) & 0xFF;
+        ctx.putImageData(img, 0, 0);
+      }} catch (_) {{}}
+    }}
+    return origToDataURL.apply(this, args);
+  }};
+  // Per-session farbling (ClientRects, TextMetrics, Timezone -> UTC)
+  const eps = (({session_seed} % 7) + 1) * 0.0001;
+  if (typeof Element !== 'undefined') {{
+    const origRect = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function() {{
+      const r = origRect.apply(this, arguments);
+      return new DOMRect(r.x + eps, r.y + eps, r.width + eps, r.height + eps);
+    }};
+  }}
+  if (typeof CanvasRenderingContext2D !== 'undefined') {{
+    const origMeasure = CanvasRenderingContext2D.prototype.measureText;
+    CanvasRenderingContext2D.prototype.measureText = function(txt) {{
+      const m = origMeasure.apply(this, arguments);
+      try {{ Object.defineProperty(m, 'width', {{ value: m.width + eps }}); }} catch (_) {{}}
+      return m;
+    }};
+  }}
+  if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {{
+    const origResolved = Intl.DateTimeFormat.prototype.resolvedOptions;
+    Intl.DateTimeFormat.prototype.resolvedOptions = function() {{
+      const opts = origResolved.apply(this, arguments);
+      opts.timeZone = 'UTC';
+      return opts;
+    }};
+  }}
+  // Ad & popup blocker: kill window.open() popups/popunders and hide common ad containers.
+  window.open = () => null;
+  const hideAds = () => {{
+    if (document.getElementById('opensearch-adblock-style')) return;
+    const style = document.createElement('style');
+    style.id = 'opensearch-adblock-style';
+    style.textContent = [
+      'ins.adsbygoogle',
+      '[data-ad-slot]',
+      '[data-google-query-id]',
+      '[id^="google_ads_"]',
+      '[id^="div-gpt-ad"]',
+      'iframe[src*="doubleclick.net"]',
+      'iframe[src*="googlesyndication.com"]',
+      '.adsbygoogle',
+      '.ad-banner',
+      '.ad-container'
+    ].join(',') + ' {{ display: none !important; visibility: hidden !important; }}';
+    (document.head || document.documentElement)?.appendChild(style);
+  }};
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', hideAds, {{ once: true }});
+  }} else {{
+    hideAds();
+  }}{extra_safer}
+}})();"#
+        )
+    }
+}

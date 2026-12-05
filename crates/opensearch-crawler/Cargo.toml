@@ -1,0 +1,18 @@
+[package]
+name = "opensearch-crawler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Async polite web crawler, HTML/local-file extractor, and SimHash deduplicator"
+
+[dependencies]
+opensearch-index = { path = "../opensearch-index" }
+blake3.workspace = true
+tokio.workspace = true
+url.workspace = true
+scraper.workspace = true
+reqwest.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+opensearch-ranker = { path = "../opensearch-ranker" }

@@ -1,0 +1,10 @@
+target/
+video/node_modules/
+video/out/
+video/.remotion/
+*.osvault
+*.key
+*.exe
+*.dll
+.DS_Store
+Thumbs.db

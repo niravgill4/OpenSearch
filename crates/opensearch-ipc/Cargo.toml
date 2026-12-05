@@ -1,0 +1,12 @@
+[package]
+name = "opensearch-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Length-prefixed binary IPC framing between OpenSearch Broker and sandboxed tab workers"
+
+[dependencies]
+bincode.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

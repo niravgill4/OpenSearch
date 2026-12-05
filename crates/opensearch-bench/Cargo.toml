@@ -1,0 +1,17 @@
+[package]
+name = "opensearch-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Adversarial security audit, fuzz-style stress tests, and performance gates for OpenSearch"
+
+[dependencies]
+opensearch-vault = { path = "../opensearch-vault" }
+opensearch-index = { path = "../opensearch-index" }
+opensearch-ranker = { path = "../opensearch-ranker" }
+opensearch-crawler = { path = "../opensearch-crawler" }
+opensearch-net = { path = "../opensearch-net" }
+opensearch-ipc = { path = "../opensearch-ipc" }
+opensearch-browser = { path = "../opensearch-browser" }
+opensearch-ai = { path = "../opensearch-ai" }
+rand.workspace = true

@@ -1,0 +1,14 @@
+[package]
+name = "opensearch-ranker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Google-style query parser, BM25F, CSR PageRank, and multi-signal ranker"
+
+[dependencies]
+opensearch-index = { path = "../opensearch-index" }
+roaring.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+opensearch-vault = { path = "../opensearch-vault" }
