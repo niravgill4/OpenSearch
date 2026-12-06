@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#131722"/>
+      <stop offset="100%" stop-color="#0B0E14"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="120" y1="96" x2="392" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="innerGlow" x1="160" y1="140" x2="320" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App Icon Base -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)" stroke="#222838" stroke-width="4"/>
+
+  <!-- Subtle Outer Onion / Cascade Layer Ring -->
+  <circle cx="232" cy="232" r="146" stroke="#1E293B" stroke-width="6" stroke-dasharray="16 12"/>
+
+  <!-- Precision Search Lens -->
+  <circle cx="232" cy="232" r="106" fill="url(#innerGlow)" stroke="url(#ringGrad)" stroke-width="26"/>
+
+  <!-- Search Handle (45 deg) -->
+  <path d="M312 312 L396 396" stroke="url(#ringGrad)" stroke-width="32" stroke-linecap="round"/>
+
+  <!-- Inner Cryptographic Shield / Prism Core -->
+  <path
+    d="M232 174 L276 194 V234 C276 263 257 284 232 294 C207 284 188 263 188 234 V194 L232 174 Z"
+    fill="#0B0E14"
+    stroke="#F1F5F9"
+    stroke-width="10"
+    stroke-linejoin="round"
+  />
+
+  <!-- Core Verification Node -->
+  <circle cx="232" cy="232" r="14" fill="#34D399"/>
+</svg>

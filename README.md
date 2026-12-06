@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/opensearch-social-preview.png" alt="OpenSearch Logo & Banner" width="840" />
+</p>
+
 # OpenSearch
 
 **Local-first encrypted search engine, post-quantum vault, and Tor-isolated privacy browser built in Rust.**
