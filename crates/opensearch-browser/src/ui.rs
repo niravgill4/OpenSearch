@@ -27,18 +27,18 @@ use crate::broker::BrowserBroker;
 use crate::renderer::RenderTree;
 use crate::search_page::{
     normalize_snippet, render_home_html, render_local_file_html, render_scriptless_page_html,
-    render_serp_html, ImageResult,
+    render_serp_html, render_welcome_html, ImageResult,
 };
 
-// OpenSearch Obsidian-Glass Palette (Safari + Opera GX + Comet synthesis)
-const BG_TABSTRIP: Color32 = Color32::from_rgb(11, 14, 20);     // #0B0E14 deep obsidian
-const BG_TOOLBAR: Color32 = Color32::from_rgb(19, 23, 34);      // #131722 elevated surface
-const BG_OMNIBOX: Color32 = Color32::from_rgb(15, 19, 28);      // #0F131C recessed pill
-const BG_HOVER: Color32 = Color32::from_rgb(29, 35, 51);        // #1D2333 crisp hover
-const HAIRLINE: Color32 = Color32::from_rgb(34, 40, 56);        // #222838 subtle 1px border
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 249); // #F1F5F9 crisp slate-white
-const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);   // #94A3B8 calm secondary
-const GOOGLE_BLUE: Color32 = Color32::from_rgb(56, 189, 248);   // #38BDF8 precision cyan accent
+// OpenSearch Studio Obsidian Palette (Plane 0 -> Plane 1 -> Plane 2)
+const BG_TABSTRIP: Color32 = Color32::from_rgb(9, 10, 13);      // #090A0D Plane 0 base
+const BG_TOOLBAR: Color32 = Color32::from_rgb(17, 19, 25);      // #111319 Plane 1 elevated
+const BG_OMNIBOX: Color32 = Color32::from_rgb(9, 10, 13);       // #090A0D recessed input
+const BG_HOVER: Color32 = Color32::from_rgb(26, 29, 39);        // #1A1D27 crisp hover
+const HAIRLINE: Color32 = Color32::from_rgb(34, 38, 48);        // #222630 1px border
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(250, 250, 250); // #FAFAFA high contrast
+const TEXT_MUTED: Color32 = Color32::from_rgb(161, 161, 170);   // #A1A1AA calm secondary
+const GOOGLE_BLUE: Color32 = Color32::from_rgb(56, 189, 248);   // #38BDF8 precision cyan
 const GOOGLE_GREEN: Color32 = Color32::from_rgb(52, 211, 153);  // #34D399 emerald verified
 const TOR_AMBER: Color32 = Color32::from_rgb(251, 191, 36);     // #FBBF24 tor amber
 const ERROR_RED: Color32 = Color32::from_rgb(251, 113, 133);    // #FB7185 rose alert
@@ -108,6 +108,7 @@ pub struct OpenSearchApp {
     folder_input: String,
     crawl_url_input: String,
     show_index_panel: bool,
+    show_privacy_panel: bool,
     web_fallback_enabled: bool,
     tor_default: bool,
     security_level: SecurityLevel,
@@ -124,6 +125,11 @@ pub struct OpenSearchApp {
     bg_search_rx: Receiver<BgSearchPayload>,
     search_seq: u64,
     bg_search_pending: bool,
+    bg_img_tx: Sender<(u64, String, Vec<ImageResult>)>,
+    bg_img_rx: Receiver<(u64, String, Vec<ImageResult>)>,
+    img_seq: u64,
+    bg_img_pending: bool,
+    onboard_marker_path: PathBuf,
     safest_html_cache: HashMap<String, String>,
     ui_error: Option<String>,
     status_line: String,
@@ -165,18 +171,31 @@ impl OpenSearchApp {
             .map(|p| p.socks5_addr())
             .unwrap_or_else(|| "127.0.0.1:9050".to_string());
 
-        let broker = BrowserBroker::new(index, tor_addr);
+        let mut broker = BrowserBroker::new(index, tor_addr);
         let embedder = LocalHashEmbedder::default();
         let vec_index = Sq8VectorIndex::new(embedder.dim());
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let vault_path = cwd.join("opensearch.osvault");
         let device_key_path = cwd.join("opensearch.device.key");
+        let onboard_marker_path = cwd.join(".opensearch.onboarded");
         let device_secret = load_or_create_device_secret(&device_key_path).ok();
         let session_dir =
             std::env::temp_dir().join(format!("opensearch_session_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&session_dir);
         let (ipc_tx, ipc_rx) = mpsc::channel();
         let (bg_search_tx, bg_search_rx) = mpsc::channel();
+        let (bg_img_tx, bg_img_rx) = mpsc::channel();
+
+        let first_run = !onboard_marker_path.exists();
+        let initial_omnibox = if first_run {
+            if let Some(tab) = broker.tabs.first_mut() {
+                tab.url = "opensearch://welcome".to_string();
+                tab.title = "Welcome (Beta)".to_string();
+            }
+            "opensearch://welcome".to_string()
+        } else {
+            String::new()
+        };
 
         Self {
             broker,
@@ -198,10 +217,11 @@ impl OpenSearchApp {
             vault_passphrase: String::new(),
             vault_unlocked: false,
             show_vault_panel: false,
-            omnibox: String::new(),
+            omnibox: initial_omnibox,
             folder_input: cwd.display().to_string(),
             crawl_url_input: "https://en.wikipedia.org/wiki/Rust_(programming_language)".to_string(),
             show_index_panel: false,
+            show_privacy_panel: false,
             web_fallback_enabled: true,
             tor_default: false,
             security_level: SecurityLevel::Safer,
@@ -218,6 +238,11 @@ impl OpenSearchApp {
             bg_search_rx,
             search_seq: 0,
             bg_search_pending: false,
+            bg_img_tx,
+            bg_img_rx,
+            img_seq: 0,
+            bg_img_pending: false,
+            onboard_marker_path,
             safest_html_cache: HashMap::new(),
             ui_error: None,
             status_line: "Shielded (Per-Tab Isolation + DoH + Subresource Block)".to_string(),
@@ -254,15 +279,15 @@ impl OpenSearchApp {
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MUTED);
         visuals.widgets.noninteractive.rounding = Rounding::same(8.0);
 
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(26, 31, 46);
-        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(26, 31, 46);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(20, 23, 31);
+        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(20, 23, 31);
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
         visuals.widgets.inactive.rounding = Rounding::same(8.0);
 
         visuals.widgets.hovered.bg_fill = BG_HOVER;
         visuals.widgets.hovered.weak_bg_fill = BG_HOVER;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(56, 68, 92));
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(52, 58, 74));
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
         visuals.widgets.hovered.rounding = Rounding::same(8.0);
 
@@ -301,6 +326,15 @@ impl OpenSearchApp {
         self.bump_rev();
     }
 
+    fn go_welcome(&mut self) {
+        self.last_serp = None;
+        self.last_overview = None;
+        self.ui_error = None;
+        self.omnibox = "opensearch://welcome".to_string();
+        self.push_history("opensearch://welcome", "Welcome (Beta)");
+        self.bump_rev();
+    }
+
     fn navigate_back(&mut self) {
         let target = {
             let tab = &mut self.broker.tabs[self.broker.active_tab];
@@ -326,7 +360,16 @@ impl OpenSearchApp {
     }
 
     fn restore_url(&mut self, url: &str) {
-        if url == "opensearch://home" {
+        if url == "opensearch://welcome" {
+            self.last_serp = None;
+            self.last_overview = None;
+            self.omnibox = "opensearch://welcome".to_string();
+            if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
+                tab.url = url.to_string();
+                tab.title = "Welcome (Beta)".to_string();
+            }
+            self.bump_rev();
+        } else if url == "opensearch://home" {
             self.last_serp = None;
             self.last_overview = None;
             self.omnibox.clear();
@@ -513,220 +556,102 @@ impl OpenSearchApp {
         }
     }
 
-    fn fetch_ddg_page(
-        &mut self,
-        query: &str,
-        form_params: Option<&[(String, String)]>,
-    ) -> Result<(Vec<SearchResult>, Option<Vec<(String, String)>>), String> {
-        let html_body = if let Some(params) = form_params {
-            let qs: String = url::form_urlencoded::Serializer::new(String::new())
-                .extend_pairs(params.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-                .finish();
-            let page_url = format!("https://html.duckduckgo.com/html/?{qs}");
-            self.fetch_via_active_client(&page_url, "search")?
-        } else {
-            let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-            let ddg_url = format!("https://html.duckduckgo.com/html/?q={encoded}");
-            self.fetch_via_active_client(&ddg_url, "search")?
-        };
+    fn active_client_for(&mut self, scope: &str) -> (ShieldedClient, String) {
+        let active = self.broker.active_tab;
+        let routing = self.broker.tabs[active].routing;
+        let tab_id = self.broker.tabs[active].id;
 
-        let doc = Html::parse_document(&html_body);
-        let result_sel = Selector::parse(".result").unwrap();
-        let title_sel = Selector::parse("a.result__a").unwrap();
-        let snippet_sel = Selector::parse(".result__snippet").unwrap();
-        let next_form_sel = Selector::parse(".nav-link form input[type='hidden']").unwrap();
-
-        let next_params: Vec<(String, String)> = doc
-            .select(&next_form_sel)
-            .filter_map(|inp| {
-                let name = inp.value().attr("name")?.to_string();
-                let val = inp.value().attr("value").unwrap_or("").to_string();
-                Some((name, val))
-            })
-            .collect();
-        let next_form = if next_params.is_empty() {
-            None
-        } else {
-            Some(next_params)
-        };
-
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-
-        let mut web_hits = Vec::new();
-        let mut idx = self.broker.index.write().unwrap();
-
-        for (rank, el) in doc.select(&result_sel).take(20).enumerate() {
-            let Some(a) = el.select(&title_sel).next() else {
-                continue;
-            };
-            let title = normalize_snippet(&a.text().collect::<String>());
-            let raw_href = a.value().attr("href").unwrap_or("");
-            let final_url = extract_ddg_target_url(raw_href);
-            if title.is_empty() || !final_url.starts_with("http") {
-                continue;
+        if routing == TabRoutingMode::TorIsolated {
+            if let Some(ref tor) = self.tor_proxy {
+                tor.trigger_bootstrap();
             }
-            let snippet = el
-                .select(&snippet_sel)
-                .next()
-                .map(|s| normalize_snippet(&s.text().collect::<String>()))
-                .unwrap_or_default();
-
-            let domain = url::Url::parse(&final_url)
-                .ok()
-                .and_then(|u| u.host_str().map(|h| h.to_string()))
-                .unwrap_or_default();
-
-            let doc_id = if !self
-                .dedup
-                .is_duplicate_and_record(&format!("{final_url} {snippet}"))
-            {
-                let id = idx.add_document(DocumentInput {
-                    url: final_url.clone(),
-                    domain,
-                    title: title.clone(),
-                    headings: String::new(),
-                    anchor_text: String::new(),
-                    body: format!("{title}. {snippet}"),
-                    filetype: "html".to_string(),
-                    timestamp_unix: ts,
-                });
-                let emb = self.embedder.embed(&format!("{title} {snippet}"));
-                let _ = self.vec_index.insert(id, &emb);
-                id
-            } else {
-                rank as u32
-            };
-
-            web_hits.push(SearchResult {
-                doc_id,
-                url: final_url,
-                title,
-                snippet,
-                score: 100.0 - rank as f32,
-            });
         }
-        let _ = idx.commit_lexicon();
 
-        Ok((web_hits, next_form))
+        let socks_addr = match routing {
+            TabRoutingMode::DirectShielded => self
+                .direct_proxy
+                .as_ref()
+                .map(|p| p.socks5_addr())
+                .unwrap_or_default(),
+            TabRoutingMode::TorIsolated => self.broker.tor_socks_addr.clone(),
+        };
+
+        let isolation_id = format!("{scope}-{tab_id}");
+        if !socks_addr.is_empty() {
+            let cache_key = format!("{socks_addr}|{isolation_id}");
+            if !self.cached_clients.contains_key(&cache_key) {
+                if let Ok(new_client) = ShieldedClient::new(
+                    RoutingPolicy::TorIsolated {
+                        socks5_addr: socks_addr.clone(),
+                        isolation_id: isolation_id.clone(),
+                    },
+                    (*self.blocker).clone(),
+                    "https://1.1.1.1/dns-query",
+                ) {
+                    self.cached_clients.insert(cache_key.clone(), new_client);
+                }
+            }
+            if let Some(c) = self.cached_clients.get(&cache_key) {
+                return (c.clone(), isolation_id);
+            }
+        }
+        (self.broker.direct_client.clone(), isolation_id)
     }
 
-    fn fetch_live_images(&mut self, query: &str) -> Vec<ImageResult> {
+    fn spawn_bg_images_fetch(&mut self, query: &str) {
         if self.is_offline_locked() || !self.web_fallback_enabled {
-            return Vec::new();
+            return;
         }
-        let mut images = Vec::new();
         let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        let (client, isolation_id) = self.active_client_for("img");
+        let tx = self.bg_img_tx.clone();
+        self.img_seq = self.img_seq.wrapping_add(1);
+        let seq = self.img_seq;
+        let q_owned = query.to_string();
+        self.bg_img_pending = true;
 
-        let ddg_home = format!("https://duckduckgo.com/?q={encoded}");
-        if let Ok(html) = self.fetch_via_active_client(&ddg_home, "img") {
-            if let Some(vqd) = extract_vqd(&html) {
-                let ijs_url = format!(
-                    "https://duckduckgo.com/i.js?l=us-en&o=json&q={encoded}&vqd={vqd}&f=,,,&p=1"
+        self.runtime.spawn(async move {
+            let mut images = Vec::new();
+            let ddg_home = format!("https://duckduckgo.com/?q={encoded}");
+            let part_home = IsolationPartition::new(&ddg_home, &isolation_id);
+            if let Ok(page) = client.fetch_shielded(&ddg_home, &part_home).await {
+                if let Some(vqd) = extract_vqd(&page.body) {
+                    let ijs_url = format!(
+                        "https://duckduckgo.com/i.js?l=us-en&o=json&q={encoded}&vqd={vqd}&f=,,,&p=1"
+                    );
+                    let part_ijs = IsolationPartition::new(&ijs_url, &isolation_id);
+                    if let Ok(json_page) = client.fetch_shielded(&ijs_url, &part_ijs).await {
+                        images = parse_ddg_images(&json_page.body);
+                    }
+                }
+            }
+
+            if images.is_empty() {
+                let wiki_url = format!(
+                    "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch={encoded}&gsrnamespace=6&gsrlimit=20&prop=imageinfo&iiprop=url&iiurlwidth=400&format=json"
                 );
-                if let Ok(json_str) = self.fetch_via_active_client(&ijs_url, "img") {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
-                        if let Some(arr) = val.get("results").and_then(|r| r.as_array()) {
-                            for item in arr.iter().take(24) {
-                                let title = item
-                                    .get("title")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("Image")
-                                    .to_string();
-                                let image_url = item
-                                    .get("image")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let thumb_url = item
-                                    .get("thumbnail")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(&image_url)
-                                    .to_string();
-                                let source_url = item
-                                    .get("url")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(&image_url)
-                                    .to_string();
-                                let domain = url::Url::parse(&source_url)
-                                    .ok()
-                                    .and_then(|u| {
-                                        u.host_str().map(|h| h.trim_start_matches("www.").to_string())
-                                    })
-                                    .unwrap_or_else(|| "web".to_string());
-                                if !thumb_url.is_empty() && !source_url.is_empty() {
-                                    images.push(ImageResult {
-                                        title,
-                                        image_url,
-                                        thumb_url,
-                                        source_url,
-                                        domain,
-                                    });
-                                }
-                            }
-                        }
-                    }
+                let part_wiki = IsolationPartition::new(&wiki_url, &isolation_id);
+                if let Ok(wiki_page) = client.fetch_shielded(&wiki_url, &part_wiki).await {
+                    images = parse_wikimedia_images(&wiki_page.body);
                 }
             }
-        }
 
-        if images.is_empty() {
-            let wiki_url = format!(
-                "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch={encoded}&gsrnamespace=6&gsrlimit=20&prop=imageinfo&iiprop=url&iiurlwidth=400&format=json"
-            );
-            if let Ok(json_str) = self.fetch_via_active_client(&wiki_url, "img") {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
-                    if let Some(pages) = val
-                        .get("query")
-                        .and_then(|q| q.get("pages"))
-                        .and_then(|p| p.as_object())
-                    {
-                        for (_id, page) in pages {
-                            let title = page
-                                .get("title")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Image")
-                                .trim_start_matches("File:")
-                                .to_string();
-                            if let Some(info) = page
-                                .get("imageinfo")
-                                .and_then(|a| a.as_array())
-                                .and_then(|a| a.first())
-                            {
-                                let image_url = info
-                                    .get("url")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let thumb_url = info
-                                    .get("thumburl")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(&image_url)
-                                    .to_string();
-                                let source_url = info
-                                    .get("descriptionurl")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(&image_url)
-                                    .to_string();
-                                if !thumb_url.is_empty() {
-                                    images.push(ImageResult {
-                                        title,
-                                        image_url,
-                                        thumb_url,
-                                        source_url,
-                                        domain: "commons.wikimedia.org".to_string(),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
+            let _ = tx.send((seq, q_owned, images));
+        });
+    }
+
+    fn process_bg_images(&mut self, ctx: &egui::Context) {
+        if self.bg_img_pending {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        while let Ok((seq, q, imgs)) = self.bg_img_rx.try_recv() {
+            self.bg_img_pending = false;
+            if seq == self.img_seq {
+                self.last_images = imgs;
+                self.images_loaded_for = q;
+                self.bump_rev();
             }
         }
-
-        images
     }
 
     fn device_secret_bytes(&self) -> Option<&[u8; 32]> {
@@ -863,8 +788,7 @@ impl OpenSearchApp {
         }
 
         if self.serp_tab == "images" && !self.is_offline_locked() {
-            self.last_images = self.fetch_live_images(trimmed);
-            self.images_loaded_for = trimmed.to_string();
+            self.spawn_bg_images_fetch(trimmed);
         }
 
         let idx = self.broker.index.read().unwrap();
@@ -1155,8 +1079,7 @@ impl OpenSearchApp {
                 if self.serp_tab == "images" {
                     let q = self.omnibox.clone();
                     if !q.is_empty() && self.images_loaded_for != q {
-                        self.last_images = self.fetch_live_images(&q);
-                        self.images_loaded_for = q;
+                        self.spawn_bg_images_fetch(&q);
                     }
                 }
                 self.bump_rev();
@@ -1189,12 +1112,19 @@ impl OpenSearchApp {
                 }
             } else if msg == "home" {
                 self.go_home();
+            } else if msg == "open_welcome" {
+                self.go_welcome();
+            } else if msg == "finish_onboarding" {
+                let _ = std::fs::write(&self.onboard_marker_path, b"v0.1.0-beta");
+                self.go_home();
             } else if msg == "open_index" {
                 self.show_index_panel = !self.show_index_panel;
                 self.show_vault_panel = false;
+                self.show_privacy_panel = false;
             } else if msg == "open_vault" {
                 self.show_vault_panel = !self.show_vault_panel;
                 self.show_index_panel = false;
+                self.show_privacy_panel = false;
             }
         }
     }
@@ -1384,6 +1314,105 @@ fn parse_ddg_html(
     (web_hits, next_form)
 }
 
+fn parse_ddg_images(json_str: &str) -> Vec<ImageResult> {
+    let mut images = Vec::new();
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) else {
+        return images;
+    };
+    let Some(arr) = val.get("results").and_then(|r| r.as_array()) else {
+        return images;
+    };
+    for item in arr.iter().take(24) {
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Image")
+            .to_string();
+        let image_url = item
+            .get("image")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let thumb_url = item
+            .get("thumbnail")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&image_url)
+            .to_string();
+        let source_url = item
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&image_url)
+            .to_string();
+        let domain = url::Url::parse(&source_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+            .unwrap_or_else(|| "web".to_string());
+        if !thumb_url.is_empty() && !source_url.is_empty() {
+            images.push(ImageResult {
+                title,
+                image_url,
+                thumb_url,
+                source_url,
+                domain,
+            });
+        }
+    }
+    images
+}
+
+fn parse_wikimedia_images(json_str: &str) -> Vec<ImageResult> {
+    let mut images = Vec::new();
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) else {
+        return images;
+    };
+    let Some(pages) = val
+        .get("query")
+        .and_then(|q| q.get("pages"))
+        .and_then(|p| p.as_object())
+    else {
+        return images;
+    };
+    for (_id, page) in pages {
+        let title = page
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Image")
+            .trim_start_matches("File:")
+            .to_string();
+        if let Some(info) = page
+            .get("imageinfo")
+            .and_then(|a| a.as_array())
+            .and_then(|a| a.first())
+        {
+            let image_url = info
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let thumb_url = info
+                .get("thumburl")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&image_url)
+                .to_string();
+            let source_url = info
+                .get("descriptionurl")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&image_url)
+                .to_string();
+            if !thumb_url.is_empty() {
+                images.push(ImageResult {
+                    title,
+                    image_url,
+                    thumb_url,
+                    source_url,
+                    domain: "commons.wikimedia.org".to_string(),
+                });
+            }
+        }
+    }
+    images
+}
+
 // Vector Icon Helpers
 fn icon_button(
     ui: &mut egui::Ui,
@@ -1457,6 +1486,7 @@ impl eframe::App for OpenSearchApp {
 
         self.process_ipc_messages();
         self.process_bg_search(ctx);
+        self.process_bg_images(ctx);
 
         // Row 1: Chrome-style Tab Strip
         egui::TopBottomPanel::top("tab_strip")
@@ -1478,8 +1508,14 @@ impl eframe::App for OpenSearchApp {
                         };
                         let label_color = if selected { TEXT_PRIMARY } else { TEXT_MUTED };
 
+                        let stroke = if selected {
+                            Stroke::new(1.0_f32, HAIRLINE)
+                        } else {
+                            Stroke::NONE
+                        };
                         egui::Frame::none()
                             .fill(fill)
+                            .stroke(stroke)
                             .rounding(Rounding::same(8.0))
                             .inner_margin(Margin::symmetric(10.0, 5.0))
                             .show(ui, |ui| {
@@ -1504,7 +1540,9 @@ impl eframe::App for OpenSearchApp {
                                         && ui
                                             .add(
                                                 egui::Button::new(
-                                                    RichText::new("x").size(11.5).color(TEXT_MUTED),
+                                                    RichText::new("\u{00D7}")
+                                                        .size(13.0)
+                                                        .color(TEXT_MUTED),
                                                 )
                                                 .frame(false),
                                             )
@@ -1591,28 +1629,29 @@ impl eframe::App for OpenSearchApp {
                         self.go_home();
                     }
 
-                    let om_width = (ui.available_width() - 455.0).max(140.0);
+                    let om_width = (ui.available_width() - 375.0).max(160.0);
                     let active_routing = self.broker.tabs[self.broker.active_tab].routing;
                     egui::Frame::none()
                         .fill(BG_OMNIBOX)
-                        .rounding(Rounding::same(18.0))
-                        .inner_margin(Margin::symmetric(14.0, 4.0))
+                        .stroke(Stroke::new(1.0_f32, HAIRLINE))
+                        .rounding(Rounding::same(10.0))
+                        .inner_margin(Margin::symmetric(12.0, 4.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 let (badge, col) = if self.is_offline_locked() {
                                     ("Offline", TOR_AMBER)
                                 } else {
                                     match active_routing {
-                                        TabRoutingMode::DirectShielded => ("DoH+Shield", GOOGLE_GREEN),
+                                        TabRoutingMode::DirectShielded => ("Shielded", GOOGLE_GREEN),
                                         TabRoutingMode::TorIsolated => ("Tor", TOR_AMBER),
                                     }
                                 };
                                 ui.label(RichText::new(badge).size(11.5).color(col));
                                 let resp = ui.add_sized(
-                                    [(om_width - 80.0).max(90.0), 22.0],
+                                    [(om_width - 75.0).max(90.0), 22.0],
                                     egui::TextEdit::singleline(&mut self.omnibox)
                                         .frame(false)
-                                        .hint_text("Search OpenSearch or enter URL"),
+                                        .hint_text("Search locally, search the web, or enter URL"),
                                 );
                                 if resp.lost_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -1630,14 +1669,12 @@ impl eframe::App for OpenSearchApp {
                         SecurityLevel::Safest => TOR_AMBER,
                     };
                     if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(format!("Sec: {}", self.security_level.label()))
-                                    .color(sec_col),
-                            )
-                            .frame(false),
+                        .button(
+                            RichText::new(format!("Sec: {}", self.security_level.label()))
+                                .size(12.0)
+                                .color(sec_col),
                         )
-                        .on_hover_text("Cycle Security Level: Standard -> Safer (no WebGL/Audio) -> Safest (no external JS)")
+                        .on_hover_text("Cycle Security Level: Standard -> Safer (no WebGL/Audio) -> Safest (scriptless HTML)")
                         .clicked()
                     {
                         self.security_level = match self.security_level {
@@ -1648,63 +1685,95 @@ impl eframe::App for OpenSearchApp {
                         self.bump_rev();
                     }
 
-                    let lb_col = if self.letterbox_enabled {
-                        GOOGLE_GREEN
+                    let priv_col = if self.is_offline_locked() || self.tor_default {
+                        TOR_AMBER
+                    } else if self.show_privacy_panel {
+                        GOOGLE_BLUE
                     } else {
-                        TEXT_MUTED
+                        TEXT_PRIMARY
                     };
                     if ui
-                        .add(
-                            egui::Button::new(RichText::new("Letterbox").color(lb_col))
-                                .frame(false),
-                        )
-                        .on_hover_text("Snap external web viewports to 200x100px buckets")
+                        .button(RichText::new("Privacy").size(12.0).color(priv_col))
+                        .on_hover_text("Tor Default, Letterboxing (200x100), and Offline Lock controls")
                         .clicked()
                     {
-                        self.letterbox_enabled = !self.letterbox_enabled;
+                        self.show_privacy_panel = !self.show_privacy_panel;
+                        self.show_index_panel = false;
+                        self.show_vault_panel = false;
                     }
 
-                    let td_lbl = if self.tor_default {
-                        RichText::new("Tor Default: ON").color(TOR_AMBER)
-                    } else {
-                        RichText::new("Tor Default").color(TEXT_MUTED)
-                    };
-                    if ui.add(egui::Button::new(td_lbl).frame(false)).clicked() {
-                        self.tor_default = !self.tor_default;
-                        if self.tor_default {
-                            if let Some(ref tor) = self.tor_proxy {
-                                tor.trigger_bootstrap();
-                            }
-                        }
-                    }
-
-                    let locked = self.is_offline_locked();
-                    let off_lbl = if locked {
-                        RichText::new("Offline: ON").color(TOR_AMBER)
-                    } else {
-                        RichText::new("Offline").color(TEXT_MUTED)
-                    };
-                    if ui.add(egui::Button::new(off_lbl).frame(false)).clicked() {
-                        self.offline_lock.store(!locked, Ordering::Relaxed);
-                        self.bump_rev();
-                    }
                     if ui
-                        .add(egui::Button::new(RichText::new("Index").color(TEXT_MUTED)).frame(false))
+                        .button(
+                            RichText::new("Index")
+                                .size(12.0)
+                                .color(if self.show_index_panel { GOOGLE_BLUE } else { TEXT_PRIMARY }),
+                        )
                         .clicked()
                     {
                         self.show_index_panel = !self.show_index_panel;
                         self.show_vault_panel = false;
+                        self.show_privacy_panel = false;
                     }
+
                     let vault_lbl = if self.vault_unlocked {
-                        RichText::new("Vault Open").color(GOOGLE_GREEN)
+                        RichText::new("Vault").size(12.0).color(GOOGLE_GREEN)
                     } else {
-                        RichText::new("Vault").color(TEXT_MUTED)
+                        RichText::new("Vault").size(12.0).color(TEXT_PRIMARY)
                     };
-                    if ui.add(egui::Button::new(vault_lbl).frame(false)).clicked() {
+                    if ui.button(vault_lbl).clicked() {
                         self.show_vault_panel = !self.show_vault_panel;
                         self.show_index_panel = false;
+                        self.show_privacy_panel = false;
+                    }
+
+                    if ui
+                        .button(RichText::new("Guide").size(12.0).color(TEXT_MUTED))
+                        .on_hover_text("Open the OpenSearch Beta Tour & Plain-English Guide")
+                        .clicked()
+                    {
+                        self.go_welcome();
                     }
                 });
+
+                if self.show_privacy_panel {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let lb_col = if self.letterbox_enabled { GOOGLE_GREEN } else { TEXT_MUTED };
+                        if ui
+                            .button(RichText::new(if self.letterbox_enabled { "Letterbox: ON" } else { "Letterbox: OFF" }).size(12.0).color(lb_col))
+                            .on_hover_text("Snap external web viewports to 200x100px buckets to hide screen size")
+                            .clicked()
+                        {
+                            self.letterbox_enabled = !self.letterbox_enabled;
+                        }
+
+                        let td_col = if self.tor_default { TOR_AMBER } else { TEXT_MUTED };
+                        if ui
+                            .button(RichText::new(if self.tor_default { "Tor Default: ON" } else { "Tor Default: OFF" }).size(12.0).color(td_col))
+                            .on_hover_text("Route all new tabs through embedded Tor (arti) automatically")
+                            .clicked()
+                        {
+                            self.tor_default = !self.tor_default;
+                            if self.tor_default {
+                                if let Some(ref tor) = self.tor_proxy {
+                                    tor.trigger_bootstrap();
+                                }
+                            }
+                        }
+
+                        let locked = self.is_offline_locked();
+                        if ui
+                            .button(RichText::new(if locked { "Offline Lock: ON" } else { "Offline Lock: OFF" }).size(12.0).color(if locked { TOR_AMBER } else { TEXT_MUTED }))
+                            .on_hover_text("Cut all external network connections completely")
+                            .clicked()
+                        {
+                            self.offline_lock.store(!locked, Ordering::Relaxed);
+                            self.bump_rev();
+                        }
+
+                        ui.checkbox(&mut self.web_fallback_enabled, "Live Web Search");
+                    });
+                }
 
                 if self.show_index_panel {
                     ui.add_space(6.0);
@@ -1866,7 +1935,9 @@ impl eframe::App for OpenSearchApp {
                     }
                 }
 
-                let home_or_serp_html = if active_url == "opensearch://home" {
+                let home_or_serp_html = if active_url == "opensearch://welcome" {
+                    Some(render_welcome_html())
+                } else if active_url == "opensearch://home" {
                     let idx = self.broker.index.read().unwrap();
                     let count = idx.docs.len();
                     let terms = idx.autocomplete("", 60);

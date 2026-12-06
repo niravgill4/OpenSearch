@@ -1,41 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
-  <defs>
-    <linearGradient id="bgGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#131722"/>
-      <stop offset="100%" stop-color="#0B0E14"/>
-    </linearGradient>
-    <linearGradient id="ringGrad" x1="120" y1="96" x2="392" y2="392" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="55%" stop-color="#0EA5E9"/>
-      <stop offset="100%" stop-color="#34D399"/>
-    </linearGradient>
-    <linearGradient id="innerGlow" x1="160" y1="140" x2="320" y2="320" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.20"/>
-      <stop offset="100%" stop-color="#34D399" stop-opacity="0.06"/>
-    </linearGradient>
-  </defs>
+  <!-- Matte Obsidian Squircle -->
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="#090A0D" stroke="#222630" stroke-width="4"/>
 
-  <!-- App Icon Base -->
-  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bgGrad)" stroke="#222838" stroke-width="4"/>
-
-  <!-- Subtle Outer Onion / Cascade Layer Ring -->
-  <circle cx="232" cy="232" r="146" stroke="#1E293B" stroke-width="6" stroke-dasharray="16 12"/>
-
-  <!-- Precision Search Lens -->
-  <circle cx="232" cy="232" r="106" fill="url(#innerGlow)" stroke="url(#ringGrad)" stroke-width="26"/>
-
-  <!-- Search Handle (45 deg) -->
-  <path d="M312 312 L396 396" stroke="url(#ringGrad)" stroke-width="32" stroke-linecap="round"/>
-
-  <!-- Inner Cryptographic Shield / Prism Core -->
+  <!-- Precision Swiss-Grid Aperture Search Mark (exact radial geometry) -->
+  <!-- Main 270-degree ring centered at (240, 240), radius 114: from 45 deg (320.6,320.6) clockwise around to -45 deg (320.6,159.4) -->
   <path
-    d="M232 174 L276 194 V234 C276 263 257 284 232 294 C207 284 188 263 188 234 V194 L232 174 Z"
-    fill="#0B0E14"
-    stroke="#F1F5F9"
-    stroke-width="10"
-    stroke-linejoin="round"
+    d="M 320.6 320.6 A 114 114 0 1 1 320.6 159.4"
+    stroke="#F8FAFC"
+    stroke-width="34"
+    stroke-linecap="butt"
   />
-
-  <!-- Core Verification Node -->
-  <circle cx="232" cy="232" r="14" fill="#34D399"/>
+  <!-- Secondary complementary arc from -30 deg to +30 deg with clean 15-degree radial gaps -->
+  <path
+    d="M 338.7 183.0 A 114 114 0 0 1 338.7 297.0"
+    stroke="#52525B"
+    stroke-width="34"
+    stroke-linecap="butt"
+  />
+  <!-- Seamless 45-degree stem starting right on the ring center-radius at (310, 310) -->
+  <path
+    d="M 312 312 L 392 392"
+    stroke="#F8FAFC"
+    stroke-width="34"
+    stroke-linecap="butt"
+  />
+  <!-- Sharp Precision Vault Diamond Core -->
+  <path
+    d="M 240 192 L 288 240 L 240 288 L 192 240 Z"
+    fill="#F8FAFC"
+  />
+  <path
+    d="M 240 218 L 262 240 L 240 262 L 218 240 Z"
+    fill="#090A0D"
+  />
 </svg>

@@ -2,7 +2,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use opensearch_browser::search_page::{
-    normalize_snippet, render_home_html, render_scriptless_page_html, render_serp_html, ImageResult,
+    normalize_snippet, render_home_html, render_scriptless_page_html, render_serp_html,
+    render_welcome_html, ImageResult,
 };
 use opensearch_browser::ui::letterbox_bounds;
 use opensearch_browser::{BrowserBroker, JobSandbox, RenderNode, RenderTree, SandboxConfig};
@@ -180,4 +181,10 @@ fn test_google_html_templates_and_snippet_normalization() {
     let safest_html = render_scriptless_page_html("https://example.com", &tree);
     assert!(!safest_html.contains("evil()"));
     assert!(safest_html.contains("Safest Mode"));
+
+    let welcome = render_welcome_html();
+    assert!(welcome.contains("Public Beta"));
+    assert!(welcome.contains("Direct Shielded"));
+    assert!(welcome.contains("Tor Mode"));
+    assert!(welcome.contains("finish_onboarding"));
 }
