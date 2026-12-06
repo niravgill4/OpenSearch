@@ -26,19 +26,20 @@ use wry::{ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView, WebViewBuilder}
 use crate::broker::BrowserBroker;
 use crate::renderer::RenderTree;
 use crate::search_page::{
-    normalize_snippet, render_home_html, render_local_file_html, render_scriptless_page_html,
-    render_serp_html, render_welcome_html, ImageResult,
+    normalize_snippet, render_home_html, render_index_html, render_local_file_html,
+    render_scriptless_page_html, render_serp_html, render_vault_html, render_welcome_html,
+    ImageResult,
 };
 
-// OpenSearch Studio Obsidian Palette (Plane 0 -> Plane 1 -> Plane 2)
-const BG_TABSTRIP: Color32 = Color32::from_rgb(9, 10, 13);      // #090A0D Plane 0 base
-const BG_TOOLBAR: Color32 = Color32::from_rgb(17, 19, 25);      // #111319 Plane 1 elevated
-const BG_OMNIBOX: Color32 = Color32::from_rgb(9, 10, 13);       // #090A0D recessed input
-const BG_HOVER: Color32 = Color32::from_rgb(26, 29, 39);        // #1A1D27 crisp hover
-const HAIRLINE: Color32 = Color32::from_rgb(34, 38, 48);        // #222630 1px border
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(250, 250, 250); // #FAFAFA high contrast
-const TEXT_MUTED: Color32 = Color32::from_rgb(161, 161, 170);   // #A1A1AA calm secondary
-const GOOGLE_BLUE: Color32 = Color32::from_rgb(56, 189, 248);   // #38BDF8 precision cyan
+// Warm Neutral Obsidian Palette (Linear / Raycast / Apple Dark Mode)
+const BG_TABSTRIP: Color32 = Color32::from_rgb(20, 20, 22);     // #141416 base
+const BG_TOOLBAR: Color32 = Color32::from_rgb(28, 28, 31);      // #1C1C1F elevated
+const BG_OMNIBOX: Color32 = Color32::from_rgb(16, 16, 18);      // #101012 recessed pill
+const BG_HOVER: Color32 = Color32::from_rgb(38, 38, 42);        // #26262A hover
+const HAIRLINE: Color32 = Color32::from_rgb(44, 44, 49);        // #2C2C31 1px border
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 245); // #F4F4F5
+const TEXT_MUTED: Color32 = Color32::from_rgb(161, 161, 170);   // #A1A1AA
+const GOOGLE_BLUE: Color32 = Color32::from_rgb(96, 165, 250);   // #60A5FA quiet blue
 const GOOGLE_GREEN: Color32 = Color32::from_rgb(52, 211, 153);  // #34D399 emerald verified
 const TOR_AMBER: Color32 = Color32::from_rgb(251, 191, 36);     // #FBBF24 tor amber
 const ERROR_RED: Color32 = Color32::from_rgb(251, 113, 133);    // #FB7185 rose alert
@@ -130,6 +131,7 @@ pub struct OpenSearchApp {
     img_seq: u64,
     bg_img_pending: bool,
     onboard_marker_path: PathBuf,
+    panel_notice: Option<String>,
     safest_html_cache: HashMap<String, String>,
     ui_error: Option<String>,
     status_line: String,
@@ -243,6 +245,7 @@ impl OpenSearchApp {
             img_seq: 0,
             bg_img_pending: false,
             onboard_marker_path,
+            panel_notice: None,
             safest_html_cache: HashMap::new(),
             ui_error: None,
             status_line: "Shielded (Per-Tab Isolation + DoH + Subresource Block)".to_string(),
@@ -335,6 +338,24 @@ impl OpenSearchApp {
         self.bump_rev();
     }
 
+    fn go_vault(&mut self) {
+        self.last_serp = None;
+        self.last_overview = None;
+        self.panel_notice = None;
+        self.omnibox = "opensearch://vault".to_string();
+        self.push_history("opensearch://vault", "Encrypted Vault");
+        self.bump_rev();
+    }
+
+    fn go_index(&mut self) {
+        self.last_serp = None;
+        self.last_overview = None;
+        self.panel_notice = None;
+        self.omnibox = "opensearch://index".to_string();
+        self.push_history("opensearch://index", "Index Library");
+        self.bump_rev();
+    }
+
     fn navigate_back(&mut self) {
         let target = {
             let tab = &mut self.broker.tabs[self.broker.active_tab];
@@ -367,6 +388,24 @@ impl OpenSearchApp {
             if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
                 tab.url = url.to_string();
                 tab.title = "Welcome (Beta)".to_string();
+            }
+            self.bump_rev();
+        } else if url == "opensearch://vault" {
+            self.last_serp = None;
+            self.last_overview = None;
+            self.omnibox = "opensearch://vault".to_string();
+            if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
+                tab.url = url.to_string();
+                tab.title = "Encrypted Vault".to_string();
+            }
+            self.bump_rev();
+        } else if url == "opensearch://index" {
+            self.last_serp = None;
+            self.last_overview = None;
+            self.omnibox = "opensearch://index".to_string();
+            if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
+                tab.url = url.to_string();
+                tab.title = "Index Library".to_string();
             }
             self.bump_rev();
         } else if url == "opensearch://home" {
@@ -687,24 +726,35 @@ impl OpenSearchApp {
                     self.vault_unlocked = true;
                     self.show_vault_panel = false;
                     self.ui_error = None;
+                    self.panel_notice = Some(self.status_line.clone());
                     self.bump_rev();
                 }
                 Err(e) => {
-                    self.ui_error = Some(format!("Failed to unlock vault: {e}"));
+                    let msg = format!("Failed to unlock vault: {e}");
+                    self.ui_error = Some(msg.clone());
+                    self.panel_notice = Some(msg);
+                    self.bump_rev();
                 }
             }
         } else {
             match Vault::create(&self.vault_path, pass, Argon2Params::production(), hw_secret) {
                 Ok(mut vault) => {
-                    let idx = self.broker.index.read().unwrap();
-                    let _ = idx.save_to_vault(&mut vault);
+                    {
+                        let idx = self.broker.index.read().unwrap();
+                        let _ = idx.save_to_vault(&mut vault);
+                    }
                     self.vault_unlocked = true;
                     self.show_vault_panel = false;
                     self.ui_error = None;
                     self.status_line = "DPAPI-Bound Encrypted Vault Created".to_string();
+                    self.panel_notice = Some(self.status_line.clone());
+                    self.bump_rev();
                 }
                 Err(e) => {
-                    self.ui_error = Some(format!("Failed to create vault: {e}"));
+                    let msg = format!("Failed to create vault: {e}");
+                    self.ui_error = Some(msg.clone());
+                    self.panel_notice = Some(msg);
+                    self.bump_rev();
                 }
             }
         }
@@ -1056,6 +1106,25 @@ impl OpenSearchApp {
         if input.is_empty() {
             return;
         }
+        match input.as_str() {
+            "opensearch://home" => {
+                self.go_home();
+                return;
+            }
+            "opensearch://welcome" => {
+                self.go_welcome();
+                return;
+            }
+            "opensearch://vault" => {
+                self.go_vault();
+                return;
+            }
+            "opensearch://index" => {
+                self.go_index();
+                return;
+            }
+            _ => {}
+        }
         let looks_like_url = input.starts_with("http://")
             || input.starts_with("https://")
             || input.starts_with("file://")
@@ -1117,14 +1186,76 @@ impl OpenSearchApp {
             } else if msg == "finish_onboarding" {
                 let _ = std::fs::write(&self.onboard_marker_path, b"v0.1.0-beta");
                 self.go_home();
+            } else if msg == "open_vault_onboarding" {
+                let _ = std::fs::write(&self.onboard_marker_path, b"v0.1.0-beta");
+                self.go_vault();
             } else if msg == "open_index" {
-                self.show_index_panel = !self.show_index_panel;
-                self.show_vault_panel = false;
-                self.show_privacy_panel = false;
+                self.go_index();
             } else if msg == "open_vault" {
-                self.show_vault_panel = !self.show_vault_panel;
-                self.show_index_panel = false;
-                self.show_privacy_panel = false;
+                self.go_vault();
+            } else if let Some(pass) = msg.strip_prefix("vault_submit:") {
+                self.vault_passphrase = pass.to_string();
+                self.unlock_or_create_vault();
+            } else if msg == "vault_save" {
+                self.save_index_to_vault();
+                self.panel_notice = Some(
+                    self.ui_error
+                        .clone()
+                        .unwrap_or_else(|| self.status_line.clone()),
+                );
+                self.bump_rev();
+            } else if msg == "vault_wipe" {
+                self.panic_wipe_all();
+            } else if let Some(u) = msg.strip_prefix("crawl:") {
+                self.crawl_url_input = u.to_string();
+                self.crawl_seed_url(u);
+                self.panel_notice = Some(
+                    self.ui_error
+                        .clone()
+                        .unwrap_or_else(|| self.status_line.clone()),
+                );
+                self.bump_rev();
+            } else if let Some(p) = msg.strip_prefix("index_folder:") {
+                self.folder_input = p.to_string();
+                self.index_folder(p);
+                self.panel_notice = Some(
+                    self.ui_error
+                        .clone()
+                        .unwrap_or_else(|| self.status_line.clone()),
+                );
+                self.bump_rev();
+            } else if let Some(m) = msg.strip_prefix("set_mode:") {
+                match m {
+                    "direct" => {
+                        self.offline_lock.store(false, Ordering::Relaxed);
+                        self.tor_default = false;
+                        if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
+                            tab.routing = TabRoutingMode::DirectShielded;
+                        }
+                    }
+                    "tor" => {
+                        self.offline_lock.store(false, Ordering::Relaxed);
+                        self.tor_default = true;
+                        if let Some(ref tor) = self.tor_proxy {
+                            tor.trigger_bootstrap();
+                        }
+                        if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
+                            tab.routing = TabRoutingMode::TorIsolated;
+                        }
+                    }
+                    "offline" => {
+                        self.offline_lock.store(true, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+                self.bump_rev();
+            } else if let Some(s) = msg.strip_prefix("set_sec:") {
+                self.security_level = match s {
+                    "standard" => SecurityLevel::Standard,
+                    "safest" => SecurityLevel::Safest,
+                    _ => SecurityLevel::Safer,
+                };
+                self.bump_rev();
             }
         }
     }
@@ -1653,6 +1784,12 @@ impl eframe::App for OpenSearchApp {
                                         .frame(false)
                                         .hint_text("Search locally, search the web, or enter URL"),
                                 );
+                                if resp.clicked() || resp.gained_focus() {
+                                    if let Some(twv) = self.tab_webviews.get(&active_tab_id) {
+                                        let _ = twv.webview.focus_parent();
+                                    }
+                                    resp.request_focus();
+                                }
                                 if resp.lost_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                                 {
@@ -1703,16 +1840,12 @@ impl eframe::App for OpenSearchApp {
                     }
 
                     if ui
-                        .button(
-                            RichText::new("Index")
-                                .size(12.0)
-                                .color(if self.show_index_panel { GOOGLE_BLUE } else { TEXT_PRIMARY }),
-                        )
+                        .button(RichText::new("Index").size(12.0).color(TEXT_PRIMARY))
+                        .on_hover_text("Open Local & Web Index Library")
                         .clicked()
                     {
-                        self.show_index_panel = !self.show_index_panel;
-                        self.show_vault_panel = false;
                         self.show_privacy_panel = false;
+                        self.go_index();
                     }
 
                     let vault_lbl = if self.vault_unlocked {
@@ -1720,10 +1853,13 @@ impl eframe::App for OpenSearchApp {
                     } else {
                         RichText::new("Vault").size(12.0).color(TEXT_PRIMARY)
                     };
-                    if ui.button(vault_lbl).clicked() {
-                        self.show_vault_panel = !self.show_vault_panel;
-                        self.show_index_panel = false;
+                    if ui
+                        .button(vault_lbl)
+                        .on_hover_text("Open OS-Cascade Encrypted Vault")
+                        .clicked()
+                    {
                         self.show_privacy_panel = false;
+                        self.go_vault();
                     }
 
                     if ui
@@ -1936,7 +2072,28 @@ impl eframe::App for OpenSearchApp {
                 }
 
                 let home_or_serp_html = if active_url == "opensearch://welcome" {
-                    Some(render_welcome_html())
+                    Some(render_welcome_html(
+                        self.tor_default,
+                        self.security_level.label(),
+                        offline_locked,
+                    ))
+                } else if active_url == "opensearch://vault" {
+                    let count = self.broker.index.read().unwrap().docs.len();
+                    Some(render_vault_html(
+                        self.vault_path.exists(),
+                        self.vault_unlocked,
+                        self.device_secret.is_some(),
+                        count,
+                        self.panel_notice.as_deref(),
+                    ))
+                } else if active_url == "opensearch://index" {
+                    let count = self.broker.index.read().unwrap().docs.len();
+                    Some(render_index_html(
+                        count,
+                        &self.crawl_url_input,
+                        &self.folder_input,
+                        self.panel_notice.as_deref(),
+                    ))
                 } else if active_url == "opensearch://home" {
                     let idx = self.broker.index.read().unwrap();
                     let count = idx.docs.len();

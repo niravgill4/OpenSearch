@@ -13,393 +13,743 @@ pub struct ImageResult {
     pub domain: String,
 }
 
-/// Renders the interactive first-run Beta Onboarding walkthrough (`opensearch://welcome`)
-/// explaining every OpenSearch feature in plain everyday English.
-pub fn render_welcome_html() -> String {
-    r##"<!DOCTYPE html>
+/// Renders an Arc / Linear / Raycast-inspired split-screen interactive Beta onboarding
+/// (`opensearch://welcome`) with live security/routing controls and plain-English guidance.
+pub fn render_welcome_html(tor_default: bool, sec_level: &str, offline_only: bool) -> String {
+    let mode_key = if offline_only {
+        "offline"
+    } else if tor_default {
+        "tor"
+    } else {
+        "direct"
+    };
+    let sec_key = sec_level.to_ascii_lowercase();
+
+    format!(
+        r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <style>
-  :root {
-    --bg: #090a0d;
-    --surface: #111319;
-    --surface-2: #171a23;
+  :root {{
+    --bg: #141416;
+    --surface: #1c1c1f;
+    --surface-2: #242428;
+    --inset: #101012;
     --border: rgba(255, 255, 255, 0.08);
     --border-hi: rgba(255, 255, 255, 0.16);
-    --text: #fafafa;
+    --text: #f4f4f5;
     --muted: #a1a1aa;
     --dim: #71717a;
-    --accent: #38bdf8;
-    --emerald: #34d399;
+    --green: #34d399;
     --amber: #fbbf24;
     --ease: cubic-bezier(0.23, 1, 0.32, 1);
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body {
+  }}
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
     height: 100%;
     background: var(--bg);
     color: var(--text);
     font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
     overflow: hidden;
-  }
-  .shell {
+  }}
+  .wrap {{
     height: 100%;
-    max-width: 960px;
+    max-width: 1120px;
     margin: 0 auto;
-    padding: 36px 32px 28px 32px;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-  }
-  .top {
+    padding: 36px 40px;
+    display: grid;
+    grid-template-columns: 1fr 1.05fr;
+    gap: 56px;
+    align-items: center;
+  }}
+  .brand-row {{
     display: flex;
     align-items: center;
-    justify-content: space-between;
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .brand-name {
-    font-size: 19px;
-    font-weight: 700;
-    letter-spacing: -0.025em;
-  }
-  .beta-tag {
+    gap: 10px;
+    margin-bottom: 20px;
+  }}
+  .brand-name {{
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }}
+  .beta-chip {{
     font-family: 'Cascadia Mono', Consolas, monospace;
     font-size: 11px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--amber);
-    background: rgba(251, 191, 36, 0.10);
-    border: 1px solid rgba(251, 191, 36, 0.28);
-    padding: 3px 9px;
-    border-radius: 6px;
-  }
-  .skip-btn {
-    background: transparent;
-    border: 1px solid var(--border);
     color: var(--muted);
-    padding: 7px 14px;
-    border-radius: 8px;
-    font-size: 13px;
-    cursor: pointer;
-    font-family: inherit;
-    transition: color 140ms var(--ease), border-color 140ms var(--ease), transform 120ms var(--ease);
-  }
-  .skip-btn:hover { color: var(--text); border-color: var(--border-hi); }
-  .skip-btn:active { transform: scale(0.97); }
-
-  .stage {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    padding: 18px 0;
-  }
-  .step-panel {
-    display: none;
-    animation: slideIn 210ms var(--ease) forwards;
-  }
-  .step-panel.active { display: block; }
-  @keyframes slideIn {
-    from { opacity: 0; transform: translateY(10px) scale(0.99); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
-  }
-  .eyebrow {
-    font-family: 'Cascadia Mono', Consolas, monospace;
-    font-size: 12px;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-    color: var(--accent);
-    margin-bottom: 10px;
-  }
-  h1 {
-    font-size: 38px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 2px 8px;
+    border-radius: 6px;
+  }}
+  h1 {{
+    font-size: 36px;
     font-weight: 700;
     letter-spacing: -0.03em;
     line-height: 1.12;
     margin-bottom: 12px;
-    max-width: 700px;
-  }
-  .lead {
-    font-size: 16.5px;
-    line-height: 1.58;
+  }}
+  .sub {{
+    font-size: 14.5px;
+    line-height: 1.55;
     color: var(--muted);
-    max-width: 65ch;
-    margin-bottom: 26px;
-  }
-  .beta-note {
-    background: rgba(251, 191, 36, 0.07);
-    border: 1px solid rgba(251, 191, 36, 0.22);
-    border-radius: 10px;
-    padding: 14px 18px;
-    font-size: 14px;
-    line-height: 1.5;
-    color: #fde68a;
-    max-width: 68ch;
-    margin-bottom: 22px;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 14px;
-  }
-  .grid-2 {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 14px;
-  }
-  .tile {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 18px;
-  }
-  .tile-kicker {
-    font-family: 'Cascadia Mono', Consolas, monospace;
-    font-size: 11px;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
-    margin-bottom: 8px;
-  }
-  .k-green { color: var(--emerald); }
-  .k-amber { color: var(--amber); }
-  .k-cyan { color: var(--accent); }
-  .tile h3 {
-    font-size: 16px;
-    font-weight: 600;
-    margin-bottom: 6px;
-    color: var(--text);
-  }
-  .tile p {
-    font-size: 13.5px;
-    line-height: 1.5;
-    color: var(--muted);
-  }
-
-  .bottom {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding-top: 16px;
+    max-width: 52ch;
+    margin-bottom: 24px;
+  }}
+  .list {{
     border-top: 1px solid var(--border);
-  }
-  .dots {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-  }
-  .dot {
-    width: 24px;
-    height: 4px;
-    border-radius: 999px;
-    background: #27272a;
-    border: none;
-    cursor: pointer;
-    transition: background 150ms var(--ease), width 150ms var(--ease);
-  }
-  .dot.active {
-    width: 38px;
-    background: var(--text);
-  }
-  .nav-btns {
-    display: flex;
-    gap: 10px;
-  }
-  .btn-sec {
-    background: var(--surface);
-    border: 1px solid var(--border);
+    margin-bottom: 26px;
+  }}
+  .item {{
+    display: grid;
+    grid-template-columns: 28px 1fr;
+    gap: 12px;
+    padding: 13px 0;
+    border-bottom: 1px solid var(--border);
+  }}
+  .num {{
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 12px;
+    color: var(--dim);
+    padding-top: 2px;
+  }}
+  .item strong {{
+    display: block;
+    font-size: 13.5px;
+    font-weight: 600;
     color: var(--text);
-    padding: 9px 18px;
+    margin-bottom: 3px;
+  }}
+  .item span {{
+    font-size: 13px;
+    line-height: 1.48;
+    color: var(--muted);
+  }}
+  .cta-row {{
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }}
+  .btn-primary {{
+    background: #fafafa;
+    color: #141416;
+    border: none;
     border-radius: 8px;
+    padding: 10px 20px;
+    font-size: 13.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: opacity 140ms var(--ease), transform 110ms var(--ease);
+  }}
+  .btn-primary:hover {{ opacity: 0.9; }}
+  .btn-primary:active {{ transform: scale(0.97); }}
+  .btn-ghost {{
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 16px;
     font-size: 13.5px;
     font-weight: 500;
-    cursor: pointer;
     font-family: inherit;
-    transition: background 140ms var(--ease), transform 120ms var(--ease);
-  }
-  .btn-sec:hover { background: var(--surface-2); }
-  .btn-sec:active { transform: scale(0.97); }
-  .btn-pri {
-    background: var(--text);
-    border: 1px solid var(--text);
-    color: #090a0d;
-    padding: 9px 22px;
-    border-radius: 8px;
+    cursor: pointer;
+    transition: color 140ms, border-color 140ms, transform 110ms;
+  }}
+  .btn-ghost:hover {{ color: var(--text); border-color: var(--border-hi); }}
+  .btn-ghost:active {{ transform: scale(0.97); }}
+
+  /* Right Interactive Preview Panel */
+  .playground {{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 24px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.28), 0 20px 44px -14px rgba(0,0,0,0.6);
+  }}
+  .pg-head {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 18px;
+  }}
+  .pg-title {{
     font-size: 13.5px;
     font-weight: 600;
+  }}
+  .pg-hint {{
+    font-size: 12px;
+    color: var(--dim);
+  }}
+  .ctrl-group {{
+    margin-bottom: 18px;
+  }}
+  .ctrl-label {{
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 8px;
+    font-weight: 500;
+  }}
+  .seg {{
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    background: var(--inset);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 4px;
+  }}
+  .seg button {{
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 7px 8px;
+    border-radius: 6px;
     cursor: pointer;
     font-family: inherit;
-    transition: opacity 140ms var(--ease), transform 120ms var(--ease);
-  }
-  .btn-pri:hover { opacity: 0.9; }
-  .btn-pri:active { transform: scale(0.97); }
+    transition: background 140ms var(--ease), color 140ms var(--ease);
+  }}
+  .seg button:hover {{ color: var(--text); }}
+  .seg button.active {{
+    background: var(--surface-2);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.35);
+  }}
+  .readout {{
+    background: var(--inset);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 4px 16px;
+    margin-top: 8px;
+  }}
+  .r-row {{
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 16px;
+    padding: 11px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+    font-size: 13px;
+  }}
+  .r-row:last-child {{ border-bottom: none; }}
+  .r-k {{ color: var(--dim); white-space: nowrap; }}
+  .r-v {{ color: var(--text); text-align: right; }}
+  .status-dot {{
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-right: 7px;
+  }}
+  @media (max-width: 920px) {{
+    .wrap {{ grid-template-columns: 1fr; overflow-y: auto; }}
+    html, body {{ overflow: auto; }}
+  }}
 </style>
 </head>
 <body>
-<div class="shell">
-  <div class="top">
-    <div class="brand">
-      <svg width="30" height="30" viewBox="0 0 512 512" fill="none">
-        <rect x="20" y="20" width="472" height="472" rx="112" fill="#111319" stroke="#222630" stroke-width="6"/>
-        <path d="M 320.6 320.6 A 114 114 0 1 1 320.6 159.4" stroke="#F8FAFC" stroke-width="34" stroke-linecap="butt"/>
-        <path d="M 338.7 183.0 A 114 114 0 0 1 338.7 297.0" stroke="#52525B" stroke-width="34" stroke-linecap="butt"/>
-        <path d="M 312 312 L 392 392" stroke="#F8FAFC" stroke-width="34" stroke-linecap="butt"/>
-        <path d="M 240 192 L 288 240 L 240 288 L 192 240 Z" fill="#F8FAFC"/>
-        <path d="M 240 218 L 262 240 L 240 262 L 218 240 Z" fill="#111319"/>
+<div class="wrap">
+  <div>
+    <div class="brand-row">
+      <svg width="26" height="26" viewBox="0 0 512 512" fill="none">
+        <rect x="20" y="20" width="472" height="472" rx="112" fill="#1C1C1F" stroke="#2E2E34" stroke-width="6"/>
+        <path d="M 320.6 320.6 A 114 114 0 1 1 320.6 159.4" stroke="#F4F4F5" stroke-width="34" stroke-linecap="butt"/>
+        <path d="M 338.7 183.0 A 114 114 0 0 1 338.7 297.0" stroke="#71717A" stroke-width="34" stroke-linecap="butt"/>
+        <path d="M 312 312 L 392 392" stroke="#F4F4F5" stroke-width="34" stroke-linecap="butt"/>
+        <path d="M 240 192 L 288 240 L 240 288 L 192 240 Z" fill="#F4F4F5"/>
+        <path d="M 240 218 L 262 240 L 240 262 L 218 240 Z" fill="#1C1C1F"/>
       </svg>
       <span class="brand-name">OpenSearch</span>
-      <span class="beta-tag">Public Beta &bull; v0.1.0</span>
-    </div>
-    <button class="skip-btn" onclick="window.ipc.postMessage('finish_onboarding')">Skip to Browser</button>
-  </div>
-
-  <div class="stage">
-    <!-- Step 1 -->
-    <div class="step-panel active" id="step-0">
-      <div class="eyebrow">Step 1 of 4 &mdash; Welcome</div>
-      <h1>A private search engine &amp; browser you actually own.</h1>
-      <p class="lead">OpenSearch combines an offline-capable search engine with an isolated web browser. Instead of tracking what you search or sending logs to tech companies, your files and search history stay encrypted on your computer.</p>
-      <div class="beta-note">
-        <strong>Beta Notice (v0.1.0):</strong> OpenSearch is currently in active Beta. Core encryption, Tor routing, and local search are tested, while some complex third-party websites may render differently when strict security levels are turned on.
-      </div>
-      <div class="grid">
-        <div class="tile">
-          <div class="tile-kicker k-cyan">Instant Search</div>
-          <h3>Local First (&lt; 2 ms)</h3>
-          <p>Searches files and pages you saved locally first—with zero internet traffic—then fetches live web results privately.</p>
-        </div>
-        <div class="tile">
-          <div class="tile-kicker k-green">Clean Tabs</div>
-          <h3>Isolated by Tab</h3>
-          <p>Every tab gets its own temporary storage container. Closing a tab or the browser wipes its cookies and cache.</p>
-        </div>
-        <div class="tile">
-          <div class="tile-kicker k-amber">Zero Ads</div>
-          <h3>Popup &amp; Ad Shield</h3>
-          <p>Blocks ad networks, analytics trackers, popunders, and websites trying to open extra windows automatically.</p>
-        </div>
-      </div>
+      <span class="beta-chip">Beta 0.1</span>
     </div>
 
-    <!-- Step 2 -->
-    <div class="step-panel" id="step-1">
-      <div class="eyebrow">Step 2 of 4 &mdash; Network Modes</div>
-      <h1>Pick speed or full anonymity anytime.</h1>
-      <p class="lead">You control how OpenSearch connects to the internet from the toolbar at the top of every window. Switch modes per tab depending on what you are doing.</p>
-      <div class="grid">
-        <div class="tile">
-          <div class="tile-kicker k-green">Default &bull; Fastest</div>
-          <h3>Direct Shielded</h3>
-          <p>Normal browsing speed with Encrypted DNS (1.1.1.1) and HTTPS-Only upgrades. Your Wi-Fi router cannot see your DNS lookups or search terms.</p>
+    <h1>Private search, without the noise.</h1>
+    <p class="sub">Built from scratch in Rust. OpenSearch searches your saved files locally first, isolates every web tab, and blocks ads and popups. Because this is an early Beta, strict modes may simplify heavy sites.</p>
+
+    <div class="list">
+      <div class="item">
+        <div class="num">01</div>
+        <div>
+          <strong>Local-first search + clean web results</strong>
+          <span>Your local index responds in under 2 ms. Live web pages load privately through DuckDuckGo with real site icons and numbered pages.</span>
         </div>
-        <div class="tile">
-          <div class="tile-kicker k-amber">Anonymous IP</div>
-          <h3>Tor Mode (+ Tor Tab)</h3>
-          <p>Routes your tab through 3 encrypted Tor relays so websites and Wi-Fi owners cannot see your IP or which sites you visit. Takes a few seconds to connect first.</p>
+      </div>
+      <div class="item">
+        <div class="num">02</div>
+        <div>
+          <strong>Shielded Direct, Tor, or Offline Lock</strong>
+          <span>Choose fast encrypted DNS (1.1.1.1), 3-hop Tor routing per tab to hide your IP, or Offline Lock to cut all internet connections.</span>
         </div>
-        <div class="tile">
-          <div class="tile-kicker k-cyan">Air-Gapped</div>
-          <h3>Offline Lock</h3>
-          <p>Cuts all internet traffic completely. Only your local indexed files and encrypted vault are accessible.</p>
+      </div>
+      <div class="item">
+        <div class="num">03</div>
+        <div>
+          <strong>Ad &amp; popup blocker + 3 security levels</strong>
+          <span>Popups, ad networks, and sites opening extra windows are blocked automatically. Switch between Standard, Safer, and scriptless Safest.</span>
+        </div>
+      </div>
+      <div class="item">
+        <div class="num">04</div>
+        <div>
+          <strong>OS-Cascade Vault + Beta Privacy Lab</strong>
+          <span>Encrypt your saved index with 3 stacked ciphers, Windows hardware protection, and 1-click Panic Wipe. Includes experimental XOR-PIR &amp; PQ Mixnet engines.</span>
         </div>
       </div>
     </div>
 
-    <!-- Step 3 -->
-    <div class="step-panel" id="step-2">
-      <div class="eyebrow">Step 3 of 4 &mdash; Security Slider &amp; Shield</div>
-      <h1>3 protection levels + automatic popup blocking.</h1>
-      <p class="lead">Use the <strong>Security</strong> button in the toolbar to choose how strict websites are treated. Higher protection stops more tracking scripts.</p>
-      <div class="grid">
-        <div class="tile">
-          <div class="tile-kicker k-cyan">Level 1</div>
-          <h3>Standard</h3>
-          <p>Best compatibility for everyday apps and logins while still blocking ad domains, popups, and WebRTC IP leaks.</p>
-        </div>
-        <div class="tile">
-          <div class="tile-kicker k-green">Level 2 &bull; Recommended</div>
-          <h3>Safer</h3>
-          <p>Disables hidden browser fingerprinting tricks like WebGL, AudioContext, and background beacons so sites cannot track your hardware.</p>
-        </div>
-        <div class="tile">
-          <div class="tile-kicker k-amber">Level 3 &bull; Maximum</div>
-          <h3>Safest</h3>
-          <p>Stops external website JavaScript and WebAssembly completely and renders pages as clean, readable HTML only.</p>
-        </div>
-      </div>
-    </div>
-
-    <!-- Step 4 -->
-    <div class="step-panel" id="step-3">
-      <div class="eyebrow">Step 4 of 4 &mdash; Vault, Indexer &amp; Beta Lab</div>
-      <h1>Encrypted local storage &amp; next-gen privacy.</h1>
-      <p class="lead">Everything you index or save stays protected on disk—even if someone copies your drive.</p>
-      <div class="grid-2">
-        <div class="tile">
-          <div class="tile-kicker k-green">Vault &amp; Indexer</div>
-          <h3>OS-Cascade Encryption + Panic Wipe</h3>
-          <p>Open <strong>Vault</strong> to lock your search index with 3 stacked ciphers (BLAKE3 + XChaCha20-Poly1305 + AES-256-GCM) tied to your Windows hardware key. Hit <strong>Panic Wipe</strong> anytime to erase keys and overwrite the vault instantly. Use <strong>Index</strong> to add local folders or websites.</p>
-        </div>
-        <div class="tile">
-          <div class="tile-kicker k-amber">Experimental Beta Lab</div>
-          <h3>Beyond-Tor Modules</h3>
-          <p>Includes built-in <strong>2-Server XOR-PIR</strong> (private database lookup) and a <strong>Post-Quantum Sphinx Mixnet</strong> (ML-KEM-1024 + constant cover traffic) for self-hosted/cooperative relays. Public websites still use Tor or Direct Shielded today.</p>
-        </div>
-      </div>
+    <div class="cta-row">
+      <button class="btn-primary" onclick="window.ipc.postMessage('finish_onboarding')">Start Browsing</button>
+      <button class="btn-ghost" onclick="window.ipc.postMessage('open_vault_onboarding')">Set up Vault</button>
     </div>
   </div>
 
-  <div class="bottom">
-    <div class="dots">
-      <button class="dot active" id="dot-0" onclick="goStep(0)"></button>
-      <button class="dot" id="dot-1" onclick="goStep(1)"></button>
-      <button class="dot" id="dot-2" onclick="goStep(2)"></button>
-      <button class="dot" id="dot-3" onclick="goStep(3)"></button>
+  <div class="playground">
+    <div class="pg-head">
+      <span class="pg-title">Choose your starting setup</span>
+      <span class="pg-hint">Live &bull; Applies immediately</span>
     </div>
-    <div class="nav-btns">
-      <button class="btn-sec" id="prevBtn" onclick="prevStep()" style="visibility:hidden">Back</button>
-      <button class="btn-pri" id="nextBtn" onclick="nextStep()">Next</button>
+
+    <div class="ctrl-group">
+      <div class="ctrl-label">Connection Mode</div>
+      <div class="seg" id="modeSeg">
+        <button data-m="direct" onclick="setMode('direct')">Direct Shielded</button>
+        <button data-m="tor" onclick="setMode('tor')">Tor Anonymous</button>
+        <button data-m="offline" onclick="setMode('offline')">Offline Lock</button>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <div class="ctrl-label">Website Security Level</div>
+      <div class="seg" id="secSeg">
+        <button data-s="standard" onclick="setSec('standard')">Standard</button>
+        <button data-s="safer" onclick="setSec('safer')">Safer</button>
+        <button data-s="safest" onclick="setSec('safest')">Safest</button>
+      </div>
+    </div>
+
+    <div class="readout">
+      <div class="r-row"><span class="r-k">Wi-Fi / ISP sees</span><span class="r-v" id="roWifi"></span></div>
+      <div class="r-row"><span class="r-k">Websites see</span><span class="r-v" id="roSite"></span></div>
+      <div class="r-row"><span class="r-k">Speed &amp; feel</span><span class="r-v" id="roSpeed"></span></div>
+      <div class="r-row"><span class="r-k">Blocked automatically</span><span class="r-v" id="roBlock"></span></div>
     </div>
   </div>
 </div>
 
 <script>
-let cur = 0;
-const total = 4;
-function goStep(n) {
-  cur = Math.max(0, Math.min(total - 1, n));
-  for (let i = 0; i < total; i++) {
-    document.getElementById('step-' + i).classList.toggle('active', i === cur);
-    document.getElementById('dot-' + i).classList.toggle('active', i === cur);
-  }
-  document.getElementById('prevBtn').style.visibility = cur === 0 ? 'hidden' : 'visible';
-  document.getElementById('nextBtn').textContent = cur === total - 1 ? 'Start Browsing' : 'Next';
-}
-function nextStep() {
-  if (cur === total - 1) {
-    window.ipc.postMessage('finish_onboarding');
-  } else {
-    goStep(cur + 1);
-  }
-}
-function prevStep() {
-  if (cur > 0) goStep(cur - 1);
-}
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'ArrowRight' || e.key === 'Enter') nextStep();
-  if (e.key === 'ArrowLeft') prevStep();
-});
+let curMode = '{mode_key}';
+let curSec = '{sec_key}';
+
+const MODE_INFO = {{
+  direct: {{
+    wifi: '<span class="status-dot" style="background:#34d399"></span>Website domain only (DNS &amp; search hidden)',
+    site: 'Your network IP, isolated cookies, no trackers',
+    speed: 'Fastest (instant page loads)'
+  }},
+  tor: {{
+    wifi: '<span class="status-dot" style="background:#fbbf24"></span>Encrypted Tor connection only',
+    site: 'Tor exit IP only (your location hidden)',
+    speed: 'Slower (3 encrypted relays)'
+  }},
+  offline: {{
+    wifi: '<span class="status-dot" style="background:#a1a1aa"></span>Zero traffic (all internet cut off)',
+    site: 'Blocked — local files only',
+    speed: 'Instant (< 2 ms local search)'
+  }}
+}};
+
+const SEC_INFO = {{
+  standard: 'Ads, popups, new windows, WebRTC IP leaks',
+  safer: 'Ads, popups, WebGL &amp; Audio fingerprinting',
+  safest: 'All external JavaScript &amp; WASM (clean HTML only)'
+}};
+
+function render() {{
+  document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('active', b.dataset.m === curMode));
+  document.querySelectorAll('#secSeg button').forEach(b => b.classList.toggle('active', b.dataset.s === curSec));
+  const m = MODE_INFO[curMode] || MODE_INFO.direct;
+  document.getElementById('roWifi').innerHTML = m.wifi;
+  document.getElementById('roSite').textContent = m.site;
+  document.getElementById('roSpeed').textContent = m.speed;
+  document.getElementById('roBlock').textContent = SEC_INFO[curSec] || SEC_INFO.safer;
+}}
+
+function setMode(m) {{
+  curMode = m;
+  render();
+  window.ipc.postMessage('set_mode:' + m);
+}}
+
+function setSec(s) {{
+  curSec = s;
+  render();
+  window.ipc.postMessage('set_sec:' + s);
+}}
+
+render();
 </script>
 </body>
 </html>
-"##.to_string()
+"##
+    )
 }
 
-/// Renders the Google-style Dark Mode Home Page (`opensearch://home`) as native HTML/CSS.
+/// Renders the Encrypted Vault management view (`opensearch://vault`) with native HTML password controls.
+pub fn render_vault_html(
+    vault_exists: bool,
+    unlocked: bool,
+    hw_bound: bool,
+    doc_count: usize,
+    status_msg: Option<&str>,
+) -> String {
+    let state_text = if unlocked {
+        "Unlocked & Active"
+    } else if vault_exists {
+        "Locked on Disk"
+    } else {
+        "Not Created Yet"
+    };
+    let state_col = if unlocked {
+        "#34d399"
+    } else if vault_exists {
+        "#fbbf24"
+    } else {
+        "#a1a1aa"
+    };
+    let hw_text = if hw_bound {
+        "Windows DPAPI Hardware Sealed"
+    } else {
+        "Passphrase Only"
+    };
+    let btn_label = if vault_exists {
+        "Unlock & Load Vault"
+    } else {
+        "Create Encrypted Vault"
+    };
+    let save_btn = if unlocked {
+        r##"<button type="button" class="btn-sec" onclick="window.ipc.postMessage('vault_save')">Save Current Index</button>"##
+    } else {
+        ""
+    };
+    let banner = status_msg
+        .map(|m| format!(r##"<div class="notice">{}</div>"##, escape_html(m)))
+        .unwrap_or_default();
+
+    format!(
+        r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
+    height: 100%;
+    background: #141416;
+    color: #f4f4f5;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  }}
+  .page {{
+    max-width: 580px;
+    margin: 0 auto;
+    padding: 56px 24px;
+  }}
+  .back {{
+    background: none;
+    border: none;
+    color: #a1a1aa;
+    font-size: 13px;
+    cursor: pointer;
+    font-family: inherit;
+    margin-bottom: 24px;
+  }}
+  .back:hover {{ color: #fafafa; }}
+  h1 {{
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    margin-bottom: 8px;
+  }}
+  .desc {{
+    font-size: 14px;
+    line-height: 1.55;
+    color: #a1a1aa;
+    margin-bottom: 24px;
+  }}
+  .panel {{
+    background: #1c1c1f;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 12px;
+    padding: 22px;
+    margin-bottom: 18px;
+  }}
+  .meta-row {{
+    display: flex;
+    justify-content: space-between;
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+    font-size: 13px;
+  }}
+  .meta-row:last-child {{ border-bottom: none; }}
+  .mk {{ color: #71717a; }}
+  .mv {{ color: #e4e4e7; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12.5px; }}
+  label {{
+    display: block;
+    font-size: 13px;
+    font-weight: 500;
+    color: #d4d4d8;
+    margin-bottom: 8px;
+  }}
+  .input-row {{
+    display: flex;
+    gap: 8px;
+    margin-bottom: 16px;
+  }}
+  input[type="password"], input[type="text"] {{
+    flex: 1;
+    height: 42px;
+    background: #101012;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 8px;
+    padding: 0 14px;
+    color: #fafafa;
+    font-size: 14.5px;
+    font-family: inherit;
+    outline: none;
+  }}
+  input:focus {{
+    border-color: rgba(255,255,255,0.32);
+  }}
+  .eye-btn {{
+    background: #101012;
+    border: 1px solid rgba(255,255,255,0.12);
+    color: #a1a1aa;
+    border-radius: 8px;
+    padding: 0 14px;
+    font-size: 12.5px;
+    cursor: pointer;
+    font-family: inherit;
+  }}
+  .eye-btn:hover {{ color: #fafafa; }}
+  .actions {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }}
+  .btn-pri {{
+    background: #fafafa;
+    color: #141416;
+    border: none;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }}
+  .btn-pri:hover {{ opacity: 0.9; }}
+  .btn-sec {{
+    background: #242428;
+    color: #fafafa;
+    border: 1px solid rgba(255,255,255,0.10);
+    border-radius: 8px;
+    padding: 10px 16px;
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: inherit;
+  }}
+  .btn-danger {{
+    background: rgba(251,113,133,0.10);
+    color: #fb7185;
+    border: 1px solid rgba(251,113,133,0.28);
+    border-radius: 8px;
+    padding: 10px 16px;
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: inherit;
+    margin-left: auto;
+  }}
+  .notice {{
+    background: #1c1c1f;
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 8px;
+    padding: 11px 14px;
+    font-size: 13px;
+    color: #e4e4e7;
+    margin-bottom: 18px;
+  }}
+</style>
+</head>
+<body>
+<div class="page">
+  <button class="back" onclick="window.ipc.postMessage('home')">&larr; Back to Search</button>
+  <h1>Encrypted Vault</h1>
+  <p class="desc">Protects your local search index and saved history on disk using OS-Cascade (BLAKE3 whitening, XChaCha20-Poly1305, and AES-256-GCM) bound to your device.</p>
+  {banner}
+  <div class="panel">
+    <div class="meta-row"><span class="mk">Status</span><span class="mv" style="color:{state_col}">{state_text}</span></div>
+    <div class="meta-row"><span class="mk">Key Binding</span><span class="mv">{hw_text}</span></div>
+    <div class="meta-row"><span class="mk">Cached Documents</span><span class="mv">{doc_count}</span></div>
+  </div>
+
+  <form class="panel" onsubmit="submitVault(event)">
+    <label for="vp">Vault Passphrase</label>
+    <div class="input-row">
+      <input id="vp" type="password" autofocus placeholder="Enter a strong passphrase..." />
+      <button type="button" class="eye-btn" onclick="toggleVis()">Show</button>
+    </div>
+    <div class="actions">
+      <button type="submit" class="btn-pri">{btn_label}</button>
+      {save_btn}
+      <button type="button" class="btn-danger" onclick="confirmWipe()">Panic Wipe</button>
+    </div>
+  </form>
+</div>
+<script>
+function toggleVis() {{
+  const el = document.getElementById('vp');
+  const btn = event.target;
+  if (el.type === 'password') {{ el.type = 'text'; btn.textContent = 'Hide'; }}
+  else {{ el.type = 'password'; btn.textContent = 'Show'; }}
+}}
+function submitVault(e) {{
+  e.preventDefault();
+  const pass = document.getElementById('vp').value;
+  if (!pass) return;
+  window.ipc.postMessage('vault_submit:' + pass);
+}}
+function confirmWipe() {{
+  window.ipc.postMessage('vault_wipe');
+}}
+</script>
+</body>
+</html>
+"##
+    )
+}
+
+/// Renders the Local & Web Indexer view (`opensearch://index`) with native HTML inputs.
+pub fn render_index_html(
+    doc_count: usize,
+    default_url: &str,
+    default_folder: &str,
+    status_msg: Option<&str>,
+) -> String {
+    let url_esc = escape_html(default_url);
+    let folder_esc = escape_html(default_folder);
+    let banner = status_msg
+        .map(|m| format!(r##"<div class="notice">{}</div>"##, escape_html(m)))
+        .unwrap_or_default();
+
+    format!(
+        r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
+    height: 100%;
+    background: #141416;
+    color: #f4f4f5;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  }}
+  .page {{
+    max-width: 620px;
+    margin: 0 auto;
+    padding: 56px 24px;
+  }}
+  .back {{
+    background: none;
+    border: none;
+    color: #a1a1aa;
+    font-size: 13px;
+    cursor: pointer;
+    font-family: inherit;
+    margin-bottom: 24px;
+  }}
+  .back:hover {{ color: #fafafa; }}
+  h1 {{ font-size: 28px; font-weight: 700; letter-spacing: -0.025em; margin-bottom: 8px; }}
+  .desc {{ font-size: 14px; line-height: 1.55; color: #a1a1aa; margin-bottom: 24px; }}
+  .panel {{
+    background: #1c1c1f;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 12px;
+    padding: 20px;
+    margin-bottom: 16px;
+  }}
+  label {{ display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; }}
+  .row {{ display: flex; gap: 10px; }}
+  input {{
+    flex: 1;
+    height: 40px;
+    background: #101012;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 8px;
+    padding: 0 12px;
+    color: #fafafa;
+    font-size: 13.5px;
+    font-family: inherit;
+    outline: none;
+  }}
+  input:focus {{ border-color: rgba(255,255,255,0.30); }}
+  .btn {{
+    background: #fafafa;
+    color: #141416;
+    border: none;
+    border-radius: 8px;
+    padding: 0 18px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }}
+  .btn:hover {{ opacity: 0.9; }}
+  .notice {{
+    background: #1c1c1f;
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 8px;
+    padding: 11px 14px;
+    font-size: 13px;
+    color: #e4e4e7;
+    margin-bottom: 18px;
+  }}
+</style>
+</head>
+<body>
+<div class="page">
+  <button class="back" onclick="window.ipc.postMessage('home')">&larr; Back to Search</button>
+  <h1>Local Index Library</h1>
+  <p class="desc">Currently caching <strong>{doc_count}</strong> documents locally for instant offline search (&lt; 2 ms).</p>
+  {banner}
+  <form class="panel" onsubmit="event.preventDefault(); window.ipc.postMessage('crawl:' + document.getElementById('cu').value);">
+    <label for="cu">Crawl Website into Local Index (up to 15 pages)</label>
+    <div class="row">
+      <input id="cu" type="text" value="{url_esc}" />
+      <button type="submit" class="btn">Crawl Site</button>
+    </div>
+  </form>
+  <form class="panel" onsubmit="event.preventDefault(); window.ipc.postMessage('index_folder:' + document.getElementById('fd').value);">
+    <label for="fd">Index Local Folder (Markdown, Text, Code, HTML)</label>
+    <div class="row">
+      <input id="fd" type="text" value="{folder_esc}" />
+      <button type="submit" class="btn">Index Folder</button>
+    </div>
+  </form>
+</div>
+</body>
+</html>
+"##
+    )
+}
+
+/// Renders the warm neutral Dark Mode Home Page (`opensearch://home`) as native HTML/CSS.
 pub fn render_home_html(doc_count: usize, top_terms: &[String], offline_only: bool) -> String {
     let suggestions_json = serde_json_array(top_terms);
     let mode_chip = if offline_only {
@@ -417,8 +767,8 @@ pub fn render_home_html(doc_count: usize, top_terms: &[String], offline_only: bo
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{
     height: 100%;
-    background: #090a0d;
-    color: #fafafa;
+    background: #141416;
+    color: #f4f4f5;
     font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
     display: flex;
     flex-direction: column;
@@ -428,101 +778,87 @@ pub fn render_home_html(doc_count: usize, top_terms: &[String], offline_only: bo
     display: flex;
     justify-content: flex-end;
     align-items: center;
-    gap: 10px;
+    gap: 16px;
     padding: 18px 28px;
     font-size: 13px;
   }}
   .top-nav button {{
-    background: #111319;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    color: #d4d4d8;
+    background: none;
+    border: none;
+    color: #a1a1aa;
     font-size: 13px;
     font-weight: 500;
-    padding: 7px 14px;
-    border-radius: 8px;
     cursor: pointer;
     font-family: inherit;
-    transition: background 140ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms, transform 110ms;
+    transition: color 140ms;
   }}
-  .top-nav button:hover {{
-    background: #181b24;
-    color: #fafafa;
-    border-color: rgba(255, 255, 255, 0.16);
-  }}
-  .top-nav button:active {{ transform: scale(0.97); }}
+  .top-nav button:hover {{ color: #fafafa; }}
   .shield-chip {{
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    background: rgba(52, 211, 153, 0.09);
-    border: 1px solid rgba(52, 211, 153, 0.25);
-    color: #34d399;
-    padding: 6px 12px;
-    border-radius: 8px;
-    font-size: 12px;
-    font-weight: 600;
+    color: #a1a1aa;
+    font-size: 12.5px;
+    font-weight: 500;
   }}
-  .shield-chip.offline {{
-    background: rgba(251, 191, 36, 0.09);
-    color: #fbbf24;
-    border-color: rgba(251, 191, 36, 0.25);
+  .shield-chip::before {{
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #34d399;
   }}
+  .shield-chip.offline::before {{ background: #fbbf24; }}
   .center {{
     flex: 1;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding-bottom: 84px;
+    padding-bottom: 92px;
   }}
   .brand-lockup {{
     display: flex;
     align-items: center;
-    gap: 18px;
-    margin-bottom: 12px;
+    gap: 14px;
+    margin-bottom: 8px;
     user-select: none;
   }}
   .wordmark {{
-    font-size: 62px;
-    font-weight: 800;
-    letter-spacing: -0.04em;
+    font-size: 46px;
+    font-weight: 700;
+    letter-spacing: -0.035em;
     line-height: 1;
     color: #fafafa;
   }}
   .beta-pill {{
-    font-family: 'Cascadia Mono', Consolas, monospace;
-    font-size: 11px;
-    letter-spacing: 0.10em;
-    color: #a1a1aa;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    padding: 3px 9px;
-    border-radius: 6px;
-    margin-bottom: 28px;
+    font-size: 13px;
+    color: #71717a;
+    margin-bottom: 26px;
   }}
   .search-wrap {{
     position: relative;
-    width: min(620px, 90vw);
+    width: min(632px, 90vw);
   }}
   .search-box {{
     display: flex;
     align-items: center;
     height: 52px;
-    padding: 0 18px;
-    background: #111319;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 14px;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 16px 36px -10px rgba(0, 0, 0, 0.65);
-    transition: background 150ms, border-color 150ms, box-shadow 150ms;
+    padding: 0 16px;
+    background: #1c1c1f;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25), 0 16px 36px -12px rgba(0, 0, 0, 0.55);
+    transition: background 140ms, border-color 140ms;
   }}
   .search-box:hover, .search-box:focus-within {{
-    background: #151821;
+    background: #202024;
     border-color: rgba(255, 255, 255, 0.24);
-    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12), 0 16px 36px -10px rgba(0, 0, 0, 0.7);
   }}
   .search-wrap.has-ac .search-box {{
-    background: #151821;
-    border-color: rgba(255, 255, 255, 0.20);
-    border-radius: 14px 14px 0 0;
+    background: #202024;
+    border-color: rgba(255, 255, 255, 0.22);
+    border-radius: 12px 12px 0 0;
   }}
   .icon-search {{
     width: 18px;
@@ -556,10 +892,10 @@ pub fn render_home_html(doc_count: usize, top_terms: &[String], offline_only: bo
     left: 0;
     right: 0;
     top: 52px;
-    background: #151821;
+    background: #202024;
     border: 1px solid rgba(255, 255, 255, 0.16);
     border-top: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 0 0 14px 14px;
+    border-radius: 0 0 12px 12px;
     padding: 6px 0 10px 0;
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
     z-index: 20;
@@ -569,36 +905,41 @@ pub fn render_home_html(doc_count: usize, top_terms: &[String], offline_only: bo
     display: flex;
     align-items: center;
     padding: 8px 18px;
-    font-size: 14.5px;
+    font-size: 14px;
     color: #e4e4e7;
     cursor: pointer;
   }}
-  .ac-item:hover {{ background: #1e2330; }}
-  .buttons {{
-    display: flex;
-    gap: 10px;
-    margin-top: 22px;
+  .ac-item:hover {{ background: #2a2a30; }}
+  .kbd-enter {{
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 11px;
+    color: #71717a;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    padding: 3px 8px;
+    border-radius: 6px;
+    margin-left: 8px;
+    user-select: none;
   }}
-  .btn {{
-    background: #111319;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    color: #e4e4e7;
-    border-radius: 8px;
-    padding: 0 20px;
-    height: 36px;
-    font-size: 13.5px;
-    font-weight: 500;
+  .sub-links {{
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    margin-top: 20px;
+    font-size: 13px;
+    color: #71717a;
+  }}
+  .sub-links button {{
+    background: none;
+    border: none;
+    color: #a1a1aa;
+    font-size: 13px;
     font-family: inherit;
     cursor: pointer;
-    transition: background 140ms, border-color 140ms, transform 110ms;
+    transition: color 140ms;
   }}
-  .btn:hover {{
-    background: #181b24;
-    border-color: rgba(255, 255, 255, 0.22);
-  }}
-  .btn:active {{ transform: scale(0.97); }}
+  .sub-links button:hover {{ color: #fafafa; }}
   .footer {{
-    background: #090a0d;
+    background: #141416;
     border-top: 1px solid rgba(255, 255, 255, 0.07);
     padding: 12px 28px;
     display: flex;
@@ -611,38 +952,39 @@ pub fn render_home_html(doc_count: usize, top_terms: &[String], offline_only: bo
 </head>
 <body>
   <div class="top-nav">
-    <button onclick="window.ipc.postMessage('open_welcome')">Beta Guide</button>
-    <button onclick="window.ipc.postMessage('open_index')">Index Files</button>
-    <button onclick="window.ipc.postMessage('open_vault')">Vault</button>
     {mode_chip}
   </div>
 
   <div class="center">
     <div class="brand-lockup">
-      <svg width="56" height="56" viewBox="0 0 512 512" fill="none">
-        <rect x="20" y="20" width="472" height="472" rx="112" fill="#111319" stroke="#222630" stroke-width="4"/>
-        <path d="M 320.6 320.6 A 114 114 0 1 1 320.6 159.4" stroke="#F8FAFC" stroke-width="34" stroke-linecap="butt"/>
-        <path d="M 338.7 183.0 A 114 114 0 0 1 338.7 297.0" stroke="#52525B" stroke-width="34" stroke-linecap="butt"/>
-        <path d="M 312 312 L 392 392" stroke="#F8FAFC" stroke-width="34" stroke-linecap="butt"/>
-        <path d="M 240 192 L 288 240 L 240 288 L 192 240 Z" fill="#F8FAFC"/>
-        <path d="M 240 218 L 262 240 L 240 262 L 218 240 Z" fill="#111319"/>
+      <svg width="42" height="42" viewBox="0 0 512 512" fill="none">
+        <rect x="20" y="20" width="472" height="472" rx="112" fill="#1C1C1F" stroke="#2E2E34" stroke-width="5"/>
+        <path d="M 320.6 320.6 A 114 114 0 1 1 320.6 159.4" stroke="#F4F4F5" stroke-width="34" stroke-linecap="butt"/>
+        <path d="M 338.7 183.0 A 114 114 0 0 1 338.7 297.0" stroke="#71717A" stroke-width="34" stroke-linecap="butt"/>
+        <path d="M 312 312 L 392 392" stroke="#F4F4F5" stroke-width="34" stroke-linecap="butt"/>
+        <path d="M 240 192 L 288 240 L 240 288 L 192 240 Z" fill="#F4F4F5"/>
+        <path d="M 240 218 L 262 240 L 240 262 L 218 240 Z" fill="#1C1C1F"/>
       </svg>
       <div class="wordmark">OpenSearch</div>
     </div>
-    <div class="beta-pill">PUBLIC BETA &bull; LOCAL-FIRST ENCRYPTED SEARCH</div>
+    <div class="beta-pill">Beta 0.1 &middot; Local-first search &amp; isolated web</div>
 
     <div class="search-wrap" id="wrap">
       <form class="search-box" onsubmit="submitSearch(event)">
         <svg class="icon-search" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-        <input id="q" type="text" autocomplete="off" autofocus placeholder="Search the web or your local encrypted index" oninput="onInput()" />
+        <input id="q" type="text" autocomplete="off" autofocus placeholder="Search local files or the web..." oninput="onInput()" />
         <button type="button" class="clear-btn" id="clr" onclick="clearInput()">&times;</button>
+        <span class="kbd-enter">Enter &crarr;</span>
       </form>
       <div class="ac-list" id="ac"></div>
     </div>
 
-    <div class="buttons">
-      <button class="btn" onclick="submitSearch(event)">OpenSearch Search</button>
-      <button class="btn" onclick="window.ipc.postMessage('open_index')">Index Local Files</button>
+    <div class="sub-links">
+      <button onclick="window.ipc.postMessage('open_vault')">Encrypted Vault</button>
+      <span>&middot;</span>
+      <button onclick="window.ipc.postMessage('open_index')">Index Files &amp; Sites</button>
+      <span>&middot;</span>
+      <button onclick="window.ipc.postMessage('open_welcome')">Beta Guide</button>
     </div>
   </div>
 
@@ -902,8 +1244,8 @@ pub fn render_serp_html(
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   body {{
-    background: #090a0d;
-    color: #fafafa;
+    background: #141416;
+    color: #f4f4f5;
     font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
     min-height: 100vh;
     font-variant-numeric: tabular-nums;
@@ -912,7 +1254,7 @@ pub fn render_serp_html(
     position: sticky;
     top: 0;
     z-index: 10;
-    background: rgba(9, 10, 13, 0.85);
+    background: rgba(20, 20, 22, 0.86);
     backdrop-filter: blur(20px) saturate(180%);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -942,15 +1284,14 @@ pub fn render_serp_html(
     width: min(692px, 68vw);
     height: 44px;
     padding: 0 16px;
-    background: #111319;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 12px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    background: #1c1c1f;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 10px;
     transition: border-color 140ms, background 140ms;
   }}
   .search-pill:focus-within {{
-    background: #151821;
-    border-color: rgba(255, 255, 255, 0.25);
+    background: #222226;
+    border-color: rgba(255, 255, 255, 0.24);
   }}
   .search-pill input {{
     flex: 1;
@@ -1237,7 +1578,7 @@ pub fn render_serp_html(
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
     padding: 20px;
-    background: #111319;
+    background: #1c1c1f;
   }}
   .knowledge-card h3 {{
     font-size: 16px;

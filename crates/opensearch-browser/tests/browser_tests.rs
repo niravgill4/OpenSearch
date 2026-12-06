@@ -2,8 +2,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use opensearch_browser::search_page::{
-    normalize_snippet, render_home_html, render_scriptless_page_html, render_serp_html,
-    render_welcome_html, ImageResult,
+    normalize_snippet, render_home_html, render_index_html, render_scriptless_page_html,
+    render_serp_html, render_vault_html, render_welcome_html, ImageResult,
 };
 use opensearch_browser::ui::letterbox_bounds;
 use opensearch_browser::{BrowserBroker, JobSandbox, RenderNode, RenderTree, SandboxConfig};
@@ -182,9 +182,16 @@ fn test_google_html_templates_and_snippet_normalization() {
     assert!(!safest_html.contains("evil()"));
     assert!(safest_html.contains("Safest Mode"));
 
-    let welcome = render_welcome_html();
-    assert!(welcome.contains("Public Beta"));
+    let welcome = render_welcome_html(false, "Safer", false);
+    assert!(welcome.contains("Beta 0.1"));
     assert!(welcome.contains("Direct Shielded"));
-    assert!(welcome.contains("Tor Mode"));
+    assert!(welcome.contains("Tor Anonymous"));
     assert!(welcome.contains("finish_onboarding"));
+
+    let vault_page = render_vault_html(false, false, true, 12, None);
+    assert!(vault_page.contains("Create Encrypted Vault"));
+    assert!(vault_page.contains("vault_submit:"));
+
+    let index_page = render_index_html(12, "https://example.com", "C:\\docs", None);
+    assert!(index_page.contains("Index Local Folder"));
 }
