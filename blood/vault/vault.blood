@@ -1,0 +1,339 @@
+/// The encrypted `.osvault` file: a 4 KiB superblock, then 64 KiB pages, each sealed three times
+/// (BLAKE3 whitening, XChaCha20-Poly1305, AES-256-GCM) and covered by a keyed Merkle root.
+/// The bytes on disk are the Rust version's `OSV1` format, so either program opens the other's files.
+namespace opensearch.vault
+
+pub const SUPERBLOCK_SIZE: u64 = 4096
+pub const PAGE_SIZE: u64 = 65536
+/// Plaintext bytes per page: the page less two nonces (12 + 24) and two tags (16 + 16).
+pub const PAGE_PAYLOAD_SIZE: u64 = 65468
+
+const FORMAT_VERSION: u32 = 1
+const AES_NONCE: u64 = 12
+const INNER_LEN: u64 = 65508
+const KEYRING_LEN: u64 = 160
+const SEALED_KEYRING_LEN: u64 = 176
+const PARAMS_AT: u64 = 44
+const SB_NONCE_AT: u64 = 56
+const PAGE_COUNT_AT: u64 = 80
+const EPOCH_AT: u64 = 88
+const MERKLE_AT: u64 = 96
+const KEYRING_AT: u64 = 128
+
+// Offsets into `Vault.keys`: the key-encryption key, then the keyring as it is stored.
+const KEK_AT: u64 = 0
+const RING_AT: u64 = 32
+const DEK_INDEX_AT: u64 = 32
+const INTEGRITY_AT: u64 = 160
+const KEYS_LEN: u64 = 192
+
+/// An open vault. It is linear: the only way to let go of it is [[Vault.close]], which wipes the
+/// keys. The keys live in one heap buffer that never moves, so no copy is left behind.
+pub linear struct Vault {
+    priv fd: std.os.Fd
+    priv keys: Vec<u8>
+    priv pinned: bool
+    priv salt: [u8; 32]
+    priv params: KdfParams
+    priv pages: u64
+    priv epoch: u64
+    priv hashes: Vec<[u8; 32]>
+    priv locked: bool
+}
+
+/// Creates a new vault at `path`; fails if a file is already there.
+pub fn Vault.create(path: str, passphrase: [u8], params: KdfParams, device: Option<[u8; 32]>) -> Vault
+    needs { std.sys.Fs, std.sys.Random, KeyMemory }
+    fails { VaultError, std.sys.IoError } {
+    let salt = arr32(random(32)?)
+    let ring = random(KEYRING_LEN)?
+    defer wipe(mut ring)
+    let (keys, pinned) = new_keys(passphrase, salt, params, device)?
+    let _ = std.slice.copy_bytes(mut keys.slice_mut(RING_AT, KEYS_LEN), ring)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 384)?
+    let v = Vault { fd: move fd, keys, pinned, salt, params, pages: 0, epoch: 1, hashes: [], locked: false }
+    errdefer v.close_quiet()
+    v.write_superblock()?
+    std.sys.Fs.sync(v.fd, .Stable)?
+    v
+}
+
+/// Opens a vault: authenticates the superblock, then checks every page against the Merkle root.
+pub fn Vault.open(path: str, passphrase: [u8], device: Option<[u8; 32]>) -> Vault
+    needs { std.sys.Fs, KeyMemory }
+    fails { VaultError, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let sb = std.bytes.Bytes.with_capacity(SUPERBLOCK_SIZE)
+    if read_full(fd, 0, SUPERBLOCK_SIZE, mut sb)? < SUPERBLOCK_SIZE { fail VaultError.InvalidFormat }
+    if !sb.view_of()[0..4].eq(b"OSV1") || std.bytes.load_u32_le(sb, 4) != FORMAT_VERSION { fail VaultError.InvalidFormat }
+    let salt = arr32(sb.view_of()[12..44])
+    let params = KdfParams {
+        mem_kib: std.bytes.load_u32_le(sb, PARAMS_AT),
+        iterations: std.bytes.load_u32_le(sb, PARAMS_AT + 4),
+        lanes: std.bytes.load_u32_le(sb, PARAMS_AT + 8),
+    }
+    let pages = std.bytes.load_u64_le(sb, PAGE_COUNT_AT)
+    let epoch = std.bytes.load_u64_le(sb, EPOCH_AT)
+    let merkle = arr32(sb.view_of()[MERKLE_AT..KEYRING_AT])
+    let (keys, pinned) = new_keys(passphrase, salt, params, device)?
+    errdefer drop_keys(mut keys, pinned)
+    let kek = arr32(keys.view_of()[KEK_AT..RING_AT])
+    defer std.mem.volatile_zero(mut kek)
+    let aad = superblock_aad(pages, epoch, merkle)
+    opensearch.vault.xchacha.open_into(kek, sb.view_of()[SB_NONCE_AT..PAGE_COUNT_AT], aad, sb.view_of()[KEYRING_AT..KEYRING_AT + SEALED_KEYRING_LEN], mut keys.slice_mut(RING_AT, KEYS_LEN)) catch {
+        _ => fail VaultError.AuthenticationFailed
+    }
+    let hashes: Vec<[u8; 32]> = []
+    let page = std.bytes.Bytes.with_capacity(PAGE_SIZE)
+    let integrity = arr32(keys.view_of()[INTEGRITY_AT..KEYS_LEN])
+    defer std.mem.volatile_zero(mut integrity)
+    for id in 0..pages {
+        page.clear()
+        if read_full(fd, page_offset(id), PAGE_SIZE, mut page)? < PAGE_SIZE { fail VaultError.InvalidFormat }
+        hashes.push(hash_page(integrity, id, page))
+    }
+    if !std.crypto.ct_eq(merkle_root(integrity, hashes), merkle) { fail VaultError.MerkleMismatch }
+    Vault { fd: move fd, keys, pinned, salt, params, pages, epoch, hashes, locked: false }
+}
+
+pub fn Vault.page_count(v: Vault) -> u64 { v.pages }
+
+pub fn Vault.is_locked(v: Vault) -> bool { v.locked }
+
+/// Whether the operating system agreed to keep the keys out of swap.
+pub fn Vault.keys_pinned(v: Vault) -> bool { v.pinned }
+
+/// Adds a page of encrypted zeros and returns its number.
+pub fn Vault.allocate_page(mut v: Vault) -> u64 needs { std.sys.Fs, std.sys.Random } fails { VaultError, std.sys.IoError } {
+    if v.locked { fail VaultError.Locked }
+    let id = v.pages
+    v.pages += 1
+    v.hashes.push([0; 32])
+    let zeros: Vec<u8> = Vec.filled(PAGE_PAYLOAD_SIZE, 0)
+    v.write_page(id, zeros)?
+    v.commit()?
+    id
+}
+
+/// Encrypts `plain` into page `id`. Call [[Vault.commit]] to make the change take effect: until
+/// then the superblock still covers the old contents.
+pub fn Vault.write_page(mut v: Vault, id: u64, plain: [u8])
+    needs { std.sys.Fs, std.sys.Random }
+    fails { VaultError, std.sys.IoError }
+    requires plain.len == PAGE_PAYLOAD_SIZE {
+    if v.locked { fail VaultError.Locked }
+    if id >= v.pages { fail VaultError.PageOutOfBounds { page_id: id } }
+    let nonces = random(AES_NONCE + opensearch.vault.xchacha.NONCE_LEN)?
+    let xnonce = nonces.view_of()[AES_NONCE..36]
+    let aad = page_aad(id)
+    let dek = v.keys.view_of()[DEK_INDEX_AT..DEK_INDEX_AT + 32]
+
+    // Layer 1: whiten with a BLAKE3 keystream.
+    let white = whitening(dek, id, xnonce)
+    defer wipe(mut white)
+    for i in 0..PAGE_PAYLOAD_SIZE { white[i] = white[i] ^ plain[i] }
+
+    // Layer 2: XChaCha20-Poly1305, stored behind its nonce.
+    let inner: Vec<u8> = Vec.filled(INNER_LEN, 0)
+    let _ = std.slice.copy_bytes(mut inner.slice_mut(0, 24), xnonce)
+    let k2 = derive_subkey(dek, "os-cascade-l2-xchacha20poly1305-v1")
+    defer std.mem.volatile_zero(mut k2)
+    opensearch.vault.xchacha.seal_into(k2, xnonce, aad, white, mut inner.slice_mut(24, INNER_LEN)) catch { _ => fail VaultError.TamperedPage { page_id: id } }
+
+    // Layer 3: AES-256-GCM over nonce, ciphertext and tag.
+    let raw: Vec<u8> = Vec.filled(PAGE_SIZE, 0)
+    let _ = std.slice.copy_bytes(mut raw.slice_mut(0, AES_NONCE), nonces.view_of()[0..AES_NONCE])
+    let aes = aes_key(dek, id)?
+    defer aes.wipe()
+    aes.seal_into(arr12(nonces.view_of()[0..AES_NONCE]), aad, inner, mut raw.slice_mut(AES_NONCE, PAGE_SIZE)) catch { _ => fail VaultError.TamperedPage { page_id: id } }
+
+    write_full(v.fd, page_offset(id), raw)?
+    v.hashes[id] = hash_page(v.keys.view_of()[INTEGRITY_AT..KEYS_LEN], id, raw)
+}
+
+/// Decrypts page `id`: `PAGE_PAYLOAD_SIZE` bytes. [[wipe]] the result once it has been used.
+pub fn Vault.read_page(v: Vault, id: u64) -> Vec<u8> needs { std.sys.Fs } fails { VaultError, std.sys.IoError } {
+    if v.locked { fail VaultError.Locked }
+    if id >= v.pages { fail VaultError.PageOutOfBounds { page_id: id } }
+    let raw = std.bytes.Bytes.with_capacity(PAGE_SIZE)
+    if read_full(v.fd, page_offset(id), PAGE_SIZE, mut raw)? < PAGE_SIZE { fail VaultError.TamperedPage { page_id: id } }
+    let aad = page_aad(id)
+    let dek = v.keys.view_of()[DEK_INDEX_AT..DEK_INDEX_AT + 32]
+    let bytes: [u8] = raw.view_of()
+
+    let aes = aes_key(dek, id)?
+    defer aes.wipe()
+    let inner = std.bytes.Bytes.with_capacity(INNER_LEN)
+    aes.open(bytes[0..AES_NONCE], aad, bytes[AES_NONCE..PAGE_SIZE], mut inner) catch { _ => fail VaultError.TamperedPage { page_id: id } }
+    if inner.len() != INNER_LEN { fail VaultError.TamperedPage { page_id: id } }
+
+    let k2 = derive_subkey(dek, "os-cascade-l2-xchacha20poly1305-v1")
+    defer std.mem.volatile_zero(mut k2)
+    let out: Vec<u8> = Vec.filled(PAGE_PAYLOAD_SIZE, 0)
+    let envelope: [u8] = inner.view_of()
+    opensearch.vault.xchacha.open_into(k2, envelope[0..24], aad, envelope[24..INNER_LEN], mut out.slice_mut(0, PAGE_PAYLOAD_SIZE)) catch {
+        _ => fail VaultError.TamperedPage { page_id: id }
+    }
+    let white = whitening(dek, id, envelope[0..24])
+    for i in 0..PAGE_PAYLOAD_SIZE { out[i] = out[i] ^ white[i] }
+    wipe(mut white)
+    out
+}
+
+/// Writes the new Merkle root and epoch, then flushes to disk.
+pub fn Vault.commit(mut v: Vault) needs { std.sys.Fs, std.sys.Random } fails { VaultError, std.sys.IoError } {
+    if v.locked { fail VaultError.Locked }
+    v.epoch += 1
+    v.write_superblock()?
+    std.sys.Fs.sync(v.fd, .Stable)?
+}
+
+/// Wipes every key. The file stays; the vault must be opened again to be read.
+pub fn Vault.lock(mut v: Vault) needs { KeyMemory } {
+    if v.locked { return }
+    drop_keys(mut v.keys, v.pinned)
+    v.pinned = false
+    v.hashes.clear()
+    v.locked = true
+}
+
+/// Destroys the vault: wipes the keys and overwrites the superblock, which holds the only copy
+/// of the page keys, with random bytes.
+pub fn Vault.panic_wipe(mut v: Vault) needs { std.sys.Fs, std.sys.Random, KeyMemory } fails { VaultError, std.sys.IoError } {
+    v.lock()
+    write_full(v.fd, 0, random(SUPERBLOCK_SIZE)?)?
+    std.sys.Fs.sync(v.fd, .Stable)?
+}
+
+/// Wipes the keys and closes the file.
+pub fn Vault.close(move v: Vault) needs { std.sys.Fs, KeyMemory } fails { std.sys.IoError } {
+    v.lock()
+    let Vault { fd, .. } = move v
+    std.sys.Fs.close(move fd)?
+}
+
+/// [[Vault.close]] for cleanup paths, where a close error has nobody to go to.
+pub fn Vault.close_quiet(move v: Vault) needs { std.sys.Fs, KeyMemory } {
+    v.lock()
+    let Vault { fd, .. } = move v
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv fn Vault.write_superblock(v: Vault) needs { std.sys.Fs, std.sys.Random } fails { VaultError, std.sys.IoError } {
+    let keys = v.keys.view_of()
+    let root = merkle_root(keys[INTEGRITY_AT..KEYS_LEN], v.hashes)
+    let nonce = random(opensearch.vault.xchacha.NONCE_LEN)?
+    let kek = arr32(keys[KEK_AT..RING_AT])
+    defer std.mem.volatile_zero(mut kek)
+    let sb = std.bytes.Bytes.with_capacity(SUPERBLOCK_SIZE)
+    sb.push_str("OSV1")
+    sb.push_u32_le(FORMAT_VERSION)
+    sb.push_u32_le(0)
+    sb.push_bytes(v.salt)
+    sb.push_u32_le(v.params.mem_kib)
+    sb.push_u32_le(v.params.iterations)
+    sb.push_u32_le(v.params.lanes)
+    sb.push_bytes(nonce)
+    sb.push_u64_le(v.pages)
+    sb.push_u64_le(v.epoch)
+    sb.push_bytes(root)
+    let sealed: [u8; 176] = [0; 176]
+    opensearch.vault.xchacha.seal_into(kek, nonce, superblock_aad(v.pages, v.epoch, root), keys[RING_AT..KEYS_LEN], mut sealed) catch { _ => fail VaultError.AuthenticationFailed }
+    sb.push_bytes(sealed)
+    while sb.len() < SUPERBLOCK_SIZE { sb.push_byte(0) }
+    write_full(v.fd, 0, sb)?
+}
+
+/// A key buffer holding only the key-encryption key, pinned if the system allows it.
+priv fn new_keys(passphrase: [u8], salt: [u8], params: KdfParams, device: Option<[u8; 32]>) -> (Vec<u8>, bool) needs { KeyMemory } fails { VaultError } {
+    let mk = derive_master_key(passphrase, salt, params, device)?
+    let kek = derive_subkey(mk, "opensearch-vault-kek-v1")
+    let keys: Vec<u8> = Vec.filled(KEYS_LEN, 0)
+    let pinned = KeyMemory.pin(mut keys.slice_mut(0, KEYS_LEN))
+    let _ = std.slice.copy_bytes(mut keys.slice_mut(0, 32), kek)
+    std.mem.volatile_zero(mut mk)
+    std.mem.volatile_zero(mut kek)
+    (keys, pinned)
+}
+
+priv fn drop_keys(mut keys: Vec<u8>, pinned: bool) needs { KeyMemory } {
+    wipe(mut keys)
+    if pinned { KeyMemory.unpin(mut keys.slice_mut(0, KEYS_LEN)) }
+}
+
+priv fn page_offset(id: u64) -> u64 { SUPERBLOCK_SIZE + id * PAGE_SIZE }
+
+priv fn page_aad(id: u64) -> [u8; 8] { le64(id) }
+
+priv fn superblock_aad(pages: u64, epoch: u64, root: [u8; 32]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(52)
+    b.push_u32_le(FORMAT_VERSION)
+    b.push_u64_le(pages)
+    b.push_u64_le(epoch)
+    b.push_bytes(root)
+    b
+}
+
+priv fn aes_key(dek: [u8], id: u64) -> std.crypto.AesGcmKey fails { VaultError } {
+    let k3 = derive_subkey(dek, "os-cascade-l3-aes256gcm-v1")
+    defer std.mem.volatile_zero(mut k3)
+    std.crypto.AesGcmKey.new(k3) catch { _ => fail VaultError.TamperedPage { page_id: id } }
+}
+
+priv fn whitening(dek: [u8], id: u64, xnonce: [u8]) -> Vec<u8> {
+    let k1 = derive_subkey(dek, "os-cascade-l1-blake3-whitening-v1")
+    let h = std.hash.Blake3.keyed(k1)
+    h.update(page_aad(id))
+    h.update(xnonce)
+    let out: Vec<u8> = Vec.filled(PAGE_PAYLOAD_SIZE, 0)
+    h.finish_into(mut out.slice_mut(0, PAGE_PAYLOAD_SIZE))
+    h.volatile_zero()
+    std.mem.volatile_zero(mut k1)
+    out
+}
+
+priv fn hash_page(integrity: [u8], id: u64, raw: [u8]) -> [u8; 32] {
+    let h = std.hash.Blake3.keyed(arr32(integrity))
+    h.update(page_aad(id))
+    h.update(raw)
+    h.finish()
+}
+
+/// Keyed Merkle root. An odd node pairs with itself; no pages hash as the empty message.
+pub fn merkle_root(integrity: [u8], leaves: Vec<[u8; 32]>) -> [u8; 32] {
+    let key = arr32(integrity)
+    defer std.mem.volatile_zero(mut key)
+    if leaves.is_empty() { return std.hash.blake3_keyed(key, b"") }
+    let level: Vec<[u8; 32]> = leaves.clone()
+    while level.len() > 1 {
+        let next: Vec<[u8; 32]> = Vec.with_capacity((level.len() + 1) / 2)
+        let i: u64 = 0
+        while i < level.len() {
+            let j = if i + 1 < level.len() { i + 1 } else { i }
+            let h = std.hash.Blake3.keyed(key)
+            h.update(level[i])
+            h.update(level[j])
+            next.push(h.finish())
+            i += 2
+        }
+        level = next
+    }
+    level[0]
+}
+
+/// Reads up to `len` bytes at `at`; short only at the end of the file.
+priv fn read_full(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let got: u64 = 0
+    while got < len {
+        let n = std.sys.Fs.read_at(fd, at + got, len - got, mut into)?
+        if n == 0 { break }
+        got += n
+    }
+    got
+}
+
+priv fn write_full(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < bytes.len { done += std.sys.Fs.write_at(fd, at + done, bytes[done..bytes.len])? }
+}

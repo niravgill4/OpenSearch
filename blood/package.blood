@@ -1,0 +1,9 @@
+Package {
+    name: "opensearch"
+    version: "0.1.0"
+    entry: "opensearch.main"
+    ffi: Ffi {
+        symbols: ["mlock", "munlock", "VirtualLock", "VirtualUnlock"]
+        windows: Link { libs: ["kernel32"] }
+    }
+}

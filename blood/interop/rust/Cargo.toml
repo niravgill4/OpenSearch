@@ -1,0 +1,13 @@
+# Writes the fixtures that hold the Blood port to the Rust version's formats, and reads files
+# the Blood version wrote. Its own workspace, so the main Rust build never sees it.
+[package]
+name = "opensearch-interop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+opensearch-vault = { path = "../../../crates/opensearch-vault" }
+rand = "0.8"

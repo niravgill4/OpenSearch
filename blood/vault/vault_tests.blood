@@ -1,0 +1,179 @@
+namespace opensearch.vault
+
+const PASS: str = "correct-horse-battery-staple"
+
+priv fn page_of(text: str, fill: u8) -> Vec<u8> {
+    let v: Vec<u8> = Vec.filled(PAGE_PAYLOAD_SIZE, fill)
+    let _ = std.slice.copy_bytes(mut v.slice_mut(0, text.len()), text)
+    v
+}
+
+priv fn contains(hay: [u8], needle: [u8]) -> bool {
+    let i: u64 = 0
+    while i + needle.len <= hay.len {
+        if hay[i..i + needle.len].eq(needle) { return true }
+        i += 1
+    }
+    false
+}
+
+/// Why `path` will not open, or `.None` when it does.
+priv fn open_error(path: str, pass: str, device: Option<[u8; 32]>) -> Option<VaultError> needs { std.sys.Fs, KeyMemory } fails { std.sys.IoError } {
+    try {
+        let v = Vault.open(path, pass, device)?
+        v.close()?
+        .None
+    } catch {
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+        e => .Some(e),
+    }
+}
+
+test "XChaCha20-Poly1305 matches the draft's test vector" {
+    let key = arr32(std.text.from_hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")?)
+    let nonce = std.text.from_hex("404142434445464748494a4b4c4d4e4f5051525354555657")?
+    let aad = std.text.from_hex("50515253c0c1c2c3c4c5c6c7")?
+    let plain = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let out: Vec<u8> = Vec.filled(plain.len() + 16, 0)
+    opensearch.vault.xchacha.seal_into(key, nonce, aad, plain, mut out.slice_mut(0, plain.len() + 16))?
+    let hex = std.enc.hex_str(out)
+    assert hex.starts_with("bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb")
+    assert hex.ends_with("c0875924c1c7987947deafd8780acf49")
+}
+
+test "a vault survives a reopen and refuses the wrong passphrase" {
+    provide { std.sys.Host, PosixLock, WinLock, KeyMemory.Live } {
+        let dir = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "a.osvault")
+        {
+            let v = Vault.create(path, PASS, KdfParams.testing(), .None)?
+            defer v.close_quiet()
+            assert v.allocate_page()? == 0
+            assert v.allocate_page()? == 1
+            v.write_page(0, page_of("hello-page-0!", 0))?
+            v.write_page(1, page_of("hello-page-1!", 170))?
+            v.commit()?
+            assert v.read_page(1)? == page_of("hello-page-1!", 170)
+        }
+
+        assert open_error(path, "wrong", .None)? == .Some(.AuthenticationFailed)
+
+        {
+            let r = Vault.open(path, PASS, .None)?
+            defer r.close_quiet()
+            assert r.page_count() == 2
+            assert r.read_page(0)? == page_of("hello-page-0!", 0)
+            assert r.read_page(1)? == page_of("hello-page-1!", 170)
+            r.lock()
+            assert r.is_locked()
+        }
+    }
+}
+
+test "the device secret is part of the key" {
+    provide { std.sys.Host, PosixLock, WinLock, KeyMemory.Live } {
+        let dir = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "a.osvault")
+        let device: [u8; 32] = [90; 32]
+        {
+            let v = Vault.create(path, PASS, KdfParams.testing(), .Some(device))?
+            defer v.close_quiet()
+            let _ = v.allocate_page()?
+        }
+        assert open_error(path, PASS, .None)? == .Some(.AuthenticationFailed)
+        assert open_error(path, PASS, .Some(device))? == .None
+    }
+}
+
+test "altered and swapped pages are caught by the Merkle root" {
+    provide { std.sys.Host, PosixLock, WinLock, KeyMemory.Live } {
+        let dir = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "a.osvault")
+        {
+            let v = Vault.create(path, PASS, KdfParams.testing(), .None)?
+            defer v.close_quiet()
+            let _ = v.allocate_page()?
+            let _ = v.allocate_page()?
+            v.write_page(0, page_of("one", 1))?
+            v.write_page(1, page_of("two", 2))?
+            v.commit()?
+        }
+        let good = std.sys.Fs.read(path)?
+
+        let flipped = good.clone()
+        flipped[SUPERBLOCK_SIZE + 100] = flipped[SUPERBLOCK_SIZE + 100] ^ 255
+        std.sys.Fs.write(path, flipped)?
+        assert open_error(path, PASS, .None)? == .Some(.MerkleMismatch)
+
+        let swapped: Vec<u8> = []
+        swapped.append_copy(good.view_of()[0..SUPERBLOCK_SIZE].to_vec())
+        swapped.append_copy(good.view_of()[SUPERBLOCK_SIZE + PAGE_SIZE..SUPERBLOCK_SIZE + 2 * PAGE_SIZE].to_vec())
+        swapped.append_copy(good.view_of()[SUPERBLOCK_SIZE..SUPERBLOCK_SIZE + PAGE_SIZE].to_vec())
+        std.sys.Fs.write(path, swapped)?
+        assert open_error(path, PASS, .None)? == .Some(.MerkleMismatch)
+
+        std.sys.Fs.write(path, good)?
+        assert open_error(path, PASS, .None)? == .None
+    }
+}
+
+test "plaintext never reaches the disk and a locked vault refuses to read" {
+    provide { std.sys.Host, PosixLock, WinLock, KeyMemory.Live } {
+        let dir = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "a.osvault")
+        let canary = "CANARY_SECRET_OPENSEARCH_9999"
+        {
+            let v = Vault.create(path, PASS, KdfParams.testing(), .None)?
+            defer v.close_quiet()
+            let _ = v.allocate_page()?
+            v.write_page(0, page_of(canary, 0))?
+            v.commit()?
+            v.lock()
+            let refused: Option<Vec<u8>> = try v.read_page(0)
+            assert refused.is_none()
+        }
+        assert !contains(std.sys.Fs.read(path)?, canary)
+    }
+}
+
+test "panic wipe leaves nothing to open" {
+    provide { std.sys.Host, PosixLock, WinLock, KeyMemory.Live } {
+        let dir = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(dir.path(), "a.osvault")
+        {
+            let v = Vault.create(path, PASS, KdfParams.testing(), .None)?
+            defer v.close_quiet()
+            let _ = v.allocate_page()?
+            v.panic_wipe()?
+            assert v.is_locked()
+        }
+        assert open_error(path, PASS, .None)? == .Some(.InvalidFormat)
+    }
+}
+
+test "opens a vault the Rust version wrote" {
+    provide { std.sys.Host, PosixLock, WinLock, KeyMemory.Live } {
+        let device: [u8; 32] = [90; 32]
+        {
+            let v = Vault.open("interop/fixtures/rust_vault.bin", "written by rust", .Some(device))?
+            defer v.close_quiet()
+            assert v.page_count() == 3
+            for n in 0..3 { assert v.read_page(n)? == page_of("rust page !".replace("!", "$n"), n.to_u8()) }
+        }
+    }
+}
+
+test "subkeys differ by purpose" {
+    let mk = derive_master_key("pass", Vec.filled(32, 7u8), KdfParams.testing(), .None)?
+    assert !derive_subkey(mk, "opensearch-index-v1").eq(derive_subkey(mk, "opensearch-cookies-v1"))
+}
+
+test "a hostile superblock cannot demand unlimited memory" {
+    let greedy = KdfParams { mem_kib: 4294967295, iterations: 1, lanes: 1 }
+    assert (try derive_master_key("pass", Vec.filled(32, 7u8), greedy, .None)).is_err()
+}

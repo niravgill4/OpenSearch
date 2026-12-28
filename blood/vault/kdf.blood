@@ -1,0 +1,38 @@
+namespace opensearch.vault
+
+/// Argon2id cost settings, stored in the vault's superblock.
+@derive(Copy, Eq)
+pub struct KdfParams {
+    pub mem_kib: u32
+    pub iterations: u32
+    pub lanes: u32
+}
+
+/// 256 MiB, 4 passes, 4 lanes.
+pub fn KdfParams.production() -> KdfParams { KdfParams { mem_kib: 262144, iterations: 4, lanes: 4 } }
+
+/// Cheap settings for tests only.
+pub fn KdfParams.testing() -> KdfParams { KdfParams { mem_kib: 1024, iterations: 1, lanes: 1 } }
+
+/// The most memory a vault file may ask for (4 GiB). The settings are read before anything is
+/// authenticated, so a hostile file must not be able to demand more.
+const MAX_MEM_KIB: u32 = 4194304
+const MAX_ITERATIONS: u32 = 64
+const MAX_LANES: u32 = 64
+
+/// The 32-byte master key: Argon2id of the passphrase, bound to the device secret with BLAKE3.
+pub fn derive_master_key(passphrase: [u8], salt: [u8], params: KdfParams, device: Option<[u8; 32]>) -> [u8; 32] fails { VaultError } {
+    if params.mem_kib > MAX_MEM_KIB || params.iterations > MAX_ITERATIONS || params.lanes > MAX_LANES {
+        fail VaultError.KeyDerivation { reason: "cost settings out of range" }
+    }
+    let ikm: [u8; 64] = [0; 64]
+    defer std.mem.volatile_zero(mut ikm)
+    std.crypto.argon2id_into(passphrase, salt, params.mem_kib, params.iterations, params.lanes, mut ikm[0..32]) catch {
+        _ => fail VaultError.KeyDerivation { reason: "invalid Argon2 settings" }
+    }
+    if device is .Some(secret) { let _ = std.slice.copy_bytes(mut ikm[32..64], secret) }
+    std.hash.blake3_derive_key("opensearch-vault-master-key-v1", ikm)
+}
+
+/// A 32-byte subkey for one purpose, named by `context`.
+pub fn derive_subkey(parent: [u8], context: str) -> [u8; 32] { std.hash.blake3_derive_key(context, parent) }

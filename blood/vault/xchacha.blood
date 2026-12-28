@@ -1,0 +1,52 @@
+/// XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03): ChaCha20-Poly1305 with a 24-byte nonce.
+/// The standard library stops at 12-byte nonces, so this adds the HChaCha20 key step on top.
+namespace opensearch.vault.xchacha
+
+pub const NONCE_LEN: u64 = 24
+pub const TAG_LEN: u64 = 16
+
+/// "expand 32-byte k", the ChaCha constants as little-endian words.
+const SIGMA: [u32; 4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+
+/// HChaCha20: the ChaCha20 block without its final addition. Subtracting the known input words
+/// from a normal block gives the same eight words.
+@overflow(wrap)
+priv fn hchacha20(key: [u8; 32], nonce16: [u8]) -> [u8; 32] requires nonce16.len == 16 {
+    let block: [u8; 64] = [0; 64]
+    let counter = std.bytes.load_u32_le(nonce16, 0)
+    std.crypto.chacha20_block(key, counter, opensearch.vault.arr12(nonce16[4..16]), mut block)
+    let out: [u8; 32] = [0; 32]
+    for i in 0..4 {
+        let a = std.bytes.load_u32_le(block, 4 * i) - SIGMA[i]
+        let b = std.bytes.load_u32_le(block, 48 + 4 * i) - std.bytes.load_u32_le(nonce16, 4 * i)
+        for j in 0..4 {
+            let shift = (8 * j).to_u32()
+            out[4 * i + j] = ((a >> shift) & 255).to_u8()
+            out[16 + 4 * i + j] = ((b >> shift) & 255).to_u8()
+        }
+    }
+    std.mem.volatile_zero(mut block)
+    out
+}
+
+priv fn inner_nonce(nonce: [u8]) -> [u8; 12] requires nonce.len == NONCE_LEN {
+    let n: [u8; 12] = [0; 12]
+    let _ = std.slice.copy_bytes(mut n[4..12], nonce[16..24])
+    n
+}
+
+/// Encrypts `plain` into `out`: ciphertext, then the 16-byte tag.
+pub fn seal_into(key: [u8; 32], nonce: [u8], aad: [u8], plain: [u8], mut out: [u8]) fails { std.crypto.AeadSealError }
+    requires nonce.len == NONCE_LEN && out.len == plain.len + TAG_LEN {
+    let sub = hchacha20(key, nonce[0..16])
+    defer std.mem.volatile_zero(mut sub)
+    std.crypto.chacha20_poly1305_seal_into(sub, inner_nonce(nonce), aad, plain, mut out)?
+}
+
+/// Decrypts and authenticates `sealed` into `out`. On a bad tag `out` is wiped.
+pub fn open_into(key: [u8; 32], nonce: [u8], aad: [u8], sealed: [u8], mut out: [u8]) fails { std.crypto.AeadOpenError }
+    requires nonce.len == NONCE_LEN && sealed.len >= TAG_LEN && out.len == sealed.len - TAG_LEN {
+    let sub = hchacha20(key, nonce[0..16])
+    defer std.mem.volatile_zero(mut sub)
+    std.crypto.chacha20_poly1305_open_into(sub, inner_nonce(nonce), aad, sealed, mut out)?
+}

@@ -1,0 +1,20 @@
+namespace opensearch.vault
+
+/// What can go wrong opening, reading or writing a vault.
+@derive(Eq, Show)
+pub enum VaultError {
+    /// Bad magic, an unknown version, or a truncated file.
+    InvalidFormat
+    /// Wrong passphrase or device secret, or an altered superblock.
+    AuthenticationFailed
+    /// A page failed its authentication tag: altered, or moved from another slot.
+    TamperedPage { page_id: u64 }
+    /// The pages do not match the Merkle root: altered or rolled back.
+    MerkleMismatch
+    Locked
+    KeyDerivation { reason: str }
+    KemFailed
+    PageOutOfBounds { page_id: u64 }
+    /// The operating system refused to supply random bytes.
+    NoEntropy
+}
