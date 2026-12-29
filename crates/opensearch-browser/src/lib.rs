@@ -8,6 +8,8 @@ mod features;
 mod filters;
 pub mod ipc_guard;
 mod library;
+pub mod menu;
+mod motion;
 pub mod pages;
 mod paths;
 mod private_data;
@@ -34,3 +36,10 @@ pub use app::OpenSearchApp;
 pub use broker::{BrowserBroker, BrowserTab};
 pub use renderer::{RenderNode, RenderTree};
 pub use sandbox::{JobSandbox, SandboxConfig, SandboxError};
+
+/// Writes how long something took since `began`, for the check in `.github/try-it.ps1`.
+pub(crate) fn timing(what: &str, began: std::time::Instant) {
+    if cfg!(debug_assertions) && std::env::var_os("OPENSEARCH_LOOK_INSIDE").is_some() {
+        eprintln!("timing: {what}: {} ms", began.elapsed().as_millis());
+    }
+}

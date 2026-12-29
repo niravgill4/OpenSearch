@@ -12,7 +12,8 @@ use crate::tabs::{file_path, Route};
 
 /// Library words offered while typing on the home page.
 const SUGGESTED_WORDS: usize = 200;
-const RECENT_PAGES: usize = 6;
+const RECENT_PAGES: usize = 12;
+const MOST_STOPPED: usize = 5;
 
 impl OpenSearchApp {
     fn view(&self) -> ChromeView {
@@ -26,6 +27,8 @@ impl OpenSearchApp {
                     id: t.id,
                     title: t.title().to_string(),
                     route: shown_route(t.route),
+                    asked: t.asked,
+                    answered: t.answered,
                     loading: t.loading || t.search.as_ref().is_some_and(|s| s.waiting > 0),
                 })
                 .collect(),
@@ -133,7 +136,7 @@ impl OpenSearchApp {
         }
         let notice = tab.notice.as_deref();
         match tab.url().strip_prefix("opensearch://").unwrap_or_default() {
-            "home" => self.home_html(),
+            "home" => self.home_html(tab.route),
             "welcome" => search_page::render_welcome_html(
                 self.settings.tor_for_new_tabs,
                 &self.settings.security,
@@ -147,7 +150,8 @@ impl OpenSearchApp {
                 notice,
             ),
             "index" => {
-                search_page::render_index_html(self.saved, &self.crawl_address, &self.folder, notice)
+                let recent = recent_pages(&self.library.read().unwrap());
+                search_page::render_index_html(self.saved, &self.crawl_address, &self.folder, &recent, notice)
             }
             "erased" => pages::erased::erased(self.wipe_result.as_deref().unwrap_or_default()),
             other => self.feature_page(other.split('?').next().unwrap_or_default()).unwrap_or_else(|| search_page::page_shell(
@@ -157,28 +161,52 @@ impl OpenSearchApp {
         }
     }
 
-    fn home_html(&self) -> String {
+    pub(crate) fn home_html(&self, route: Route) -> String {
         let library = self.library.read().unwrap();
-        let recent: Vec<SavedPage> = library
-            .recent()
-            .into_iter()
-            .take(RECENT_PAGES)
-            .map(|d| SavedPage { title: d.title.clone(), url: d.url.clone() })
-            .collect();
         search_page::render_home_html(&HomeView {
             saved: self.saved,
             words: &library.words("", SUGGESTED_WORDS),
             route: if self.is_offline() {
                 search_page::Route::Offline
             } else {
-                shown_route(self.tab().route)
+                shown_route(route)
             },
             vault: self.vault_state(),
-            recent: &recent,
+            recent: &recent_pages(&library),
+            places: &self.places(),
             stopped: self.filters.stopped(),
+            most_stopped: &self.filters.most_stopped(MOST_STOPPED),
             web_search: self.settings.web_search,
         })
     }
+
+    /// The user's bookmarks, then the websites they opened last, each once.
+    fn places(&self) -> Vec<SavedPage> {
+        let bookmarks = self.private.bookmarks.search("").into_iter().map(|b| (b.title.as_str(), b.url.as_str()));
+        let visits = self.private.history.iter().rev().map(|v| ("", v.url.as_str()));
+        let mut hosts = std::collections::HashSet::new();
+        bookmarks
+            .chain(visits)
+            .filter_map(|(title, url)| {
+                let host = crate::tabs::host_of(url)?;
+                (hosts.insert(host.clone()) || !title.is_empty()).then(|| {
+                    let name = host.trim_start_matches("www.").to_string();
+                    // A website that was only opened is offered as its first page.
+                    let first = url::Url::parse(url).ok().and_then(|u| u.join("/").ok());
+                    match first {
+                        Some(first) if title.is_empty() => SavedPage { title: name, url: first.into() },
+                        _ => SavedPage { title: if title.is_empty() { name } else { title.to_string() }, url: url.to_string() },
+                    }
+                })
+            })
+            .take(search_page::PLACES)
+            .collect()
+    }
+}
+
+fn recent_pages(library: &crate::library::Library) -> Vec<SavedPage> {
+    let recent = library.recent().into_iter().take(RECENT_PAGES);
+    recent.map(|d| SavedPage { title: d.title.clone(), url: d.url.clone() }).collect()
 }
 
 fn shown_route(route: Route) -> search_page::Route {

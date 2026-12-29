@@ -1,7 +1,8 @@
 //! Decides which hosts, pages and requests are blocked, for the proxies and WebViews alike.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use opensearch_guard::adblock::AdBlocker;
 use opensearch_net::{HostFilter, TrackerBlocker};
@@ -12,6 +13,8 @@ pub struct Filters {
     trackers: TrackerBlocker,
     ads: RwLock<AdBlocker>,
     stopped: AtomicUsize,
+    /// How often each host was refused. Kept in memory only.
+    refused: Mutex<HashMap<String, usize>>,
 }
 
 impl Filters {
@@ -29,6 +32,7 @@ impl Filters {
             trackers: TrackerBlocker::with_builtin_rules(),
             ads: RwLock::new(AdBlocker::builtin()),
             stopped: AtomicUsize::new(0),
+            refused: Mutex::default(),
         }
     }
 
@@ -41,7 +45,11 @@ impl Filters {
     /// Whether `page` may load `url`, where `kind` is what it is for, such as "script".
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn blocks_request(&self, url: &str, page: &str, kind: &str) -> bool {
-        self.count(self.ads.read().unwrap().check(url, page, kind).blocked)
+        let blocked = self.ads.read().unwrap().check(url, page, kind).blocked;
+        if blocked {
+            self.count(&host_of(url).unwrap_or_default());
+        }
+        blocked
     }
 
     /// Styles that hide the empty places blocked ads leave on `url`.
@@ -54,9 +62,25 @@ impl Filters {
         self.stopped.load(Ordering::Relaxed)
     }
 
-    fn count(&self, blocked: bool) -> bool {
-        self.stopped.fetch_add(usize::from(blocked), Ordering::Relaxed);
-        blocked
+    /// The hosts refused most often, with how many times.
+    pub fn most_stopped(&self, at_most: usize) -> Vec<(String, usize)> {
+        let mut hosts: Vec<(String, usize)> =
+            self.refused.lock().unwrap().iter().map(|(host, times)| (host.clone(), *times)).collect();
+        hosts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        hosts.truncate(at_most);
+        hosts
+    }
+
+    /// Forgets which hosts were refused, which says something about the pages read.
+    pub fn forget_hosts(&self) {
+        self.refused.lock().unwrap().clear();
+    }
+
+    fn count(&self, host: &str) {
+        self.stopped.fetch_add(1, Ordering::Relaxed);
+        if !host.is_empty() {
+            *self.refused.lock().unwrap().entry(host.to_string()).or_default() += 1;
+        }
     }
 
     fn blocked_by(&self, host: &str) -> Option<String> {
@@ -79,7 +103,9 @@ impl Default for Filters {
 impl HostFilter for Filters {
     fn blocks(&self, host: &str) -> Option<String> {
         let rule = self.blocked_by(host);
-        self.count(rule.is_some());
+        if rule.is_some() {
+            self.count(host);
+        }
         rule
     }
 }
@@ -95,6 +121,10 @@ mod tests {
         assert_eq!(filters.stopped(), 0);
         assert!(filters.blocks("doubleclick.net").is_some());
         assert!(filters.blocks("example.org").is_none());
+        assert_eq!(filters.stopped(), 1);
+        assert_eq!(filters.most_stopped(3), [("doubleclick.net".to_string(), 1)]);
+        filters.forget_hosts();
+        assert!(filters.most_stopped(3).is_empty());
         assert_eq!(filters.stopped(), 1);
     }
 }

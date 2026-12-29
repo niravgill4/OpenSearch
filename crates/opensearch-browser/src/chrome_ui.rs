@@ -14,6 +14,7 @@ use eframe::egui::{
     WidgetInfo, WidgetType,
 };
 
+use crate::motion;
 use crate::search_page::Route;
 
 pub struct TabView {
@@ -22,6 +23,9 @@ pub struct TabView {
     /// The tab's own connection, `Offline` excepted: that is `ChromeView::offline`.
     pub route: Route,
     pub loading: bool,
+    /// When the page was asked for, and whether a website has begun to answer since.
+    pub asked: std::time::Instant,
+    pub answered: bool,
 }
 
 /// Everything the window shows.
@@ -397,22 +401,35 @@ fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, most: f
     let closable = view.tabs.len() > 1;
     let right = if closable { 34.0 } else { 17.0 };
 
-    let title = if tab.loading { format!("{}…", tab.title) } else { tab.title.clone() };
-    let mut job = LayoutJob::simple_singleline(title, medium(14.0), color);
+    let left = if tab.loading { 38.0 } else { left };
+    let key = Id::new(("tab", tab.id));
+    let color = motion::tint(ui.ctx(), key.with("ink"), color);
+    let mut job = LayoutJob::simple_singleline(tab.title.clone(), medium(14.0), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width((most - left - right).max(12.0));
     let galley = ui.fonts(|f| f.layout_job(job));
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(left + galley.size().x + right, 36.0), Sense::click());
-    if active {
-        ui.painter().rect_filled(rect, 18.0, fill);
-    } else if resp.contains_pointer() {
-        ui.painter().rect_filled(rect, 18.0, p.tile);
+    // A new tab grows out of the strip, and the others make room.
+    let width = motion::glide_from(ui.ctx(), key.with("width"), 36.0, left + galley.size().x + right);
+    let (mut rect, resp) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
+    // When one closes, the rest slide into its place.
+    let start = ui.min_rect().left();
+    rect = rect.translate(Vec2::new(motion::glide(ui.ctx(), key.with("place"), rect.left() - start) + start - rect.left(), 0.0));
+    let fill = motion::tint(ui.ctx(), key.with("fill"), fill);
+    let (shown, over) = (motion::fade(ui.ctx(), key.with("active"), active), motion::fade(ui.ctx(), key.with("over"), resp.contains_pointer()));
+    if shown < 1.0 && over > 0.0 {
+        ui.painter().rect_filled(rect, 18.0, p.tile.gamma_multiply(over));
     }
-    if marked {
-        let at = Pos2::new(rect.left() + 24.0, rect.center().y);
-        ui.painter().text(at, Align2::CENTER_CENTER, route_icon(route), icons(16.0), color);
+    if shown > 0.0 {
+        ui.painter().rect_filled(rect.shrink2(Vec2::new((1.0 - shown) * 10.0, (1.0 - shown) * 4.0)), 18.0, fill.gamma_multiply(shown));
+    }
+    let inside = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let mark = Pos2::new(rect.left() + 24.0, rect.center().y);
+    if tab.loading {
+        spinner(&inside, mark, 6.5, color, motion::pulse(ui.ctx()));
+    } else if marked {
+        inside.text(mark, Align2::CENTER_CENTER, route_icon(route), icons(16.0), color);
     }
     let at = Pos2::new(rect.left() + left, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, color);
+    inside.galley(at, galley, color);
 
     let via = match route {
         Route::Direct => "direct connection",
@@ -437,7 +454,7 @@ fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, most: f
         if cross.hovered() {
             ui.painter().circle_filled(spot.center(), 12.0, color.gamma_multiply(0.2));
         }
-        ui.painter().text(spot.center(), Align2::CENTER_CENTER, icon::CLOSE, icons(13.0), color);
+        inside.text(spot.center(), Align2::CENTER_CENTER, icon::CLOSE, icons(13.0), color);
         finish(ui, &cross, WidgetType::Button, &format!("Close {}", tab.title), "Close tab (Ctrl+W)", p, mem);
         close |= cross.clicked();
     }
@@ -493,7 +510,14 @@ fn address_bar(ui: &mut Ui, view: &ChromeView, p: &Palette, hint: Option<String>
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, 44.0), Sense::hover());
     let edit_id = Id::new("address");
     let focused = ui.memory(|m| m.has_focus(edit_id));
-    ui.painter().rect(rect, 22.0, p.tile, if focused { Stroke::new(2.5_f32, p.violet) } else { Stroke::NONE });
+    ui.painter().rect_filled(rect, 22.0, p.tile);
+    let ring = motion::fade(ui.ctx(), edit_id.with("ring"), focused);
+    if ring > 0.0 {
+        ui.painter().rect_stroke(rect.expand((1.0 - ring) * 3.0), 22.0, Stroke::new(2.5 * ring, p.violet.gamma_multiply(ring)));
+    }
+    if let Some(tab) = view.tabs.get(view.active) {
+        progress(ui, rect, tab, p);
+    }
 
     // The connection, which opens the panel.
     let panel_open = mem.panel == Some(Panel::Connection);
@@ -506,13 +530,15 @@ fn address_bar(ui: &mut Ui, view: &ChromeView, p: &Palette, hint: Option<String>
         Route::Offline => "Offline",
     };
     let (fill, ink) = if route == Route::Direct { (p.ground, p.ink) } else { route_colors(route, p) };
+    let key = Id::new("connection");
+    let (fill, ink) = (motion::tint(ui.ctx(), key.with("fill"), fill), motion::tint(ui.ctx(), key.with("ink"), ink));
     let galley = ui.painter().layout_no_wrap(label.to_string(), semibold(13.5), ink);
-    let button = Rect::from_min_size(rect.min + Vec2::splat(6.0), Vec2::new(galley.size().x + 62.0, 32.0));
-    let resp = ui.interact(button, Id::new("connection"), Sense::click());
+    let width = motion::glide(ui.ctx(), key.with("width"), galley.size().x + 62.0);
+    let button = Rect::from_min_size(rect.min + Vec2::splat(6.0), Vec2::new(width, 32.0));
+    let resp = ui.interact(button, key, Sense::click());
     ui.painter().rect_filled(button, 16.0, fill);
-    if resp.hovered() || panel_open {
-        ui.painter().rect_filled(button, 16.0, ink.gamma_multiply(0.1));
-    }
+    let over = motion::fade(ui.ctx(), key.with("over"), resp.hovered() || panel_open);
+    ui.painter().rect_filled(button, 16.0, ink.gamma_multiply(0.1 * over));
     let middle = button.center().y;
     ui.painter().text(Pos2::new(button.left() + 20.0, middle), Align2::CENTER_CENTER, route_icon(route), icons(16.0), ink);
     ui.painter().galley(Pos2::new(button.left() + 33.0, middle - galley.size().y / 2.0), galley, ink);
@@ -610,7 +636,9 @@ fn message(ctx: &egui::Context, id: &str, text: &str, choices: &[(&str, &str)], 
         .rounding(26.0)
         .outer_margin(Margin { left: SIDE, right: SIDE, top: 0.0, bottom: 12.0 })
         .inner_margin(Margin { left: 24.0, right: 10.0, top: 9.0, bottom: 9.0 });
+    let here = motion::enter(ctx, Id::new((id, "enter")), &text.to_string());
     egui::TopBottomPanel::top(id.to_string()).frame(frame).show_separator_line(false).show(ctx, |ui| {
+        ui.set_opacity(here);
         // The bar is as high as its text, which gets the space the choices leave.
         let labels: Vec<_> = choices
             .iter()
@@ -630,8 +658,10 @@ fn message(ctx: &egui::Context, id: &str, text: &str, choices: &[(&str, &str)], 
         ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
             for ((label, command), (size, back, galley, ink)) in choices.iter().zip(labels).rev() {
                 let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-                let back = if resp.hovered() { back.gamma_multiply(0.85) } else { back };
-                ui.painter().rect_filled(rect, rect.height() / 2.0, back);
+                let over = motion::fade(ui.ctx(), resp.id.with("over"), resp.hovered());
+                let back = back.gamma_multiply(1.0 - 0.15 * over);
+                let pressed = pressed(ui, &resp) * 1.5;
+                ui.painter().rect_filled(rect.shrink(pressed), rect.height() / 2.0, back);
                 ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
                 focus_ring(ui, &resp, rect.expand(3.0), &LIGHT);
                 resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, *label));
@@ -649,9 +679,18 @@ fn side_panel(ctx: &egui::Context, right: bool, width: f32, p: &Palette, content
     // The page keeps its own space to the panel.
     let (before, after) = if right { (0.0, SIDE) } else { (SIDE, 0.0) };
     let around = Frame::none().fill(p.page).inner_margin(Margin { left: before, right: after, top: 2.0, bottom: SIDE });
-    let tile = Frame::none().fill(p.tile).rounding(26.0).inner_margin(Margin::symmetric(16.0, 10.0));
+    // The page gets its new size at once, and the panel then comes in from its own side.
+    let here = motion::enter(ctx, Id::new("panel-enter"), &(right, width as u32));
+    let away = (1.0 - here) * 28.0;
+    let shift = if right { away } else { -away };
+    let tile = Frame::none()
+        .fill(p.tile)
+        .rounding(26.0)
+        .outer_margin(Margin { left: shift, right: -shift, top: 0.0, bottom: 0.0 })
+        .inner_margin(Margin::symmetric(16.0, 10.0));
     let panel = if right { egui::SidePanel::right("right-panel") } else { egui::SidePanel::left("left-panel") };
     panel.frame(around).exact_width(width).resizable(false).show_separator_line(false).show(ctx, |ui| {
+        ui.set_opacity(here);
         tile.show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.add_space(12.0);
@@ -681,39 +720,10 @@ fn page_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, mem: &mut Mem
 }
 
 fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
-    let groups: [(&str, &[(&str, &str)]); 4] = [
-        (
-            "Your pages",
-            &[
-                ("Library", "open_index"),
-                ("Pages you’ve read", "go:opensearch://memory"),
-                ("Bookmarks", "go:opensearch://bookmarks"),
-                ("Projects", "go:opensearch://projects"),
-                ("Saved for offline", "go:opensearch://offline"),
-                ("Ask your library", "go:opensearch://ask"),
-                ("Assistant", "go:opensearch://assistant"),
-                ("Spoken commands", "go:opensearch://voice"),
-            ],
-        ),
-        (
-            "Privacy",
-            &[
-                ("Vault", "open_vault"),
-                ("Passwords", "go:opensearch://passwords"),
-                ("Personas", "go:opensearch://personas"),
-                ("Connections made", "go:opensearch://receipt"),
-                ("Leak check", "go:opensearch://leaks"),
-                ("Proof of age", "go:opensearch://age"),
-                ("Mixnet", "go:opensearch://mixnet"),
-                ("Masked windows", "go:opensearch://masked"),
-            ],
-        ),
-        (
-            "Bring in and send",
-            &[("Import", "go:opensearch://import"), ("Nearby devices", "go:opensearch://nearby")],
-        ),
-        ("OpenSearch", &[("Settings", "go:opensearch://settings"), ("Add-ons", "go:opensearch://addons"), ("Setup", "open_welcome")]),
-    ];
+    let groups = crate::menu::GROUPS.each_ref().map(|group| {
+        (group.title, group.places.iter().map(|place| (place.label, place.command)).collect::<Vec<_>>())
+    });
+    let groups: Vec<(&str, &[(&str, &str)])> = groups.iter().map(|(title, rows)| (*title, rows.as_slice())).collect();
     links(ctx, &groups, p, mem, out);
 }
 
@@ -727,11 +737,10 @@ fn links(ctx: &egui::Context, groups: &[(&str, &[(&str, &str)])], p: &Palette, m
             heading(ui, title, p);
             for (label, command) in *rows {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(rect, 17.0, p.ground);
-                }
+                let over = motion::fade(ui.ctx(), resp.id.with("over"), resp.hovered());
+                ui.painter().rect_filled(rect, 17.0, p.ground.gamma_multiply(over));
                 focus_ring(ui, &resp, rect, p);
-                let at = rect.left_center() + Vec2::new(12.0, 0.0);
+                let at = rect.left_center() + Vec2::new(12.0 + 3.0 * over, 0.0);
                 ui.painter().text(at, Align2::LEFT_CENTER, *label, medium(14.5), p.ink);
                 resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, *label));
                 if resp.clicked() {
@@ -817,17 +826,19 @@ fn option(ui: &mut Ui, kind: Kind, on: bool, name: &str, effect: &str, p: &Palet
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     ui.add_space(2.0);
     let painter = ui.painter();
-    if (on && kind == Kind::Radio) || resp.hovered() {
-        painter.rect_filled(rect, 18.0, p.ground);
-    }
+    let back = motion::fade(ui.ctx(), resp.id.with("back"), (on && kind == Kind::Radio) || resp.hovered());
+    painter.rect_filled(rect, 18.0, p.ground.gamma_multiply(back));
     let c = Pos2::new(rect.left() + 23.0, rect.top() + 9.0 + title.size().y / 2.0);
-    if on {
-        let round = if kind == Kind::Radio { 10.0 } else { 6.0 };
-        painter.rect_filled(Rect::from_center_size(c, Vec2::splat(20.0)), round, VIOLET);
-        painter.text(c, Align2::CENTER_CENTER, icon::CHECK, icons(13.0), Color32::WHITE);
-    } else {
+    let chosen = motion::fade(ui.ctx(), resp.id.with("chosen"), on);
+    if chosen < 1.0 {
         let round = if kind == Kind::Radio { 9.5 } else { 6.0 };
         painter.rect_stroke(Rect::from_center_size(c, Vec2::splat(19.0)), round, Stroke::new(1.5_f32, p.line_strong));
+    }
+    if chosen > 0.0 {
+        let size = 8.0 + 12.0 * chosen;
+        let round = if kind == Kind::Radio { size / 2.0 } else { size * 0.3 };
+        painter.rect_filled(Rect::from_center_size(c, Vec2::splat(size)), round, VIOLET.gamma_multiply(chosen));
+        painter.text(c, Align2::CENTER_CENTER, icon::CHECK, icons(13.0), Color32::WHITE.gamma_multiply(chosen));
     }
     let at = rect.min + Vec2::new(left, 9.0);
     let below = title.size().y + 2.0;
@@ -841,15 +852,77 @@ fn option(ui: &mut Ui, kind: Kind, on: bool, name: &str, effect: &str, p: &Palet
     resp.clicked() && !(kind == Kind::Radio && on)
 }
 
+/// How far a button is pushed in, from 0 to 1.
+fn pressed(ui: &Ui, resp: &Response) -> f32 {
+    motion::fade(ui.ctx(), resp.id.with("down"), resp.is_pointer_button_down_on())
+}
+
+/// Part of a circle that goes round, or stands still when nothing should move.
+fn spinner(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, time: Option<f32>) {
+    let from = time.unwrap_or(0.0) * 6.5;
+    let points = (0..=20).map(|n| center + radius * Vec2::angled(from + n as f32 * 0.21)).collect();
+    painter.add(egui::Shape::line(points, Stroke::new(2.0_f32, color)));
+}
+
+/// A line under the address that grows while a page loads. How much is left is not known, so it
+/// slows down as it goes.
+fn progress(ui: &Ui, bar: Rect, tab: &TabView, p: &Palette) {
+    let id = Id::new(("progress", tab.id));
+    let shown = motion::fade(ui.ctx(), id.with("shown"), tab.loading);
+    if shown == 0.0 {
+        ui.data_mut(|d| d.remove::<(f32, f64)>(id));
+        return;
+    }
+    let target = if tab.loading {
+        let _ = motion::pulse(ui.ctx());
+        let waited = tab.asked.elapsed().as_secs_f32();
+        let head = if tab.answered { 0.45 } else { 0.08 };
+        head + (0.92 - head) * (1.0 - (-waited / 5.0).exp())
+    } else {
+        1.0
+    };
+    let track = Rect::from_min_max(Pos2::new(bar.left() + 22.0, bar.bottom() + 3.0), Pos2::new(bar.right() - 22.0, bar.bottom() + 6.0));
+    let done = motion::glide_from(ui.ctx(), id, 0.0, target * track.width());
+    let filled = Rect::from_min_size(track.min, Vec2::new(done, track.height()));
+    ui.painter().rect_filled(filled, 1.5, p.violet.gamma_multiply(shown));
+}
+
+/// Fills the place of a website that has not answered yet.
+pub fn opening(ctx: &egui::Context, area: Rect, host: &str, tor: bool, waited: f32) {
+    let p = if ctx.theme() == Theme::Dark { &DARK } else { &LIGHT };
+    // Most sites answer before this is worth looking at.
+    let here = ((waited - 0.15) / 0.25).clamp(0.0, 1.0);
+    let painter = ctx.layer_painter(egui::LayerId::background()).with_clip_rect(area);
+    let time = motion::pulse(ctx);
+    let middle = area.center() - Vec2::new(0.0, 24.0);
+    for (n, color) in [p.ink, VIOLET, CORAL, YELLOW, MINT].into_iter().enumerate() {
+        // Each tile hops a little after the one before it.
+        let beat = time.map_or(0.0, |t| ((t * 5.2 - n as f32 * 0.55).sin()).max(0.0));
+        let at = middle + Vec2::new((n as f32 - 2.0) * 30.0, -16.0 * beat);
+        let size = Vec2::new(22.0 - 2.0 * beat, 22.0 + 2.0 * beat);
+        painter.rect_filled(Rect::from_center_size(at, size), 7.0, color.gamma_multiply(here));
+    }
+    let text = match (waited > 9.0, tor) {
+        (true, _) => format!("{host} is taking a while"),
+        (false, true) => format!("Opening {host} through Tor"),
+        (false, false) => format!("Opening {host}"),
+    };
+    let below = middle + Vec2::new(0.0, 44.0);
+    painter.text(below, Align2::CENTER_CENTER, text, medium(15.0), p.ink_2.gamma_multiply(here));
+    if time.is_none() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+}
+
 fn text_button(ui: &mut Ui, label: &str, hint: &str, active: bool, p: &Palette, mem: &mut Memory) -> bool {
-    let color = if active { p.tile } else { p.ink };
+    let key = Id::new(("button", label));
+    let color = motion::tint(ui.ctx(), key.with("ink"), if active { p.tile } else { p.ink });
     let galley = ui.painter().layout_no_wrap(label.to_string(), medium(14.0), color);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 28.0, 40.0), Sense::click());
-    if active {
-        ui.painter().rect_filled(rect, 20.0, p.ink);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 20.0, p.tile);
-    }
+    let over = motion::fade(ui.ctx(), key.with("over"), active || resp.hovered());
+    let fill = motion::tint(ui.ctx(), key.with("fill"), if active { p.ink } else { p.tile });
+    let small = pressed(ui, &resp) * 2.0 + (1.0 - over) * 4.0;
+    ui.painter().rect_filled(rect.shrink(small), 20.0, fill.gamma_multiply(over));
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
     finish(ui, &resp, WidgetType::Button, label, hint, p, mem);
     resp.clicked()
@@ -858,11 +931,29 @@ fn text_button(ui: &mut Ui, label: &str, hint: &str, active: bool, p: &Palette, 
 fn icon_button(ui: &mut Ui, enabled: bool, glyph: &str, name: &str, hint: &str, p: &Palette, mem: &mut Memory) -> bool {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), sense);
-    if enabled && resp.hovered() {
-        ui.painter().circle_filled(rect.center(), 18.0, p.tile);
-    }
-    let color = if enabled { p.ink } else { p.ink.gamma_multiply(0.35) };
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icons(18.0), color);
+    let key = Id::new(("button", name));
+    let over = motion::fade(ui.ctx(), key.with("over"), enabled && resp.hovered());
+    let down = pressed(ui, &resp);
+    ui.painter().circle_filled(rect.center(), 14.0 + 4.0 * over - 2.0 * down, p.tile.gamma_multiply(over));
+    let color = motion::tint(ui.ctx(), key.with("ink"), if enabled { p.ink } else { p.ink.gamma_multiply(0.35) });
+    // Arrows lean the way they go, and the reload arrow turns when it is used.
+    let lean = match glyph {
+        icon::BACK => -2.0,
+        icon::FORWARD => 2.0,
+        _ => 0.0,
+    };
+    let turns = ui.data_mut(|d| {
+        let turns = d.get_temp_mut_or_default::<f32>(key.with("turns"));
+        if glyph == icon::RELOAD && resp.clicked() {
+            *turns += 360.0;
+        }
+        *turns
+    });
+    let angle = (motion::glide(ui.ctx(), key.with("angle"), turns) % 360.0).to_radians();
+    let galley = ui.painter().layout_no_wrap(glyph.to_string(), icons(18.0), color);
+    let turn = egui::emath::Rot2::from_angle(angle);
+    let at = rect.center() + Vec2::new(lean * down, 0.0) - turn * (galley.size() / 2.0);
+    ui.painter().add(egui::epaint::TextShape::new(at, galley, color).with_angle(angle));
     finish(ui, &resp, WidgetType::Button, name, hint, p, mem);
     enabled && resp.clicked()
 }

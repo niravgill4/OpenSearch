@@ -1,11 +1,11 @@
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use opensearch_mixnet::{is_public_address, Lane};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinSet};
 
 use crate::dns::DohResolver;
 use crate::error::NetError;
@@ -38,12 +38,21 @@ pub struct ShieldedSocksProxy {
 /// A port of the proxy, closed when dropped.
 pub struct ProxyPort {
     addr: SocketAddr,
+    name: Option<Arc<RwLock<String>>>,
     accept: AbortHandle,
 }
 
 impl ProxyPort {
     pub fn port(&self) -> u16 {
         self.addr.port()
+    }
+
+    /// Records connections made from now on under `name`, for a port opened before its use was
+    /// known.
+    pub fn rename(&self, name: &str) {
+        if let Some(current) = &self.name {
+            *current.write().unwrap_or_else(|e| e.into_inner()) = name.to_string();
+        }
     }
 }
 
@@ -68,6 +77,14 @@ impl ShieldedSocksProxy {
         open_port(&self.runtime, &self.gate, &self.doh, Some(name.to_string()), dial)
     }
 
+    /// Looks up `host` ahead of the connection that is about to be made to it.
+    pub fn look_up(&self, host: &str) {
+        let (doh, host) = (Arc::clone(&self.doh), host.to_string());
+        self.runtime.spawn(async move {
+            let _ = doh.resolve(&host).await;
+        });
+    }
+
     pub fn port(&self) -> u16 {
         self.port.port()
     }
@@ -86,6 +103,8 @@ fn open_port(
 ) -> Result<ProxyPort, NetError> {
     let (listener, addr) = bind_loopback()?;
     let (gate, doh) = (gate.clone(), Arc::clone(doh));
+    let name = name.map(|name| Arc::new(RwLock::new(name)));
+    let label = name.clone();
     let accept = runtime
         .spawn(async move {
             let Ok(listener) = TcpListener::from_std(listener) else {
@@ -97,12 +116,13 @@ fn open_port(
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     continue;
                 };
-                let (gate, doh, name, dial) = (gate.clone(), Arc::clone(&doh), name.clone(), dial.clone());
+                let name = label.as_ref().map(|l| l.read().unwrap_or_else(|e| e.into_inner()).clone());
+                let (gate, doh, dial) = (gate.clone(), Arc::clone(&doh), dial.clone());
                 tokio::spawn(async move { handle(stream, &gate, &doh, name, &dial).await });
             }
         })
         .abort_handle();
-    Ok(ProxyPort { addr, accept })
+    Ok(ProxyPort { addr, name, accept })
 }
 
 async fn handle(
@@ -159,16 +179,45 @@ async fn dial_direct(doh: &DohResolver, host: &str, port: u16) -> Result<TcpStre
     if ips.is_empty() {
         return Err(DialError::Forbidden);
     }
+    let addresses = ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
+    connect_first(addresses).await.map_err(DialError::Failed)
+}
+
+/// Connects to whichever address answers first. Each gets a head start on the next, so usually
+/// only one is tried, but one that is down does not hold up the page.
+async fn connect_first(addresses: Vec<SocketAddr>) -> Result<TcpStream, String> {
+    const HEAD_START: Duration = Duration::from_millis(250);
+    const PATIENCE: Duration = Duration::from_secs(5);
+    let mut waiting = addresses.into_iter();
+    // Dropping the set ends the attempts that lost.
+    let mut attempts = JoinSet::new();
     let mut last = "no answer".to_string();
-    for ip in ips {
-        let attempt = TcpStream::connect(SocketAddr::new(ip, port));
-        match tokio::time::timeout(Duration::from_secs(5), attempt).await {
-            Ok(Ok(remote)) => return Ok(remote),
-            Ok(Err(e)) => last = e.to_string(),
-            Err(_) => last = "timed out".to_string(),
+    loop {
+        let next = waiting.next();
+        let more = next.is_some();
+        if let Some(address) = next {
+            attempts.spawn(async move {
+                match tokio::time::timeout(PATIENCE, TcpStream::connect(address)).await {
+                    Ok(connected) => connected.map_err(|e| e.to_string()),
+                    Err(_) => Err("timed out".to_string()),
+                }
+            });
+        }
+        let answered = if more {
+            match tokio::time::timeout(HEAD_START, attempts.join_next()).await {
+                Ok(answered) => answered,
+                Err(_) => continue,
+            }
+        } else {
+            attempts.join_next().await
+        };
+        match answered {
+            Some(Ok(Ok(remote))) => return Ok(remote),
+            Some(Ok(Err(e))) => last = e,
+            Some(Err(_)) => {}
+            None => return Err(last),
         }
     }
-    Err(DialError::Failed(last))
 }
 
 async fn dial_upstream(proxy: &str, host: &str, port: u16) -> Result<TcpStream, DialError> {
@@ -216,4 +265,40 @@ async fn socks5_connect(proxy: &str, host: &str, port: u16) -> std::io::Result<T
     let mut rest = vec![0u8; address_len + 2];
     stream.read_exact(&mut rest).await?;
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_silent_address_does_not_hold_up_the_next() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let good = listener.local_addr().unwrap();
+        // Set aside for documentation, so nothing answers there.
+        let silent = "192.0.2.1:9".parse().unwrap();
+        let refused = "127.0.0.1:1".parse().unwrap();
+        let began = std::time::Instant::now();
+        let connected = connect_first(vec![silent, refused, good]).await.unwrap();
+        assert_eq!(connected.peer_addr().unwrap(), good);
+        assert!(began.elapsed() < Duration::from_secs(3), "{:?}", began.elapsed());
+        assert!(connect_first(vec![refused]).await.is_err());
+        assert!(connect_first(Vec::new()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_port_can_be_named_after_it_is_opened() {
+        let names = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&names);
+        let blocker = Arc::new(crate::filter::TrackerBlocker::with_builtin_rules());
+        let mut gate = Gate::new(blocker, Arc::default());
+        gate.sink = Some(Arc::new(move |event| seen.lock().unwrap().push(event.source)));
+        let doh = Arc::new(DohResolver::new("https://127.0.0.1:1/dns-query").unwrap());
+        let proxy = ShieldedSocksProxy::start(&tokio::runtime::Handle::current(), gate, doh).unwrap();
+        let port = proxy.listen("spare", Dial::Direct).unwrap();
+        port.rename("Direct|example.org");
+        let asked = socks5_connect(&format!("127.0.0.1:{}", port.port()), "ad.doubleclick.net", 443).await;
+        assert!(asked.is_err());
+        assert_eq!(*names.lock().unwrap(), ["Direct|example.org"]);
+    }
 }

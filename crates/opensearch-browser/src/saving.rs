@@ -145,6 +145,7 @@ impl OpenSearchApp {
         self.take_changed();
         *self.library.write().unwrap_or_else(PoisonError::into_inner) = Library::new(embedder());
         self.private = PrivateData::default();
+        self.filters.forget_hosts();
         self.filters.ads().read().unwrap().apply_settings(&self.private.ads);
         for tab in &mut self.tabs {
             tab.search = None;
@@ -152,6 +153,7 @@ impl OpenSearchApp {
         }
         self.assistant = None;
         self.open_map = None;
+        self.drop_ready_tab();
         self.redraw_own_pages();
     }
 

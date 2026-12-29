@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ME
 use wry::{WebView, WebViewExtWindows};
 
 use crate::filters::Filters;
-use crate::webviews::{Answer, WebEvent};
+use crate::webviews::{Answer, Owner, WebEvent};
 
 /// Sends the browser's shortcuts to it, because a page that has the keyboard receives every key.
 pub fn forward_shortcuts(webview: &WebView, send: impl Fn(WebEvent) + 'static) -> Result<()> {
@@ -109,14 +109,14 @@ pub fn block_requests(webview: &WebView, filters: Arc<Filters>) -> Result<()> {
 
 /// Passes on what websites ask of the browser's passkeys. wry has a handler for messages too, but
 /// it stops the program when a page's address is one it cannot read.
-pub fn hear_passkeys(webview: &WebView, tab: u64, send: impl Fn(WebEvent) + 'static) -> Result<()> {
+pub(crate) fn hear_passkeys(webview: &WebView, owner: Arc<Owner>, send: impl Fn(WebEvent) + 'static) -> Result<()> {
     let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         let (mut url, mut message) = (PWSTR::null(), PWSTR::null());
         // Anything but text is not ours.
         if unsafe { args.TryGetWebMessageAsString(&mut message) }.is_ok() {
             unsafe { args.Source(&mut url)? };
-            send(WebEvent::Passkey { tab, url: take_pwstr(url), message: take_pwstr(message) });
+            send(WebEvent::Passkey { tab: owner.tab(), url: take_pwstr(url), message: take_pwstr(message) });
         }
         Ok(())
     }));
@@ -126,9 +126,9 @@ pub fn hear_passkeys(webview: &WebView, tab: u64, send: impl Fn(WebEvent) + 'sta
 
 /// Turns a website's request for the camera and the like into a question for the user. Kinds
 /// the browser has no words for are refused.
-pub fn ask_for_permissions(
+pub(crate) fn ask_for_permissions(
     webview: &WebView,
-    tab: u64,
+    owner: Arc<Owner>,
     send: impl Fn(WebEvent) + 'static,
 ) -> Result<()> {
     let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
@@ -164,7 +164,7 @@ pub fn ask_for_permissions(
                 let _ = deferral.Complete();
             }
         });
-        send(WebEvent::Permission { tab, url: take_pwstr(url), permission, answer });
+        send(WebEvent::Permission { tab: owner.tab(), url: take_pwstr(url), permission, answer });
         Ok(())
     }));
     let mut token = EventRegistrationToken::default();

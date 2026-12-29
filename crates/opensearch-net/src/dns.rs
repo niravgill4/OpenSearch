@@ -26,6 +26,12 @@ impl DohResolver {
             .timeout(Duration::from_secs(4))
             .pool_max_idle_per_host(16)
             .pool_idle_timeout(Duration::from_secs(90))
+            // A page asks for dozens of names at once. Over HTTP/2 they share one connection
+            // instead of each making its own.
+            .http2_prior_knowledge()
+            // Notices a connection that died, for example while the computer slept.
+            .http2_keep_alive_interval(Duration::from_secs(3))
+            .http2_keep_alive_timeout(Duration::from_secs(2))
             .build()?;
         Ok(Self {
             endpoints: vec![endpoint.into()],
