@@ -1,0 +1,28 @@
+[package]
+name = "opensearch-docs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reading things: PDF, Word and ZIM files, clean article view, page versions, comparison tables and signed topic packs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+scraper.workspace = true
+blake3.workspace = true
+rand.workspace = true
+zeroize.workspace = true
+ammonia = "4.2"
+base64 = "0.22"
+ed25519-dalek = "3"
+imagesize = "0.15"
+kamadak-exif = "0.6"
+liblzma = { version = "0.4", features = ["static"] }
+lopdf = { version = "0.48", default-features = false }
+percent-encoding = "2.3"
+quick-xml = "0.41"
+similar = "3"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zstd = "0.14"

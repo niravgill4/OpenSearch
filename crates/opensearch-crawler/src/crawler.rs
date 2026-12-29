@@ -75,6 +75,8 @@ pub struct CrawlConfig {
     pub request_timeout: Duration,
     pub user_agent: String,
     pub respect_robots: bool,
+    /// Follow only links to the host each page came from.
+    pub same_host: bool,
 }
 
 impl Default for CrawlConfig {
@@ -86,6 +88,7 @@ impl Default for CrawlConfig {
             request_timeout: Duration::from_secs(10),
             user_agent: "OpenSearchBot/0.1 (+local)".to_string(),
             respect_robots: true,
+            same_host: false,
         }
     }
 }
@@ -94,6 +97,13 @@ impl Default for CrawlConfig {
 pub struct CrawlReport {
     pub pages_indexed: usize,
     pub edges: Vec<(u32, u32)>,
+}
+
+/// A page a crawl found, with its source and the addresses it links to.
+pub struct CrawledPage {
+    pub document: DocumentInput,
+    pub html: String,
+    pub links: Vec<String>,
 }
 
 /// Polite async web crawler that populates `InvertedIndex` and records the link graph.
@@ -114,104 +124,113 @@ impl<F: PageFetcher> AsyncCrawler<F> {
         Self { fetcher, config }
     }
 
-    /// Crawls starting from `seeds`, indexing HTML pages into `index` and returning link edges.
+    /// Crawls from `seeds`, indexing HTML pages into `index` and returning link edges.
     pub async fn crawl(
         &self,
         seeds: &[&str],
         index: &mut InvertedIndex,
         dedup: &mut ContentDeduplicator,
     ) -> Result<CrawlReport, CrawlerError> {
+        let pages = self.collect(seeds, dedup, |_| {}).await;
+        let first = index.docs.len() as u32;
+        let ids: HashMap<String, u32> = pages
+            .iter()
+            .zip(first..)
+            .map(|(page, id)| (page.document.url.clone(), id))
+            .collect();
+        let edges = pages
+            .iter()
+            .zip(first..)
+            .flat_map(|(page, id)| page.links.iter().filter_map(|to| ids.get(to)).map(move |&to| (id, to)))
+            .collect();
+        let pages_indexed = pages.len();
+        for page in pages {
+            index.add_document(page.document);
+        }
+        Ok(CrawlReport { pages_indexed, edges })
+    }
+
+    /// Crawls from `seeds` and returns the pages without indexing them, so that a caller need not
+    /// hold its index for as long as the network takes. `progress` is told the count so far.
+    pub async fn collect(
+        &self,
+        seeds: &[&str],
+        dedup: &mut ContentDeduplicator,
+        progress: impl Fn(usize),
+    ) -> Vec<CrawledPage> {
         let mut frontier = UrlFrontier::new(self.config.default_delay, self.config.max_depth);
         for &seed in seeds {
             frontier.push(seed, 0, 100);
         }
-
         let mut robots_cache: HashMap<String, RobotsRules> = HashMap::new();
-        let mut url_to_doc_id: HashMap<String, u32> = HashMap::new();
-        let mut raw_edges: Vec<(u32, String)> = Vec::new();
-        let mut pages_indexed = 0usize;
+        let mut pages: Vec<CrawledPage> = Vec::new();
 
-        while pages_indexed < self.config.max_pages && !frontier.is_empty() {
+        while pages.len() < self.config.max_pages && !frontier.is_empty() {
             let Some(task) = frontier.pop_ready(None) else {
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 continue;
             };
 
             if self.config.respect_robots {
-                let rules = if let Some(r) = robots_cache.get(&task.host) {
-                    r.clone()
-                } else {
-                    let r = self.fetch_robots(&task.url).await;
-                    robots_cache.insert(task.host.clone(), r.clone());
-                    r
-                };
-
-                if let Ok(parsed) = Url::parse(&task.url) {
-                    if !rules.is_allowed(parsed.path()) {
-                        continue;
-                    }
+                if !robots_cache.contains_key(&task.host) {
+                    let rules = self.fetch_robots(&task.url).await;
+                    robots_cache.insert(task.host.clone(), rules);
+                }
+                let allowed = Url::parse(&task.url)
+                    .is_ok_and(|parsed| robots_cache[&task.host].is_allowed(parsed.path()));
+                if !allowed {
+                    continue;
                 }
             }
 
-            let Ok(resp) = self.fetcher.fetch(&task.url).await else {
+            let Some(html) = self.fetch_html(&task.url).await else {
                 continue;
             };
-            if !(200..300).contains(&resp.status) {
-                continue;
-            }
-            let is_html = resp
-                .content_type
-                .as_deref()
-                .map(|ct| ct.to_lowercase().contains("text/html"))
-                .unwrap_or(true);
-            if !is_html {
-                continue;
-            }
-
-            let extracted = extract_html(&task.url, &resp.body);
+            let extracted = extract_html(&task.url, &html);
             if extracted.body.trim().is_empty() || dedup.is_duplicate_and_record(&extracted.body) {
                 continue;
             }
 
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-
-            let title = if extracted.title.is_empty() {
-                task.url.clone()
-            } else {
-                extracted.title
-            };
-
-            let doc_id = index.add_document(DocumentInput {
-                url: task.url.clone(),
-                domain: task.host.clone(),
-                title,
-                headings: extracted.headings,
-                anchor_text: String::new(),
-                body: extracted.body,
-                filetype: "html".to_string(),
-                timestamp_unix: ts,
-            });
-            url_to_doc_id.insert(task.url.clone(), doc_id);
-            pages_indexed += 1;
-
-            for (target_url, _anchor) in extracted.outbound_links {
-                raw_edges.push((doc_id, target_url.clone()));
-                frontier.push(&target_url, task.depth + 1, 50);
+            let mut links = Vec::with_capacity(extracted.outbound_links.len());
+            for (target, _anchor) in extracted.outbound_links {
+                let same_host = Url::parse(&target)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h == task.host))
+                    .unwrap_or(false);
+                if same_host || !self.config.same_host {
+                    frontier.push(&target, task.depth + 1, 50);
+                }
+                links.push(target);
             }
+            pages.push(CrawledPage {
+                document: DocumentInput {
+                    title: if extracted.title.is_empty() { task.url.clone() } else { extracted.title },
+                    url: task.url,
+                    domain: task.host,
+                    headings: extracted.headings,
+                    anchor_text: String::new(),
+                    body: extracted.body,
+                    filetype: "html".to_string(),
+                    timestamp_unix: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0),
+                },
+                html,
+                links,
+            });
+            progress(pages.len());
         }
+        pages
+    }
 
-        let edges = raw_edges
-            .into_iter()
-            .filter_map(|(src, dst_url)| url_to_doc_id.get(&dst_url).map(|&dst| (src, dst)))
-            .collect();
-
-        Ok(CrawlReport {
-            pages_indexed,
-            edges,
-        })
+    async fn fetch_html(&self, url: &str) -> Option<String> {
+        let resp = self.fetcher.fetch(url).await.ok()?;
+        let is_html = resp
+            .content_type
+            .as_deref()
+            .is_none_or(|ct| ct.to_lowercase().contains("text/html"));
+        ((200..300).contains(&resp.status) && is_html).then_some(resp.body)
     }
 
     async fn fetch_robots(&self, page_url: &str) -> RobotsRules {

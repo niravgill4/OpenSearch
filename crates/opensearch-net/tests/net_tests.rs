@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use opensearch_index::{PirDatabase, PirShardServer};
 use opensearch_net::{
-    build_dns_a_query, is_public_address, parse_dns_a_response, sanitize_url, CoverTrafficScheduler, DohResolver,
+    build_dns_a_query, is_public_address, parse_dns_response, sanitize_url, CoverTrafficScheduler, DohResolver, Gate, Dial, Outcome,
     EmbeddedTorProxy, FingerprintShield, FirstPartyCookieJar, IsolationPartition, MixNode,
     MixNodeServer, MixnetClient, NetError, PeeledHop, PirHttpClient, PirHttpServer, RoutingPolicy,
     SecurityLevel, SessionRoutingState, ShieldedClient, ShieldedSocksProxy, SphinxPacket,
@@ -78,7 +78,7 @@ fn test_doh_wire_query_and_response_roundtrip() {
     resp.extend_from_slice(&[0x00, 0x04]); // RDLENGTH 4
     resp.extend_from_slice(&[93, 184, 216, 34]);
 
-    let (ips, ttl) = parse_dns_a_response(&resp).unwrap();
+    let (ips, ttl) = parse_dns_response(&resp).unwrap();
     assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]);
     assert_eq!(ttl, 300);
 }
@@ -117,7 +117,7 @@ async fn test_shielded_client_blocks_tracker_before_network() {
 async fn test_embedded_tor_proxy_binds_loopback_nonblocking() {
     let blocker = Arc::new(TrackerBlocker::with_builtin_rules());
     let offline = Arc::new(AtomicBool::new(false));
-    let proxy = EmbeddedTorProxy::start(&tokio::runtime::Handle::current(), blocker, offline).unwrap();
+    let proxy = EmbeddedTorProxy::start(&tokio::runtime::Handle::current(), Gate::new(blocker, offline)).unwrap();
     assert_ne!(proxy.port(), 0);
     assert!(proxy.socks5_addr().starts_with("127.0.0.1:"));
     assert!(matches!(
@@ -134,7 +134,7 @@ async fn test_shielded_socks_proxy_blocks_trackers_and_binds_loopback() {
 
     let doh = Arc::new(DohResolver::new("https://1.1.1.1/dns-query").unwrap());
     let offline = Arc::new(AtomicBool::new(false));
-    let proxy = ShieldedSocksProxy::start(&tokio::runtime::Handle::current(), blocker, doh, offline).unwrap();
+    let proxy = ShieldedSocksProxy::start(&tokio::runtime::Handle::current(), Gate::new(blocker, offline), doh).unwrap();
     assert_ne!(proxy.port(), 0);
     assert!(proxy.socks5_addr().starts_with("127.0.0.1:"));
 }
@@ -343,9 +343,8 @@ async fn test_direct_proxy_refuses_to_reach_this_computer() {
     let port = local.local_addr().unwrap().port();
     let proxy = ShieldedSocksProxy::start(
         &tokio::runtime::Handle::current(),
-        Arc::new(TrackerBlocker::with_builtin_rules()),
+        Gate::new(Arc::new(TrackerBlocker::with_builtin_rules()), Arc::new(AtomicBool::new(false))),
         Arc::new(DohResolver::new("https://1.1.1.1/dns-query").unwrap()),
-        Arc::new(AtomicBool::new(false)),
     )
     .unwrap();
 
@@ -392,8 +391,7 @@ async fn test_redirect_to_a_blocked_address_is_not_followed() {
 async fn test_each_tor_tab_gets_its_own_port() {
     let tor = EmbeddedTorProxy::start(
         &tokio::runtime::Handle::current(),
-        Arc::new(TrackerBlocker::with_builtin_rules()),
-        Arc::new(AtomicBool::new(false)),
+        Gate::new(Arc::new(TrackerBlocker::with_builtin_rules()), Arc::new(AtomicBool::new(false))),
     )
     .unwrap();
     let first = tor.listen_isolated("tab-1").unwrap();
@@ -404,4 +402,97 @@ async fn test_each_tor_tab_gets_its_own_port() {
     drop(first);
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err());
+}
+
+async fn socks_connect(proxy_port: u16, host: &str, port: u16) -> (tokio::net::TcpStream, u8) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+    client.write_all(&[5, 1, 0]).await.unwrap();
+    client.read_exact(&mut [0u8; 2]).await.unwrap();
+    let mut request = vec![5, 1, 0, 3, host.len() as u8];
+    request.extend_from_slice(host.as_bytes());
+    request.extend_from_slice(&port.to_be_bytes());
+    client.write_all(&request).await.unwrap();
+    let mut reply = [0u8; 10];
+    client.read_exact(&mut reply).await.unwrap();
+    (client, reply[1])
+}
+
+/// A SOCKS5 server that accepts any request and echoes what it is sent.
+async fn echo_vpn() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                s.read_exact(&mut [0u8; 3]).await.unwrap();
+                s.write_all(&[5, 0]).await.unwrap();
+                let mut head = [0u8; 5];
+                s.read_exact(&mut head).await.unwrap();
+                s.read_exact(&mut vec![0u8; head[4] as usize + 2]).await.unwrap();
+                s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    address
+}
+
+#[tokio::test]
+async fn test_a_vpn_port_records_traffic_and_never_falls_back() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let offline = Arc::new(AtomicBool::new(false));
+    let mut gate = Gate::new(Arc::new(TrackerBlocker::with_builtin_rules()), Arc::clone(&offline));
+    gate.sink = Some(Arc::new(move |e| sink.lock().unwrap().push(e)));
+    let doh = Arc::new(DohResolver::new("https://127.0.0.1:1/dns-query").unwrap());
+    let proxy = ShieldedSocksProxy::start(&tokio::runtime::Handle::current(), gate, doh).unwrap();
+
+    let vpn = proxy.listen("tab-7", Dial::Upstream(echo_vpn().await)).unwrap();
+    let (mut client, code) = socks_connect(vpn.port(), "example.com", 443).await;
+    assert_eq!(code, 0);
+    client.write_all(b"hello").await.unwrap();
+    let mut echoed = [0u8; 5];
+    client.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"hello");
+
+    // The offline lock cuts connections that are already open.
+    offline.store(true, std::sync::atomic::Ordering::Relaxed);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(2), client.read(&mut [0u8; 1])).await;
+    assert!(matches!(ended, Ok(Ok(0)) | Ok(Err(_))), "{ended:?}");
+    let (_, code) = socks_connect(vpn.port(), "example.com", 443).await;
+    assert_eq!(code, 2);
+    offline.store(false, std::sync::atomic::Ordering::Relaxed);
+
+    let (_, code) = socks_connect(vpn.port(), "ad.doubleclick.net", 443).await;
+    assert_eq!(code, 2);
+    let dead = proxy.listen("tab-8", Dial::Upstream("127.0.0.1:1".to_string())).unwrap();
+    let (_, code) = socks_connect(dead.port(), "example.com", 443).await;
+    assert_eq!(code, 4);
+
+    let events = events.lock().unwrap();
+    let seen: Vec<_> = events.iter().map(|e| (e.source.as_str(), e.host.as_str(), &e.outcome)).collect();
+    assert_eq!(seen[0], ("tab-7", "example.com", &Outcome::Opened));
+    assert_eq!((events[1].outcome.clone(), events[1].bytes_up, events[1].bytes_down), (Outcome::Closed, 5, 5));
+    assert!(matches!(seen[2].2, Outcome::Blocked(why) if why == "offline lock"));
+    assert!(matches!(seen[3].2, Outcome::Blocked(why) if why == "tracker or ad"));
+    assert!(matches!(seen[4], ("tab-8", "example.com", Outcome::Failed(_))));
+}
+
+#[tokio::test]
+async fn test_many_lookups_of_one_name_all_finish() {
+    let doh = Arc::new(DohResolver::new("https://127.0.0.1:1/dns-query").unwrap());
+    let lookups: Vec<_> = (0..200)
+        .map(|_| {
+            let doh = Arc::clone(&doh);
+            tokio::spawn(async move { doh.resolve("example.com").await.is_err() })
+        })
+        .collect();
+    for lookup in lookups {
+        let failed = tokio::time::timeout(std::time::Duration::from_secs(20), lookup).await;
+        assert!(failed.expect("a lookup hung").unwrap());
+    }
 }

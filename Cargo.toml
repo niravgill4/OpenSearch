@@ -9,6 +9,10 @@ members = [
     "crates/opensearch-ipc",
     "crates/opensearch-browser",
     "crates/opensearch-ai",
+    "crates/opensearch-docs",
+    "crates/opensearch-guard",
+    "crates/opensearch-identity",
+    "crates/opensearch-assist",
     "crates/opensearch-bench",
 ]
 

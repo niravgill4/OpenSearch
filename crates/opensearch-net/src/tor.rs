@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arti_client::{BootstrapBehavior, TorClient, TorClientConfig};
@@ -10,7 +9,7 @@ use tokio::sync::{watch, Notify};
 use tokio::task::AbortHandle;
 
 use crate::error::NetError;
-use crate::filter::TrackerBlocker;
+use crate::gate::{bind_loopback, Gate};
 
 /// Current bootstrap state of the embedded `arti` Tor client.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,8 +28,7 @@ struct Bridge {
     client: watch::Receiver<Option<Tor>>,
     circuits: Arc<Mutex<HashMap<String, Tor>>>,
     status: Arc<Mutex<TorStatus>>,
-    blocker: Arc<TrackerBlocker>,
-    offline: Arc<AtomicBool>,
+    gate: Gate,
 }
 
 /// A SOCKS5 port whose connections all use one set of circuits, shared with no other port.
@@ -71,18 +69,9 @@ impl EmbeddedTorProxy {
     /// Binds an ephemeral `127.0.0.1:0` SOCKS5 listener and spawns the background `arti` bridge.
     pub fn start(
         runtime: &tokio::runtime::Handle,
-        blocker: Arc<TrackerBlocker>,
-        offline_lock: Arc<AtomicBool>,
+        gate: Gate,
     ) -> Result<Self, NetError> {
-        let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
-            .map_err(|e| NetError::DnsFailed(format!("Tor SOCKS5 bind failed: {e}")))?;
-        std_listener
-            .set_nonblocking(true)
-            .map_err(|e| NetError::DnsFailed(e.to_string()))?;
-        let addr = std_listener
-            .local_addr()
-            .map_err(|e| NetError::DnsFailed(e.to_string()))?;
-
+        let (std_listener, addr) = bind_loopback()?;
         let status = Arc::new(Mutex::new(TorStatus::Idle));
         let wake_bootstrap = Arc::new(Notify::new());
         let (client_tx, client_rx) = watch::channel(None);
@@ -90,8 +79,7 @@ impl EmbeddedTorProxy {
             client: client_rx,
             circuits: Arc::new(Mutex::new(HashMap::new())),
             status: Arc::clone(&status),
-            blocker,
-            offline: offline_lock,
+            gate,
         };
 
         let status_bg = Arc::clone(&status);
@@ -119,48 +107,7 @@ impl EmbeddedTorProxy {
                 }
             };
 
-            let tor_boot = Arc::clone(&tor);
-            let status_boot = Arc::clone(&status_bg);
-            tokio::spawn(async move {
-                wake_bg.notified().await;
-                if let Ok(mut s) = status_boot.lock() {
-                    *s = TorStatus::Bootstrapping(0.05);
-                }
-
-                let tor_prog = Arc::clone(&tor_boot);
-                let status_prog = Arc::clone(&status_boot);
-                let poll_handle = tokio::spawn(async move {
-                    loop {
-                        let st = tor_prog.bootstrap_status();
-                        if st.ready_for_traffic() {
-                            if let Ok(mut s) = status_prog.lock() {
-                                *s = TorStatus::Ready;
-                            }
-                            break;
-                        }
-                        if let Ok(mut s) = status_prog.lock() {
-                            if !matches!(*s, TorStatus::Error(_)) {
-                                *s = TorStatus::Bootstrapping(st.as_frac());
-                            }
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-                    }
-                });
-
-                match tor_boot.bootstrap().await {
-                    Ok(()) => {
-                        if let Ok(mut s) = status_boot.lock() {
-                            *s = TorStatus::Ready;
-                        }
-                    }
-                    Err(e) => {
-                        poll_handle.abort();
-                        if let Ok(mut s) = status_boot.lock() {
-                            *s = TorStatus::Error(e.to_string());
-                        }
-                    }
-                }
-            });
+            tokio::spawn(keep_bootstrapping(Arc::clone(&tor), status_bg, wake_bg));
 
             let _ = client_tx.send(Some(tor));
             serve(listener, bridge_bg, None).await;
@@ -178,10 +125,8 @@ impl EmbeddedTorProxy {
     /// Opens a port with circuits of its own, named `key`. The key must be unique among the
     /// ports that are open.
     pub fn listen_isolated(&self, key: &str) -> Result<IsolatedListener, NetError> {
-        let fail = |e: std::io::Error| NetError::DnsFailed(format!("Tor SOCKS5 bind failed: {e}"));
-        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(fail)?;
-        std_listener.set_nonblocking(true).map_err(fail)?;
-        let port = std_listener.local_addr().map_err(fail)?.port();
+        let (std_listener, addr) = bind_loopback()?;
+        let port = addr.port();
         let bridge = self.bridge.clone();
         let fixed = Some(key.to_string());
         let accept = self
@@ -220,71 +165,83 @@ impl EmbeddedTorProxy {
     }
 }
 
+/// Connects to the Tor network each time it is asked to, so that a failed attempt can be retried.
+async fn keep_bootstrapping(tor: Tor, status: Arc<Mutex<TorStatus>>, wake: Arc<Notify>) {
+    let set = |new: TorStatus| {
+        if let Ok(mut s) = status.lock() {
+            *s = new;
+        }
+    };
+    loop {
+        wake.notified().await;
+        if tor.bootstrap_status().ready_for_traffic() {
+            set(TorStatus::Ready);
+            continue;
+        }
+        set(TorStatus::Bootstrapping(0.05));
+        let bootstrap = tor.bootstrap();
+        tokio::pin!(bootstrap);
+        loop {
+            tokio::select! {
+                result = &mut bootstrap => {
+                    set(match result {
+                        Ok(()) => TorStatus::Ready,
+                        Err(e) => TorStatus::Error(e.to_string()),
+                    });
+                    break;
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(350)) => {
+                    set(TorStatus::Bootstrapping(tor.bootstrap_status().as_frac()));
+                }
+            }
+        }
+    }
+}
+
 /// Accepts SOCKS5 connections and carries them over Tor. With `fixed_key` every connection
 /// shares that key's circuits; without it the SOCKS username picks them.
 async fn serve(listener: TcpListener, bridge: Bridge, fixed_key: Option<String>) {
     loop {
-        let Ok((mut stream, _)) = listener.accept().await else {
-            break;
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            continue;
         };
-        let _ = stream.set_nodelay(true);
-        let mut bridge = bridge.clone();
-        let fixed_key = fixed_key.clone();
+        tokio::spawn(carry_over_tor(stream, bridge.clone(), fixed_key.clone()));
+    }
+}
 
-        tokio::spawn(async move {
-            let Ok(Some((username, target_host, port))) = read_socks5_connect(&mut stream).await
-            else {
-                return;
-            };
+async fn carry_over_tor(mut stream: TcpStream, mut bridge: Bridge, fixed_key: Option<String>) {
+    let _ = stream.set_nodelay(true);
+    let Ok(Some((username, host, port))) = read_socks5_connect(&mut stream).await else {
+        return;
+    };
+    let source = fixed_key.unwrap_or(username);
+    let gate = bridge.gate.clone();
+    let passage = gate.passage(&source, &host, port);
+    if !passage.admit(&mut stream).await {
+        return;
+    }
 
-            if bridge.offline.load(Ordering::Relaxed)
-                || bridge.blocker.should_block_host(&target_host)
-            {
-                // 0x02 = Connection not allowed by ruleset
-                let _ = stream
-                    .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-                    .await;
-                return;
+    let Ok(tor) = bridge.client.wait_for(Option::is_some).await.map(|c| c.clone()) else {
+        return;
+    };
+    let Some(tor) = tor else { return };
+    let isolated = {
+        let mut circuits = bridge.circuits.lock().unwrap();
+        circuits
+            .entry(source.clone())
+            .or_insert_with(|| tor.isolated_client())
+            .clone()
+    };
+
+    match isolated.connect((host.as_str(), port)).await {
+        Ok(mut remote) => {
+            if let Ok(mut s) = bridge.status.lock() {
+                *s = TorStatus::Ready;
             }
-
-            let Ok(tor) = bridge.client.wait_for(Option::is_some).await.map(|c| c.clone()) else {
-                return;
-            };
-            let Some(tor) = tor else { return };
-            let iso_tor = {
-                let mut circuits = bridge.circuits.lock().unwrap();
-                circuits
-                    .entry(fixed_key.unwrap_or(username))
-                    .or_insert_with(|| tor.isolated_client())
-                    .clone()
-            };
-
-            match iso_tor.connect((target_host.as_str(), port)).await {
-                Ok(mut tor_stream) => {
-                    if let Ok(mut s) = bridge.status.lock() {
-                        *s = TorStatus::Ready;
-                    }
-                    if stream
-                        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-                        .await
-                        .is_ok()
-                    {
-                        let _ = tokio::io::copy_bidirectional_with_sizes(
-                            &mut stream,
-                            &mut tor_stream,
-                            65536,
-                            65536,
-                        )
-                        .await;
-                    }
-                }
-                Err(_) => {
-                    let _ = stream
-                        .write_all(&[0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
-                        .await;
-                }
-            }
-        });
+            passage.carry(&mut stream, &mut remote).await;
+        }
+        Err(e) => passage.fail(&mut stream, &e.to_string()).await,
     }
 }
 

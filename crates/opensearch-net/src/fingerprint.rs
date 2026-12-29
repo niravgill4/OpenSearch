@@ -78,14 +78,24 @@ impl FingerprintShield {
   }}
   if (typeof RTCPeerConnection !== 'undefined') {{
     const OrigRTC = RTCPeerConnection;
-    window.RTCPeerConnection = function(cfg, ...rest) {{
-      const safeCfg = Object.assign({{}}, cfg, {{ iceTransportPolicy: 'relay' }});
-      return new OrigRTC(safeCfg, ...rest);
-    }};
+    window.RTCPeerConnection = new Proxy(OrigRTC, {{
+      construct(target, [cfg, ...rest], self) {{
+        const safeCfg = Object.assign({{}}, cfg, {{ iceTransportPolicy: 'relay' }});
+        return Reflect.construct(target, [safeCfg, ...rest], self);
+      }}
+    }});
   }}
   const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+  const drawnIn2d = new WeakSet();
+  const getCtx = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function(type, ...rest) {{
+    const ctx = getCtx.call(this, type, ...rest);
+    if (ctx && type === '2d') drawnIn2d.add(this);
+    return ctx;
+  }};
   HTMLCanvasElement.prototype.toDataURL = function(...args) {{
-    const ctx = this.getContext('2d');
+    // Asking an unused or WebGL canvas for a 2D context would change it.
+    const ctx = drawnIn2d.has(this) ? getCtx.call(this, '2d') : null;
     if (ctx && this.width > 0 && this.height > 0) {{
       try {{
         const img = ctx.getImageData(0, 0, 1, 1);
@@ -120,8 +130,11 @@ impl FingerprintShield {
       return opts;
     }};
   }}
-  // Ad & popup blocker: kill window.open() popups/popunders and hide common ad containers.
-  window.open = () => null;
+  // Windows a page opens by itself are blocked; ones the user clicked for open as tabs.
+  const openWindow = window.open;
+  window.open = function(...args) {{
+    return navigator.userActivation?.isActive ? openWindow.apply(this, args) : null;
+  }};
   const hideAds = () => {{
     if (document.getElementById('opensearch-adblock-style')) return;
     const style = document.createElement('style');

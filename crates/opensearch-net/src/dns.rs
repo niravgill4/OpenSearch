@@ -1,9 +1,7 @@
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-use tokio::sync::Notify;
 
 use crate::error::NetError;
 
@@ -11,10 +9,11 @@ use crate::error::NetError;
 /// and single-flight in-flight query coalescing.
 /// Never falls back to OS plaintext UDP/53 `getaddrinfo`.
 pub struct DohResolver {
-    endpoint: String,
+    /// Tried in order until one answers.
+    endpoints: Vec<String>,
     client: reqwest::Client,
     cache: Mutex<HashMap<String, (Vec<IpAddr>, Instant)>>,
-    inflight: Mutex<HashMap<String, Arc<Notify>>>,
+    inflight: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl DohResolver {
@@ -29,11 +28,17 @@ impl DohResolver {
             .pool_idle_timeout(Duration::from_secs(90))
             .build()?;
         Ok(Self {
-            endpoint: endpoint.into(),
+            endpoints: vec![endpoint.into()],
             client,
             cache: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Adds a resolver to ask when the ones before it do not answer.
+    pub fn with_fallback(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoints.push(endpoint.into());
+        self
     }
 
     /// Pre-warms the TLS/HTTP2 connection to the DoH endpoint in the background.
@@ -41,49 +46,39 @@ impl DohResolver {
         let _ = self.resolve("example.com").await;
     }
 
-    /// Resolves `domain` to IPv4 addresses strictly via DoH (`application/dns-message`).
+    /// Resolves `domain` to addresses strictly via DoH (`application/dns-message`).
     pub async fn resolve(&self, domain: &str) -> Result<Vec<IpAddr>, NetError> {
         let key = domain.to_lowercase();
-        if let Some(ips) = self.get_cached(&key) {
-            return Ok(ips);
+        if let Some(answer) = self.get_cached(&key) {
+            return answer;
         }
 
-        // Coalesce concurrent requests for the same hostname into a single DoH roundtrip.
-        let (notify, is_leader) = {
-            let mut guard = self.inflight.lock().unwrap();
-            if let Some(existing) = guard.get(&key) {
-                (Arc::clone(existing), false)
-            } else {
-                let n = Arc::new(Notify::new());
-                guard.insert(key.clone(), Arc::clone(&n));
-                (n, true)
-            }
-        };
-
-        if !is_leader {
-            notify.notified().await;
-            if let Some(ips) = self.get_cached(&key) {
-                return Ok(ips);
-            }
+        // One lookup per name at a time: the others wait for it and use its answer.
+        let turn = Arc::clone(self.inflight.lock().unwrap().entry(key.clone()).or_default());
+        let _turn = turn.lock().await;
+        if let Some(answer) = self.get_cached(&key) {
+            return answer;
         }
-
         let result = self.resolve_uncached(&key).await;
-
-        if is_leader {
-            if let Ok(mut guard) = self.inflight.lock() {
-                guard.remove(&key);
-            }
-            notify.notify_waiters();
+        if result.is_err() {
+            let until = Instant::now() + Duration::from_secs(3);
+            self.cache.lock().unwrap().insert(key.clone(), (Vec::new(), until));
         }
-
+        self.inflight.lock().unwrap().remove(&key);
         result
     }
 
-    fn get_cached(&self, key: &str) -> Option<Vec<IpAddr>> {
+    /// The remembered answer. A recent failure is remembered too, as an empty list, so that a
+    /// page's many requests do not each wait for the same lookup to time out.
+    fn get_cached(&self, key: &str) -> Option<Result<Vec<IpAddr>, NetError>> {
         if let Ok(guard) = self.cache.lock() {
             if let Some((ips, expires)) = guard.get(key) {
                 if *expires > Instant::now() {
-                    return Some(ips.clone());
+                    return Some(if ips.is_empty() {
+                        Err(NetError::DnsFailed(format!("{key} could not be looked up")))
+                    } else {
+                        Ok(ips.clone())
+                    });
                 }
             }
         }
@@ -91,44 +86,65 @@ impl DohResolver {
     }
 
     async fn resolve_uncached(&self, key: &str) -> Result<Vec<IpAddr>, NetError> {
-        let wire_query = build_dns_a_query(key)?;
+        let mut last = NetError::DnsFailed("no resolver is set".to_string());
+        for endpoint in &self.endpoints {
+            match self.ask(endpoint, key).await {
+                Ok((ips, _)) if ips.is_empty() => {
+                    return Err(NetError::DnsFailed(format!("{key} does not exist")));
+                }
+                Ok((ips, ttl)) => {
+                    if let Ok(mut guard) = self.cache.lock() {
+                        let ttl = Duration::from_secs(ttl.clamp(60, 3600) as u64);
+                        guard.insert(key.to_string(), (ips.clone(), Instant::now() + ttl));
+                    }
+                    return Ok(ips);
+                }
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    /// The addresses `endpoint` gives for `name`: IPv4 if there are any, otherwise IPv6.
+    async fn ask(&self, endpoint: &str, name: &str) -> Result<(Vec<IpAddr>, u32), NetError> {
+        let v4 = self.query(endpoint, build_dns_query(name, TYPE_A)?).await?;
+        if !v4.0.is_empty() {
+            return Ok(v4);
+        }
+        self.query(endpoint, build_dns_query(name, TYPE_AAAA)?).await
+    }
+
+    async fn query(&self, endpoint: &str, wire: Vec<u8>) -> Result<(Vec<IpAddr>, u32), NetError> {
+        let failed = |e: reqwest::Error| NetError::DnsFailed(e.to_string());
         let resp = self
             .client
-            .post(&self.endpoint)
+            .post(endpoint)
             .header("Content-Type", "application/dns-message")
             .header("Accept", "application/dns-message")
-            .body(wire_query)
+            .body(wire)
             .send()
             .await
-            .map_err(|e| NetError::DnsFailed(e.to_string()))?;
-
+            .map_err(failed)?;
         if !resp.status().is_success() {
             return Err(NetError::DnsFailed(format!("DoH HTTP {}", resp.status())));
         }
-
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| NetError::DnsFailed(e.to_string()))?;
-        let (ips, min_ttl) = parse_dns_a_response(&bytes)?;
-        if ips.is_empty() {
-            return Err(NetError::DnsFailed(format!("no A records for {key}")));
-        }
-
-        if let Ok(mut guard) = self.cache.lock() {
-            let ttl = Duration::from_secs(min_ttl.clamp(60, 3600) as u64);
-            guard.insert(key.to_string(), (ips.clone(), Instant::now() + ttl));
-        }
-        Ok(ips)
+        parse_dns_response(&resp.bytes().await.map_err(failed)?)
     }
 
     pub fn endpoint(&self) -> &str {
-        &self.endpoint
+        &self.endpoints[0]
     }
 }
 
+const TYPE_A: u16 = 1;
+const TYPE_AAAA: u16 = 28;
+
 /// Builds a minimal RFC 1035 DNS `A` (type 1, class IN) query packet.
 pub fn build_dns_a_query(domain: &str) -> Result<Vec<u8>, NetError> {
+    build_dns_query(domain, TYPE_A)
+}
+
+fn build_dns_query(domain: &str, record_type: u16) -> Result<Vec<u8>, NetError> {
     let mut pkt = Vec::with_capacity(64);
     // Header: ID=0x0000 (recommended by RFC 8484), Flags=0x0100 (RD=1), QDCOUNT=1
     pkt.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
@@ -140,13 +156,13 @@ pub fn build_dns_a_query(domain: &str) -> Result<Vec<u8>, NetError> {
         pkt.extend_from_slice(label.as_bytes());
     }
     pkt.push(0x00); // root label
-    pkt.extend_from_slice(&[0x00, 0x01]); // QTYPE = A
+    pkt.extend_from_slice(&record_type.to_be_bytes());
     pkt.extend_from_slice(&[0x00, 0x01]); // QCLASS = IN
     Ok(pkt)
 }
 
 /// Parses IPv4 `A` records and minimum TTL from an RFC 1035 DNS response packet.
-pub fn parse_dns_a_response(pkt: &[u8]) -> Result<(Vec<IpAddr>, u32), NetError> {
+pub fn parse_dns_response(pkt: &[u8]) -> Result<(Vec<IpAddr>, u32), NetError> {
     if pkt.len() < 12 {
         return Err(NetError::DnsFailed("truncated DNS header".to_string()));
     }
@@ -182,7 +198,7 @@ pub fn parse_dns_a_response(pkt: &[u8]) -> Result<(Vec<IpAddr>, u32), NetError> 
         if offset + rdlength > pkt.len() {
             return Err(NetError::DnsFailed("truncated RDATA".to_string()));
         }
-        if rtype == 1 && rclass == 1 && rdlength == 4 {
+        if rtype == TYPE_A && rclass == 1 && rdlength == 4 {
             let ip = Ipv4Addr::new(
                 pkt[offset],
                 pkt[offset + 1],
@@ -190,6 +206,12 @@ pub fn parse_dns_a_response(pkt: &[u8]) -> Result<(Vec<IpAddr>, u32), NetError> 
                 pkt[offset + 3],
             );
             ips.push(IpAddr::V4(ip));
+            min_ttl = min_ttl.min(ttl);
+        }
+        if rtype == TYPE_AAAA && rclass == 1 && rdlength == 16 {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&pkt[offset..offset + 16]);
+            ips.push(IpAddr::V6(Ipv6Addr::from(octets)));
             min_ttl = min_ttl.min(ttl);
         }
         offset += rdlength;
