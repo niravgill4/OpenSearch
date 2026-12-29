@@ -15,6 +15,12 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([720.0, 480.0])
             // The window draws its own buttons beside the tabs.
             .with_decorations(false)
+            .with_icon(eframe::egui::IconData {
+                // assets/opensearch-logo.png at 64 by 64, as plain pixels.
+                rgba: include_bytes!("../assets/icon-64.rgba").to_vec(),
+                width: 64,
+                height: 64,
+            })
             .with_title("OpenSearch"),
         ..Default::default()
     };
