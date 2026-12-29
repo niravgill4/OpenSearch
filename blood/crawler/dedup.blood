@@ -1,0 +1,43 @@
+namespace opensearch.crawler
+
+/// Remembers page texts, to skip copies and near copies.
+pub struct Dedup {
+    prints: Vec<u64>
+    /// Texts whose 64-bit fingerprints differ in at most this many bits count as one.
+    max_differing: u32
+}
+
+pub fn Dedup.new(max_differing: u32) -> Dedup { Dedup { prints: [], max_differing } }
+
+/// Whether `text` was seen before, give or take a few words. Remembers it if not.
+pub fn Dedup.seen(mut d: Dedup, text: str) -> bool {
+    let print = simhash(text)
+    for old in d.prints {
+        if (old ^ print).popcount().to_u32() <= d.max_differing { return true }
+    }
+    d.prints.push(print)
+    false
+}
+
+/// A 64-bit fingerprint that changes little when the text does: each run of three words votes on
+/// every bit.
+pub fn simhash(text: str) -> u64 {
+    let words = opensearch.index.tokenize(text)
+    if words.is_empty() { return 0 }
+    let votes: [i64; 64] = [0; 64]
+    let runs = if words.len() >= 3 { words.len() - 2 } else { 1 }
+    for i in 0..runs {
+        let run = ""
+        for k in i..std.num.min<u64>(i + 3, words.len()) {
+            if k > i { run.push(" ") }
+            run.push(words[k])
+        }
+        let h = std.bytes.load_u64_le(std.hash.blake3(run), 0)
+        for bit in 0..64 { votes[bit] += if (h >> bit) & 1 == 1 { 1 } else { -1 } }
+    }
+    let out: u64 = 0
+    for bit in 0..64 {
+        if votes[bit] > 0 { out = out | (1 << bit) }
+    }
+    out
+}

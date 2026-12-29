@@ -1,0 +1,116 @@
+namespace opensearch.ai
+
+const VECTORS_MAGIC: str = "OSA1"
+
+pub enum AiError {
+    /// A vector's length is not the index's.
+    WrongLength { expected: u64, actual: u64 }
+    /// The vault holds no vector index at this page, or a damaged one.
+    CorruptHeader
+}
+
+/// A vector stored as one byte per number: `value = min + byte * scale`.
+pub struct Packed {
+    doc_id: u32
+    min: f32
+    scale: f32
+    bytes: Vec<u8>
+}
+
+pub struct Vectors {
+    dim: u64
+    entries: Vec<Packed>
+}
+
+@derive(Copy)
+pub struct Near { pub doc_id: u32, pub similarity: f32 }
+
+pub fn Vectors.new(dim: u64) -> Vectors { Vectors { dim, entries: [] } }
+
+pub fn Vectors.len(v: Vectors) -> u64 { v.entries.len() }
+
+pub fn Vectors.insert(mut v: Vectors, doc_id: u32, values: Vec<f32>) fails { AiError } {
+    if values.len() != v.dim { fail AiError.WrongLength { expected: v.dim, actual: values.len() } }
+    v.entries.push(pack(doc_id, values))
+}
+
+fn pack(doc_id: u32, values: Vec<f32>) -> Packed {
+    let low = std.f32.INFINITY
+    let high = -std.f32.INFINITY
+    for x in values {
+        low = std.num.min<f32>(low, x)
+        high = std.num.max<f32>(high, x)
+    }
+    let scale = std.num.max<f32>(high - low, 1.0e-8) / 255.0
+    Packed { doc_id, min: low, scale, bytes: [((x - low) / scale).round().to_u8() for x in values] }
+}
+
+/// The `limit` documents closest in direction to `query`, best first.
+pub fn Vectors.nearest(v: Vectors, query: Vec<f32>, limit: u64) -> Vec<Near> fails { AiError } {
+    if query.len() != v.dim { fail AiError.WrongLength { expected: v.dim, actual: query.len() } }
+    let norm: f32 = 0.0
+    for q in query { norm += q * q }
+    let best: Vec<Near> = []
+    for e in v.entries {
+        best.insert_top_k(Near { doc_id: e.doc_id, similarity: e.similarity(query, norm.sqrt()) }, limit, closer)
+    }
+    best
+}
+
+fn closer(a: Near, b: Near) -> bool { a.similarity > b.similarity || (a.similarity == b.similarity && a.doc_id < b.doc_id) }
+
+/// Cosine similarity to `query`, whose length is `query_norm`.
+priv fn Packed.similarity(e: Packed, query: Vec<f32>, query_norm: f32) -> f32 {
+    let dot: f32 = 0.0
+    let norm: f32 = 0.0
+    for i in 0..e.bytes.len() {
+        let x = e.min + e.bytes[i].to_f32() * e.scale
+        dot += x * query[i]
+        norm += x * x
+    }
+    dot / std.num.max<f32>(norm.sqrt() * query_norm, 1.0e-8)
+}
+
+/// Encrypts the vectors into `v` from page `start` on. Use the page after the index's last.
+pub fn Vectors.save_to_vault(x: Vectors, mut v: opensearch.vault.Vault, start: u64)
+    needs { std.sys.Fs, std.sys.Random }
+    fails { opensearch.vault.VaultError, std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(x.dim)
+    out.push_u64_le(x.entries.len())
+    for e in x.entries {
+        out.push_u32_le(e.doc_id)
+        opensearch.wire.put_f32(mut out, e.min)
+        opensearch.wire.put_f32(mut out, e.scale)
+        opensearch.wire.put_bytes(mut out, e.bytes)
+    }
+    v.write_framed(start, VECTORS_MAGIC, out)?
+    out.truncate_zeroize(0)
+}
+
+pub fn Vectors.load_from_vault(v: opensearch.vault.Vault, start: u64) -> Vectors
+    needs { std.sys.Fs }
+    fails { opensearch.vault.VaultError, AiError, std.sys.IoError } {
+    let b = v.read_framed(start, VECTORS_MAGIC) catch {
+        opensearch.vault.VaultError.InvalidFormat => fail AiError.CorruptHeader,
+        _ => ?,
+    }
+    defer opensearch.vault.wipe(mut b)
+    decode(b) catch { _ => fail AiError.CorruptHeader }
+}
+
+priv fn decode(b: [u8]) -> Vectors fails { opensearch.wire.BadWire } {
+    let r = opensearch.wire.Reader.new()
+    let x = Vectors.new(r.take_u64(b)?)
+    for _ in 0..r.take_len(b, 20)? {
+        let e = Packed {
+            doc_id: r.take_u32(b)?,
+            min: r.take_f32(b)?,
+            scale: r.take_f32(b)?,
+            bytes: r.take_bytes(b)?.to_vec(),
+        }
+        if e.bytes.len() != x.dim { fail opensearch.wire.BadWire { at: r.at } }
+        x.entries.push(e)
+    }
+    x
+}

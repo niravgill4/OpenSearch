@@ -1,0 +1,48 @@
+namespace opensearch.crawler
+
+/// Indexes the text, Markdown, code and HTML files under `dir` and returns how many. Skips hidden
+/// tool folders, symbolic links, and files it cannot read as text.
+pub fn index_folder(dir: str, mut index: opensearch.index.InvertedIndex, mut dedup: Dedup) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count: u64 = 0
+    let folders: Vec<str> = [dir.clone()]
+    let next: u64 = 0
+    while next < folders.len() {
+        let at = folders[next].clone()
+        next += 1
+        for e in std.sys.Fs.list(at)? {
+            let path = std.path.join(at, e.name)
+            if e.kind == .Dir {
+                if e.name != ".git" && e.name != "target" && e.name != "node_modules" { folders.push(path) }
+                continue
+            }
+            if e.kind == .File && index_file(path, e.name, mut index, mut dedup) { count += 1 }
+        }
+    }
+    count
+}
+
+priv fn index_file(path: str, name: str, mut index: opensearch.index.InvertedIndex, mut dedup: Dedup) -> bool needs { std.sys.Fs } {
+    let dotted: Option<std.text.Pair> = try std.text.rsplit_once(name, ".")
+    let .Some(split) = dotted else { return false }
+    let filetype = std.text.lower(split.after)
+    match filetype {
+        "md" | "txt" | "rs" | "blood" | "toml" | "py" | "js" | "ts" | "json" | "html" | "htm" => {}
+        _ => return false
+    }
+    let read: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = read else { return false }
+    let url = "file://${path.replace("\\", "/")}"
+    let title = name.clone()
+    let headings = ""
+    if filetype == "html" || filetype == "htm" {
+        let page = read_page(url, text)
+        if !page.title.is_empty() { title = page.title }
+        headings = page.headings
+        text = page.body
+    }
+    if std.text.trim(text).is_empty() || dedup.seen(text) { return false }
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    let modified: u64 = if stat is .Some(s) { (s.modified.ns / 1000000000).to_u64() } else { 0 }
+    let _ = index.add_document(opensearch.index.DocumentInput { url, domain: "local", title, headings, body: text, filetype, timestamp_unix: modified })
+    true
+}

@@ -1,0 +1,390 @@
+/// Reads web pages into a tree that is cheap to search. It accepts any input: broken markup gives
+/// an odd tree, never an error. It covers what text and link extraction need of the HTML
+/// standard, not all of it (tables and misnested formatting keep their source order).
+namespace opensearch.markup
+
+/// Deeper markup is kept but no longer nested, so a hostile page cannot make later work slow.
+const MAX_DEPTH: u64 = 512
+
+/// The element holding `<title>` and its neighbours.
+const HEAD: u64 = 1
+
+pub struct Attribute {
+    pub name: str
+    pub value: str
+}
+
+/// An element, or a run of text when `name` is empty.
+pub struct Node {
+    /// Lowercase tag name.
+    pub name: str
+    pub text: str = ""
+    pub attributes: Vec<Attribute> = []
+    /// Everything inside this node is at the indexes after it, up to here.
+    pub end: u64 = 0
+}
+
+/// A parsed page. Nodes are in document order, so the inside of node `i` is `i + 1..nodes[i].end`.
+pub struct Dom {
+    pub nodes: Vec<Node>
+    /// The `<body>`, which exists even when the page leaves it out.
+    pub body: u64
+}
+
+struct Parser {
+    nodes: Vec<Node>
+    /// The open elements, outermost first.
+    open: Vec<u64>
+    body: u64
+}
+
+pub fn parse(text: str) -> Dom {
+    let p = Parser { nodes: [Node { name: "html" }, Node { name: "head" }], open: [0, HEAD], body: 0 }
+    let b: [u8] = text
+    let at: u64 = 0
+    while at < b.len {
+        let lt = b.len
+        let found: Option<u64> = try std.text.find_from(text, "<", at)
+        if found is .Some(i) { lt = i }
+        // A `<` that starts no tag is text, so the run goes on past it.
+        while lt < b.len && !starts_markup(b, lt) {
+            let next: Option<u64> = try std.text.find_from(text, "<", lt + 1)
+            lt = if next is .Some(i) { i } else { b.len }
+        }
+        if lt > at { p.add_text(html.decode_entities(std.text.concat("", text[at..lt]))) }
+        if lt == b.len { break }
+        at = p.read_markup(text, lt)
+    }
+    p.enter_body()
+    p.close_to(0)
+    Dom { nodes: p.nodes, body: p.body }
+}
+
+priv fn starts_markup(b: [u8], i: u64) -> bool {
+    if i + 1 >= b.len { return false }
+    let c = b[i + 1]
+    is_letter(c) || c == '!' || c == '?' || c == '/'
+}
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// Reads the tag or comment at `at` and returns where the text after it starts.
+priv fn Parser.read_markup(mut p: Parser, text: str, at: u64) -> u64 {
+    let b: [u8] = text
+    if std.text.matches_at(text, at, "<!--") {
+        // `<!-->` is already a whole comment.
+        return after(text, "-->", at + 2)
+    }
+    let closing = b[at + 1] == '/'
+    let i = if closing { at + 2 } else { at + 1 }
+    if i >= b.len || !is_letter(b[i]) { return after(text, ">", i) }
+    let from = i
+    while i < b.len && !is_space(b[i]) && b[i] != '/' && b[i] != '>' { i += 1 }
+    let name = std.text.lower(text[from..i])
+    let attributes: Vec<Attribute> = []
+    let bare = false
+    while i < b.len && b[i] != '>' {
+        bare = b[i] == '/'
+        if is_space(b[i]) || b[i] == '/' {
+            i += 1
+            continue
+        }
+        i = read_attribute(text, i, mut attributes)
+    }
+    i = std.num.min<u64>(i + 1, b.len)
+    if closing {
+        p.end_tag(name)
+        return i
+    }
+    let raw = is_raw_text(name)
+    let node = p.start_tag(name, attributes, bare)
+    if !raw && name != "title" && name != "textarea" { return i }
+    let to = end_of_raw(text, i, name)
+    if to > i {
+        let inside = std.text.concat("", text[i..to])
+        if !raw { inside = html.decode_entities(inside) }
+        p.nodes.push(Node { name: "", text: inside, end: p.nodes.len() + 1 })
+    }
+    p.close(node)
+    after(text, ">", to)
+}
+
+/// The place just past the next `mark`, or the end of the text.
+priv fn after(text: str, mark: str, from: u64) -> u64 {
+    if from >= text.len() { return text.len() }
+    let found: Option<u64> = try std.text.find_from(text, mark, from)
+    if found is .Some(i) { i + mark.len() } else { text.len() }
+}
+
+/// Where the `</name` that ends a raw element starts.
+priv fn end_of_raw(text: str, from: u64, name: str) -> u64 {
+    let b: [u8] = text
+    let at = from
+    while at < b.len {
+        let found: Option<u64> = try std.text.find_from(text, "</", at)
+        let .Some(i) = found else { return b.len }
+        let to = i + 2 + name.len()
+        if to <= b.len && text.is_char_boundary(to) && std.text.lower(text[i + 2..to]) == name && (to == b.len || is_space(b[to]) || b[to] == '>' || b[to] == '/') {
+            return i
+        }
+        at = i + 2
+    }
+    b.len
+}
+
+/// Reads one `name=value` into `out` and returns where it ends. The first of two equal names wins.
+priv fn read_attribute(text: str, at: u64, mut out: Vec<Attribute>) -> u64 {
+    let b: [u8] = text
+    let i = at + 1
+    while i < b.len && !is_space(b[i]) && b[i] != '/' && b[i] != '>' && b[i] != '=' { i += 1 }
+    let name = std.text.lower(text[at..i])
+    let gap = i
+    while gap < b.len && is_space(b[gap]) { gap += 1 }
+    let value = ""
+    if gap < b.len && b[gap] == '=' {
+        i = gap + 1
+        while i < b.len && is_space(b[i]) { i += 1 }
+        let from = i
+        if i < b.len && (b[i] == '"' || b[i] == '\'') {
+            from = i + 1
+            i = from
+            while i < b.len && b[i] != b[from - 1] { i += 1 }
+            value = html.decode_entities_in(std.text.concat("", text[from..i]), .Attribute)
+            i = std.num.min<u64>(i + 1, b.len)
+        } else {
+            while i < b.len && !is_space(b[i]) && b[i] != '>' { i += 1 }
+            value = html.decode_entities_in(std.text.concat("", text[from..i]), .Attribute)
+        }
+    }
+    for a in out {
+        if a.name == name { return i }
+    }
+    out.push(Attribute { name, value })
+    i
+}
+
+priv fn is_raw_text(name: str) -> bool {
+    match name {
+        "script" | "style" | "noscript" | "xmp" | "iframe" | "noembed" | "noframes" => true
+        _ => false
+    }
+}
+
+priv fn is_void(name: str) -> bool {
+    match name {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr" => true
+        _ => false
+    }
+}
+
+priv fn belongs_in_head(name: str) -> bool {
+    match name {
+        "title" | "meta" | "link" | "base" | "script" | "style" | "noscript" | "template" => true
+        _ => false
+    }
+}
+
+/// Elements that end an open paragraph when they start.
+priv fn is_block(name: str) -> bool {
+    match name {
+        "address" | "article" | "aside" | "blockquote" | "center" | "details" | "dialog" | "dir" | "div" | "dl" | "fieldset" => true
+        "figcaption" | "figure" | "footer" | "form" | "header" | "hgroup" | "hr" | "main" | "menu" | "nav" | "ol" | "p" | "pre" => true
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "search" | "section" | "summary" | "table" | "ul" | "li" | "dd" | "dt" => true
+        _ => false
+    }
+}
+
+priv fn is_heading(name: str) -> bool {
+    match name {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => true
+        _ => false
+    }
+}
+
+/// Elements that a missing end tag outside them must not close.
+priv fn is_wall(name: str) -> bool {
+    match name {
+        "html" | "body" | "table" | "td" | "th" | "caption" | "template" | "button" | "svg" | "math" => true
+        _ => false
+    }
+}
+
+priv fn Parser.top(p: Parser) -> u64 { p.open[p.open.len() - 1] }
+
+/// Closes the head and opens the body, once.
+priv fn Parser.enter_body(mut p: Parser) {
+    if p.body != 0 { return }
+    p.close_to(1)
+    p.body = p.nodes.len()
+    p.open.push(p.body)
+    p.nodes.push(Node { name: "body" })
+}
+
+/// Closes open elements until `depth` are left.
+priv fn Parser.close_to(mut p: Parser, depth: u64) {
+    while p.open.len() > depth {
+        let i = p.top()
+        p.nodes[i].end = p.nodes.len()
+        p.open.truncate(p.open.len() - 1)
+    }
+}
+
+/// Closes `node` if it is the innermost open element, or was too deep to be opened at all.
+priv fn Parser.close(mut p: Parser, node: u64) {
+    if p.top() == node { p.close_to(p.open.len() - 1) } else { p.nodes[node].end = p.nodes.len() }
+}
+
+priv fn Parser.add_text(mut p: Parser, move text: str) {
+    if p.body == 0 {
+        if std.text.trim(text).is_empty() { return }
+        p.enter_body()
+    }
+    p.nodes.push(Node { name: "", text, end: p.nodes.len() + 1 })
+}
+
+/// How deep the innermost open `name` is, looking no further out than an element in `is_wall`.
+priv fn Parser.depth_of(p: Parser, name: str) -> Option<u64> {
+    let d = p.open.len()
+    while d > 0 {
+        d -= 1
+        if p.nodes[p.open[d]].name == name { return .Some(d) }
+        if is_wall(p.nodes[p.open[d]].name) { return .None }
+    }
+    .None
+}
+
+/// Closes the innermost open `name`, with everything in it, when there is one in reach.
+priv fn Parser.close_open(mut p: Parser, name: str) {
+    if p.depth_of(name) is .Some(d) && d > 1 { p.close_to(d) }
+}
+
+/// The end tags HTML lets authors leave out before `name`.
+priv fn Parser.close_implied(mut p: Parser, name: str) {
+    if is_block(name) { p.close_open("p") }
+    if is_heading(name) && is_heading(p.nodes[p.top()].name) { p.close_to(p.open.len() - 1) }
+    match name {
+        "li" => p.close_item("li", "li", "ul", "ol")
+        "dd" | "dt" => p.close_item("dd", "dt", "dl", "dl")
+        "option" | "optgroup" => p.close_open("option")
+        "a" => p.close_open("a")
+        "td" | "th" => p.close_cells("tr")
+        "tr" => p.close_cells("tbody")
+        "thead" | "tbody" | "tfoot" => p.close_cells("table")
+        _ => {}
+    }
+}
+
+/// Closes the innermost open `a` or `b`, unless a list (`stop_a` or `stop_b`) opened inside it.
+priv fn Parser.close_item(mut p: Parser, a: str, b: str, stop_a: str, stop_b: str) {
+    let d = p.open.len()
+    while d > 2 {
+        d -= 1
+        let name = p.nodes[p.open[d]].name.clone()
+        if name == a || name == b {
+            p.close_to(d)
+            return
+        }
+        if name == stop_a || name == stop_b || is_wall(name) { return }
+    }
+}
+
+/// Closes open cells and rows of the innermost table, down to an open `keep` or the table itself.
+priv fn Parser.close_cells(mut p: Parser, keep: str) {
+    let d = p.open.len()
+    while d > 2 {
+        d -= 1
+        let name = p.nodes[p.open[d]].name.clone()
+        if name == "table" || name == keep || (keep == "tbody" && (name == "thead" || name == "tfoot")) {
+            p.close_to(d + 1)
+            return
+        }
+    }
+}
+
+/// Adds an element and returns its index. `bare` is a tag that ended in `/>`.
+priv fn Parser.start_tag(mut p: Parser, name: str, move attributes: Vec<Attribute>, bare: bool) -> u64 {
+    match name {
+        "html" | "head" => return 0
+        "body" => {
+            p.enter_body()
+            return p.body
+        }
+        _ => {}
+    }
+    if p.body == 0 && !belongs_in_head(name) { p.enter_body() }
+    p.close_implied(name)
+    let i = p.nodes.len()
+    p.nodes.push(Node { name: name.clone(), attributes, end: i + 1 })
+    let drawn = bare && (p.depth_inside("svg") || p.depth_inside("math"))
+    if !is_void(name) && !drawn && p.open.len() < MAX_DEPTH { p.open.push(i) }
+    i
+}
+
+priv fn Parser.depth_inside(p: Parser, name: str) -> bool {
+    for i in p.open {
+        if p.nodes[i].name == name { return true }
+    }
+    false
+}
+
+priv fn Parser.end_tag(mut p: Parser, name: str) {
+    if name == "head" && p.body == 0 { p.enter_body() }
+    if name == "html" || name == "body" || name == "head" { return }
+    p.close_open(name)
+}
+
+/// The value of attribute `name` on node `i`.
+pub fn Dom.attribute(d: Dom, i: u64, name: str) -> Option<str> {
+    for a in d.nodes[i].attributes {
+        if a.name == name { return .Some(a.value.clone()) }
+    }
+    .None
+}
+
+pub fn Dom.has_class(d: Dom, i: u64, class: str) -> bool {
+    let .Some(all) = d.attribute(i, "class") else { return false }
+    std.text.split_whitespace(all).contains(class)
+}
+
+/// The nodes inside `within` that pass `keep`, in document order.
+pub fn Dom.find_all(d: Dom, within: u64, keep: |Dom, u64| -> bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in within + 1..d.nodes[within].end {
+        if keep(d, i) { out.push(i) }
+    }
+    out
+}
+
+/// The text inside node `i`, without scripts, styles and drawings, with single spaces.
+pub fn Dom.text(d: Dom, i: u64) -> str {
+    let out = ""
+    let at = i
+    while at < d.nodes[i].end {
+        let n = d.nodes.view_of()[at]
+        match n.name {
+            "script" | "style" | "noscript" | "svg" => {
+                at = n.end
+                continue
+            }
+            "" => {
+                for w in std.text.split_whitespace(n.text) {
+                    if !out.is_empty() { out.push(" ") }
+                    out.push(w)
+                }
+            }
+            _ => {}
+        }
+        at += 1
+    }
+    out
+}
+
+/// The page's `<title>`, or an empty string.
+pub fn Dom.title(d: Dom) -> str {
+    for i in 0..d.nodes.len() {
+        if d.nodes[i].name == "title" { return d.text(i) }
+    }
+    ""
+}

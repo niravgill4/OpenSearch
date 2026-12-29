@@ -1,0 +1,120 @@
+namespace opensearch.crawler
+
+/// The rules a site's `robots.txt` sets for us.
+pub struct Robots {
+    pub allow: Vec<str> = []
+    pub disallow: Vec<str> = []
+    pub crawl_delay_ms: Option<u64> = .None
+}
+
+/// Longest crawl delay honoured, so one site cannot stall a crawl for good.
+const MAX_CRAWL_DELAY_MS: u64 = 60000
+
+/// Reads the groups for `*` and for any agent named after us.
+pub fn Robots.parse(body: str) -> Robots {
+    let r = Robots {}
+    let ours = false
+    let in_agents = false
+    for raw in std.text.lines(body) {
+        let line = std.text.split(raw, "#")[0].clone()
+        let halves: Option<std.text.Pair> = try std.text.split_once(line, ":")
+        let .Some(h) = halves else { continue }
+        let key = std.text.lower(std.text.trim(h.before))
+        let value = std.text.trim(h.after)
+        if key == "user-agent" {
+            let agent = std.text.lower(value)
+            // Agent lines in a row share one group.
+            ours = (ours && in_agents) || agent == "*" || agent.contains("opensearch")
+            in_agents = true
+            continue
+        }
+        in_agents = false
+        if !ours || value.is_empty() { continue }
+        match key {
+            "allow" => r.allow.push(value)
+            "disallow" => r.disallow.push(value)
+            "crawl-delay" => {
+                let seconds: Option<f64> = try std.num.parse_f64(value)
+                if seconds is .Some(s) { r.crawl_delay_ms = .Some(std.num.min<u64>((s * 1000.0).to_u64(), MAX_CRAWL_DELAY_MS)) }
+            }
+            _ => {}
+        }
+    }
+    r
+}
+
+/// Whether we may fetch `path`: the longest matching rule wins, and `allow` wins a tie.
+pub fn Robots.allows(r: Robots, path: str) -> bool { longest(r.allow, path) >= longest(r.disallow, path) }
+
+priv fn longest(rules: Vec<str>, path: str) -> u64 {
+    let best: u64 = 0
+    for rule in rules {
+        if path.starts_with(rule) { best = std.num.max<u64>(best, rule.len()) }
+    }
+    best
+}
+
+pub struct Task {
+    pub url: str
+    pub host: str
+    pub depth: u32
+}
+
+struct HostQueue {
+    tasks: Vec<Task>
+    next: u64
+    /// Clock reading from which this host may be asked again.
+    ready_ns: u64
+}
+
+/// The addresses still to visit, one queue per host so that each host gets its pause.
+pub struct Frontier {
+    seen: std.SecureMap<str, ()>
+    /// Host name to its place in `queues`.
+    hosts: std.SecureMap<str, ()>
+    queues: Vec<HostQueue>
+    max_depth: u32
+    waiting: u64
+}
+
+pub fn Frontier.new(max_depth: u32) -> Frontier needs { std.sys.Random } fails { std.sys.IoError } {
+    Frontier { seen: std.SecureMap.new()?, hosts: std.SecureMap.new()?, queues: [], max_depth, waiting: 0 }
+}
+
+/// Queues `raw` unless it was seen, is too deep, or is not a web address. Says whether it did.
+pub fn Frontier.push(mut f: Frontier, raw: str, depth: u32) -> bool {
+    if depth > f.max_depth { return false }
+    let .Some(url) = canonical_url(raw) else { return false }
+    if f.seen.contains_str(url) { return false }
+    let parsed: Option<std.url.Url> = try std.url.parse(url)
+    let .Some(u) = parsed else { return false }
+    f.seen.insert(url.clone(), ())
+    let i = f.hosts.ensure_str(u.host, ())
+    if i == f.queues.len() { f.queues.push(HostQueue { tasks: [], next: 0, ready_ns: 0 }) }
+    f.queues[i].tasks.push(Task { url, host: u.host, depth })
+    f.waiting += 1
+    true
+}
+
+pub fn Frontier.is_empty(f: Frontier) -> bool { f.waiting == 0 }
+
+/// The next task from the host that has been ready longest, or `None` when all must still wait.
+pub fn Frontier.pop(mut f: Frontier, now_ns: u64) -> Option<Task> {
+    let best: Option<u64> = .None
+    for i in 0..f.queues.len() {
+        if f.queues[i].next == f.queues[i].tasks.len() || f.queues[i].ready_ns > now_ns { continue }
+        if best is .Some(b) && f.queues[b].ready_ns <= f.queues[i].ready_ns { continue }
+        best = .Some(i)
+    }
+    let .Some(i) = best else { return .None }
+    let at = f.queues[i].next
+    let t = f.queues[i].tasks[at].clone()
+    f.queues[i].next = at + 1
+    f.waiting -= 1
+    .Some(t)
+}
+
+/// Makes `host` wait until the clock reads `ready_ns`.
+pub fn Frontier.pause(mut f: Frontier, host: str, ready_ns: u64) {
+    if f.hosts.index_of_str_opt(host) is .Some(i) { f.queues[i].ready_ns = ready_ns }
+}

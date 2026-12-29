@@ -1,0 +1,40 @@
+namespace opensearch.ai
+
+/// Damps the gap between the top ranks when two rankings are merged.
+const RANK_OFFSET: f32 = 60.0
+
+pub struct HybridResult {
+    pub doc_id: u32
+    pub url: str
+    pub title: str
+    /// Untrusted plain text.
+    pub snippet: str
+    pub score: f32
+}
+
+/// Merges the word ranking and the meaning ranking: each adds `1 / (60 + rank)` per document.
+pub fn hybrid_search(x: opensearch.index.InvertedIndex, vectors: Vectors, query: str, limit: u64) -> Vec<HybridResult> fails { AiError } {
+    let depth = std.num.max<u64>(limit * 3, 20)
+    let words = opensearch.ranker.search(x, query, depth)
+    let near = vectors.nearest(embed(query), depth)?
+    let merged: Vec<Near> = []
+    for i in 0..words.results.len() { merged.push(Near { doc_id: words.results[i].doc_id, similarity: rank_score(i) }) }
+    for i in 0..near.len() {
+        let at: Option<u64> = merged.find_index { m => m.doc_id == near[i].doc_id }
+        if at is .Some(k) { merged[k].similarity += rank_score(i) }
+        else { merged.push(Near { doc_id: near[i].doc_id, similarity: rank_score(i) }) }
+    }
+    let best: Vec<Near> = []
+    for m in merged {
+        // The vector index may be newer than the word index; skip documents only it knows.
+        if m.doc_id.to_u64() < x.docs.len() { best.insert_top_k(m, limit, closer) }
+    }
+    let out: Vec<HybridResult> = []
+    for m in best {
+        let d = x.docs[m.doc_id.to_u64()].clone()
+        out.push(HybridResult { doc_id: m.doc_id, url: d.url, title: d.title, snippet: opensearch.ranker.snippet_of(d.body_preview, words.terms), score: m.similarity })
+    }
+    out
+}
+
+priv fn rank_score(i: u64) -> f32 { 1.0 / (RANK_OFFSET + i.to_f32() + 1.0) }

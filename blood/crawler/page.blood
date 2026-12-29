@@ -1,0 +1,92 @@
+/// Fetches, reads and indexes web pages and local files.
+namespace opensearch.crawler
+
+pub struct Link {
+    /// Canonical, as [[canonical_url]] makes it.
+    pub url: str
+    pub text: str
+}
+
+/// What the index keeps of a page.
+pub struct Page {
+    pub title: str
+    /// The text of `h1` to `h3`.
+    pub headings: str
+    pub body: str
+    pub links: Vec<Link>
+}
+
+/// Reads the page `text`, resolving its links against `base`.
+pub fn read_page(base: str, text: str) -> Page {
+    let dom = opensearch.markup.parse(text)
+    let headings = ""
+    let links: Vec<Link> = []
+    for i in 0..dom.nodes.len() {
+        match dom.nodes[i].name {
+            "h1" | "h2" | "h3" => {
+                let t = dom.text(i)
+                if !t.is_empty() {
+                    if !headings.is_empty() { headings.push(" ") }
+                    headings.push(t)
+                }
+            }
+            "a" => {
+                if dom.attribute(i, "href") is .Some(href) && resolve(base, href) is .Some(url) {
+                    links.push(Link { url, text: dom.text(i) })
+                }
+            }
+            _ => {}
+        }
+    }
+    Page { title: dom.title(), headings, body: dom.text(dom.body), links }
+}
+
+priv fn resolve(base: str, href: str) -> Option<str> {
+    let u: Option<std.url.Url> = try std.url.resolve(base, href)
+    if u is .Some(full) { canonical_url(full.text) } else { .None }
+}
+
+priv fn is_tracking(name: str) -> bool {
+    match name {
+        "fbclid" | "gclid" | "dclid" | "msclkid" | "mc_cid" | "mc_eid" | "yclid" | "_hsenc" | "_hsmi" => true
+        _ => name.starts_with("utm_")
+    }
+}
+
+@derive(Eq, Ord)
+struct Pair { key: str, value: str }
+
+/// One spelling for a web address: no fragment, no tracking parameters (`utm_*`, `fbclid`, ...)
+/// and the other parameters sorted. `None` for anything but `http` and `https`.
+pub fn canonical_url(raw: str) -> Option<str> {
+    let parsed: Option<std.url.Url> = try std.url.parse(std.text.trim(raw))
+    let .Some(u) = parsed else { return .None }
+    if u.scheme != "http" && u.scheme != "https" { return .None }
+    let to = std.text.find_byte_from(u.text, 0) { c => c == '?' || c == '#' }
+    let end = if to is .Some(i) { i } else { u.text.len() }
+    let out = std.text.concat("", u.text[0..end])
+    let .Some(query) = u.query else { return .Some(out) }
+    let kept: Vec<Pair> = []
+    for piece in std.text.split(query, "&") {
+        if piece.is_empty() { continue }
+        let p = decode_pair(piece)
+        if !is_tracking(std.text.lower(p.key)) { kept.push(p) }
+    }
+    kept.sort()
+    for i in 0..kept.len() {
+        out.push(if i == 0 { "?" } else { "&" })
+        std.url.encode_form(mut out, kept[i].key)
+        out.push("=")
+        std.url.encode_form(mut out, kept[i].value)
+    }
+    .Some(out)
+}
+
+/// Decodes one `key=value`. A broken `%` escape leaves the piece as it is written.
+priv fn decode_pair(piece: str) -> Pair {
+    let at: u64 = 0
+    let p: Option<std.url.Param> = try std.url.next_param(piece, mut at)
+    if p is .Some(x) { return Pair { key: x.key, value: x.value } }
+    let halves: Option<std.text.Pair> = try std.text.split_once(piece, "=")
+    if halves is .Some(h) { Pair { key: h.before, value: h.after } } else { Pair { key: piece.clone(), value: "" } }
+}
