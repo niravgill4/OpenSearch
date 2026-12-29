@@ -17,6 +17,7 @@ zeroize.workspace = true
 ammonia = "4.2"
 base64 = "0.22"
 ed25519-dalek = "3"
+ego-tree = "0.6"
 imagesize = "0.15"
 kamadak-exif = "0.6"
 liblzma = { version = "0.4", features = ["static"] }
