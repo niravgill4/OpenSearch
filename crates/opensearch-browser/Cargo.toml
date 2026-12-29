@@ -13,7 +13,9 @@ opensearch-crawler = { path = "../opensearch-crawler" }
 opensearch-net = { path = "../opensearch-net" }
 opensearch-ipc = { path = "../opensearch-ipc" }
 opensearch-ai = { path = "../opensearch-ai" }
+opensearch-docs = { path = "../opensearch-docs" }
 opensearch-guard = { path = "../opensearch-guard" }
+opensearch-identity = { path = "../opensearch-identity" }
 bincode.workspace = true
 eframe.workspace = true
 psl = "2.1"
@@ -24,6 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+percent-encoding = "2"
 url.workspace = true
 zeroize.workspace = true
 zstd = "0.14"
@@ -32,7 +35,17 @@ zstd = "0.14"
 windows-sys.workspace = true
 # The versions wry uses, whose types it hands out.
 webview2-com = "0.33"
-windows = { version = "0.58", features = ["Win32_System_WinRT", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.58", features = [
+  "Foundation",
+  "Security_Credentials_UI",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_WinRT",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+rfd = { version = "0.15", default-features = false }
 
 # Lets the browser build on Linux, where winit needs a window system chosen.
 [target.'cfg(target_os = "linux")'.dependencies]

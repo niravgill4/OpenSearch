@@ -45,25 +45,42 @@ impl OpenSearchApp {
             saved: self.saved,
             error: tab.error.clone(),
             alert: tab.alert.clone(),
-            prompt: self.question().map(|question| Prompt {
-                text: question.text.clone(),
-                choices: [
-                    ("Allow for this visit", "permission:visit"),
-                    ("Always allow", "permission:always"),
-                    ("Not now", "permission:once_no"),
-                    ("Never", "permission:never"),
-                ]
-                .map(|(label, command)| (label.to_string(), command.to_string()))
-                .to_vec(),
-            }),
+            prompt: self.prompt(),
             website: tab.is_website(),
-            bookmarked: false,
+            bookmarked: self.private.is_bookmarked(tab.url()),
             vpn: !self.settings.vpn_proxy.is_empty(),
             status: match tor {
                 Some(TorStatus::Error(e)) => format!("Tor could not connect: {e}"),
                 _ => self.status.clone(),
             },
         }
+    }
+
+    /// What to ask about the current page: a website's request first, then a saved sign-in.
+    fn prompt(&self) -> Option<Prompt> {
+        let owned = |(label, command): (&str, &str)| (label.to_string(), command.to_string());
+        if let Some(question) = self.question() {
+            let choices = [
+                ("Allow for this visit", "permission:visit"),
+                ("Always allow", "permission:always"),
+                ("Not now", "permission:once_no"),
+                ("Never", "permission:never"),
+            ];
+            return Some(Prompt { text: question.text.clone(), choices: choices.map(owned).to_vec() });
+        }
+        let offer = &self.tab().offer;
+        let mut choices: Vec<(String, String)> = offer
+            .iter()
+            .map(|(id, name)| {
+                let label = if name.is_empty() { "Fill in".to_string() } else { format!("Fill in {name}") };
+                (label, format!("password_fill:{id}"))
+            })
+            .collect();
+        choices.push(owned(("Not now", "offer_dismiss")));
+        (!offer.is_empty()).then(|| Prompt {
+            text: "You have a saved sign-in for this website.".to_string(),
+            choices,
+        })
     }
 
     fn vault_state(&self) -> VaultState {
@@ -120,10 +137,10 @@ impl OpenSearchApp {
                 search_page::render_index_html(self.saved, &self.crawl_address, &self.folder, notice)
             }
             "erased" => pages::erased::erased(self.wipe_result.as_deref().unwrap_or_default()),
-            _ => search_page::page_shell(
+            other => self.feature_page(other.split('?').next().unwrap_or_default()).unwrap_or_else(|| search_page::page_shell(
                 "No such page",
                 r#"<h1>There is no such page</h1><div class="actions"><button class="primary" data-send="home">Go to the home page</button></div>"#,
-            ),
+            )),
         }
     }
 

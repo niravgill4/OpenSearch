@@ -6,12 +6,20 @@
 //                               trimmed unless the form also has data-exact
 //   <form data-send-all="prefix:">  sends the prefix followed by every named field as JSON
 //   data-nav                    on a link opens its address through the browser
+//   data-nav-all                on an element does the same for every link inside it
+//   data-send-selection="prefix:"  on a button sends the prefix and the words selected on the page
 //   data-ask="question"         asks before sending
 document.addEventListener('click', (e) => {
-  const link = e.target.closest('a[data-nav]');
+  const link = e.target.closest('a[data-nav], [data-nav-all] a[href]');
   if (link) {
     e.preventDefault();
     osSend('nav:' + link.getAttribute('href'));
+    return;
+  }
+  const marker = e.target.closest('button[data-send-selection]');
+  if (marker) {
+    const words = getSelection().toString().trim();
+    if (words) osSend(marker.dataset.sendSelection + words);
     return;
   }
   const button = e.target.closest('button[data-send]');
@@ -22,6 +30,10 @@ document.addEventListener('click', (e) => {
   } else {
     osSend(button.dataset.send);
   }
+});
+// Pressing a button would otherwise clear the selection it is about to send.
+document.addEventListener('mousedown', (e) => {
+  if (e.target.closest('button[data-send-selection]')) e.preventDefault();
 });
 document.addEventListener('change', (e) => {
   const { target } = e;

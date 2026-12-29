@@ -4,6 +4,7 @@ mod app_tests;
 pub mod broker;
 pub mod chrome;
 pub mod chrome_ui;
+mod features;
 mod filters;
 pub mod ipc_guard;
 mod library;
@@ -21,6 +22,8 @@ mod web_results;
 pub mod webview_args;
 #[cfg(windows)]
 mod webview_windows;
+#[cfg(windows)]
+mod windows_hello;
 mod webviews;
 
 pub use app::OpenSearchApp;

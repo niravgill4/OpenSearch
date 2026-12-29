@@ -1,9 +1,19 @@
 //! What is kept only inside the encrypted vault, and how it is laid out there.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
 use opensearch_ai::Embedder;
-use opensearch_guard::rules::SitePermissions;
+use opensearch_docs::offline::OfflineSite;
+use opensearch_docs::packs::PackKey;
+use opensearch_docs::reader::Highlight;
+use opensearch_docs::versions::PageVersions;
+use opensearch_guard::adblock::AdBlockSettings;
+use opensearch_guard::rules::{ForgetRules, RankingRules, RouteRules, SitePermissions};
+use opensearch_identity::aliases::AliasBook;
+use opensearch_identity::bookmarks::BookmarkStore;
+use opensearch_identity::passwords::PasswordStore;
+use opensearch_identity::Secret;
 use opensearch_vault::Vault;
 use serde::{Deserialize, Serialize};
 
@@ -35,17 +45,83 @@ pub struct Visit {
 pub struct PrivateData {
     pub history: Vec<Visit>,
     pub permissions: SitePermissions,
+    pub forget: ForgetRules,
+    pub ranking: RankingRules,
+    pub routes: RouteRules,
+    pub ads: AdBlockSettings,
+    pub bookmarks: BookmarkStore,
+    pub passwords: PasswordStore,
+    pub aliases: AliasBook,
+    pub alias_account: AliasAccount,
+    pub projects: Vec<Project>,
+    pub highlights: Vec<Highlight>,
+    pub versions: PageVersions,
+    pub offline_sites: Vec<OfflineSite>,
+    /// Wikipedia and other ZIM files on this computer.
+    pub archives: Vec<PathBuf>,
+    /// Signs the topic packs this user makes.
+    pub pack_key: Option<PackKey>,
+}
+
+/// What making email aliases needs.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AliasAccount {
+    pub email: String,
+    pub addy_key: Secret,
+    pub addy_domain: String,
+    pub simplelogin_key: Secret,
+}
+
+/// Pages, notes and searches kept together for one purpose.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    pub name: String,
+    pub notes: String,
+    /// Address and title.
+    pub pages: Vec<(String, String)>,
 }
 
 impl PrivateData {
+    /// Whether anything was gathered before the vault was opened.
     pub fn is_empty(&self) -> bool {
-        self.history.is_empty() && self.permissions.sites.is_empty()
+        self.history.is_empty()
+            && self.permissions.sites.is_empty()
+            && self.forget == ForgetRules::default()
+            && self.ranking.sites.is_empty()
+            && self.routes.sites.is_empty()
+            && self.ads == AdBlockSettings::default()
+            && self.bookmarks.bookmarks.is_empty()
+            && self.passwords.logins.is_empty()
+            && self.aliases.records.is_empty()
+            && self.projects.is_empty()
+            && self.highlights.is_empty()
+            && self.offline_sites.is_empty()
+            && self.archives.is_empty()
     }
 
     /// Adds what was gathered before the vault was opened.
     pub fn merge(&mut self, newer: PrivateData) {
         self.history.extend(newer.history);
         self.permissions.sites.extend(newer.permissions.sites);
+        self.forget.never.extend(newer.forget.never);
+        self.forget.allowed.extend(newer.forget.allowed);
+        self.forget.disabled.extend(newer.forget.disabled);
+        self.ranking.sites.extend(newer.ranking.sites);
+        self.routes.sites.extend(newer.routes.sites);
+        self.ads.disabled_sites.extend(newer.ads.disabled_sites);
+        self.bookmarks.import(newer.bookmarks.bookmarks);
+        self.passwords.import(newer.passwords.logins, crate::app::now());
+        self.aliases.records.extend(newer.aliases.records);
+        self.projects.extend(newer.projects);
+        self.highlights.extend(newer.highlights);
+        self.offline_sites.extend(newer.offline_sites);
+        self.archives.extend(newer.archives);
+    }
+
+    pub fn is_bookmarked(&self, url: &str) -> bool {
+        self.bookmarks.bookmarks.iter().any(|b| b.url == url)
     }
 }
 
@@ -139,8 +215,8 @@ mod tests {
         let mut library = Library::new(embedder());
         library.add_all(vec![document("https://a.example/")]);
         let private = PrivateData {
-            permissions: Default::default(),
             history: vec![Visit { url: "u".into(), title: "t".into(), time: 9 }],
+            ..Default::default()
         };
         Snapshot::take(&library, &private).unwrap().write(&mut vault).unwrap();
         let (library, again) = read(&mut vault, embedder()).unwrap();

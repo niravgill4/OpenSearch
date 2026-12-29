@@ -79,11 +79,11 @@ impl OpenSearchApp {
 
     fn save_soon_after_opening(&mut self) {
         self.changed();
-        self.save_vault();
+        self.save_vault(false);
     }
 
-    /// Writes the vault in the background.
-    pub(crate) fn save_vault(&mut self) {
+    /// Writes the vault in the background, and says so if the user asked for it.
+    pub(crate) fn save_vault(&mut self, asked: bool) {
         let tab = self.tab().id;
         let Some(vault) = self.vault.clone() else {
             // Without a vault there is nowhere to save. The change is saved once there is one.
@@ -106,6 +106,8 @@ impl OpenSearchApp {
                 }
                 app.vault_busy = false;
                 match written {
+                    // Saying so redraws the page, which would clear a form being filled in.
+                    Ok(_) if !asked => {}
                     Ok(saved) => app.tell(tab, format!("Saved {} to the vault.", count(saved, "page", "pages"))),
                     Err(e) => {
                         app.changed();
@@ -295,7 +297,7 @@ fn write(vault: &Mutex<Vault>, library: &RwLock<Library>, private: &PrivateData)
     Ok(saved)
 }
 
-fn add_in_batches(library: &RwLock<Library>, documents: Vec<DocumentInput>) {
+pub(crate) fn add_in_batches(library: &RwLock<Library>, documents: Vec<DocumentInput>) {
     let mut documents = documents.into_iter();
     loop {
         let batch: Vec<DocumentInput> = documents.by_ref().take(BATCH).collect();

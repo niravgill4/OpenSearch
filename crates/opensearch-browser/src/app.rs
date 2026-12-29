@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use eframe::egui;
 use opensearch_crawler::FetchedPage;
 use opensearch_ai::{Embedder, LocalHashEmbedder};
+use opensearch_guard::receipt::ReceiptLog;
+use opensearch_guard::report::signal_script;
 use opensearch_guard::rules::{Access, Permission, Setting, SitePermissions};
 use opensearch_net::{
     ConnectionEvent, Outcome, Dial, DohResolver, EmbeddedTorProxy, Gate, IsolationPartition, RoutingPolicy, SecurityLevel,
@@ -26,7 +28,8 @@ use crate::ipc_guard::{new_token, open_message};
 use crate::library::Library;
 use crate::pages;
 use crate::paths::{new_session_folder, Paths};
-use crate::private_data::{PrivateData, Visit};
+use crate::features::{record_connection, source_name, Records, RECORDS_KEPT};
+use crate::private_data::PrivateData;
 use crate::settings::Settings;
 use crate::tabs::{self, host_of, is_web_url, Route, Tab, Typed, HOME};
 use crate::webviews::{Answer, ContainerKey, NavigationRules, Pane, Port, Stop, WebEvent, WebViews};
@@ -37,7 +40,6 @@ pub type Job = Box<dyn FnOnce(&mut OpenSearchApp) + Send>;
 /// How long after a change the vault is written.
 const SAVE_AFTER: Duration = Duration::from_secs(45);
 const WELCOME: &str = "opensearch://welcome";
-const HISTORY_KEPT: usize = 20_000;
 
 /// Snaps a website's area to steps of 200 by 100 pixels, centred, so that sites do not learn the
 /// exact size of the window.
@@ -93,6 +95,9 @@ pub struct OpenSearchApp {
     strict_sites: Arc<AtomicBool>,
     insecure_hosts: Arc<Mutex<HashSet<String>>>,
     pub(crate) filters: Arc<Filters>,
+    pub(crate) records: Records,
+    /// What the site report's counter is called inside websites, different in every run.
+    pub(crate) signals_name: String,
     clients: HashMap<String, ShieldedClient>,
 
     pub(crate) library: Arc<RwLock<Library>>,
@@ -136,23 +141,30 @@ impl OpenSearchApp {
 
         let filters = Arc::new(Filters::new());
         let offline = Arc::new(AtomicBool::new(false));
+        let records: Records = Arc::new(ReceiptLog::new(RECORDS_KEPT));
         let (connection_tx, connections) = mpsc::channel();
-        let connection_tx = Mutex::new(connection_tx);
-        let mut gate = Gate::new(Arc::clone(&filters) as _, Arc::clone(&offline));
-        gate.sink = Some(Arc::new(move |event| {
-            let _ = connection_tx.lock().unwrap().send(event);
-        }));
+        let gate = |route: Route| {
+            let mut gate = Gate::new(Arc::clone(&filters) as _, Arc::clone(&offline));
+            let (records, tx) = (Arc::clone(&records), Mutex::new(connection_tx.clone()));
+            gate.sink = Some(Arc::new(move |event| {
+                record_connection(&records, route, &event);
+                let _ = tx.lock().unwrap().send(event);
+            }));
+            gate
+        };
         let doh = DohResolver::new("https://1.1.1.1/dns-query")
             .map(|doh| doh.with_fallback("https://9.9.9.9/dns-query"));
         let direct_proxy = doh.ok().and_then(|doh| {
-            ShieldedSocksProxy::start(runtime.handle(), gate.clone(), Arc::new(doh)).ok()
+            ShieldedSocksProxy::start(runtime.handle(), gate(Route::Direct), Arc::new(doh)).ok()
         });
-        let tor_proxy = EmbeddedTorProxy::start(runtime.handle(), gate).ok();
+        let tor_proxy = EmbeddedTorProxy::start(runtime.handle(), gate(Route::Tor)).ok();
 
         let strict_sites = Arc::new(AtomicBool::new(settings.strict_sites));
         let insecure_hosts = Arc::default();
         let (event_tx, web_events) = mpsc::channel();
+        let signals_name = format!("s{}", new_token());
         let webviews = WebViews::new(
+            signal_script(&signals_name).unwrap_or_default(),
             session_folder.clone(),
             event_tx,
             NavigationRules {
@@ -185,6 +197,8 @@ impl OpenSearchApp {
             strict_sites,
             insecure_hosts,
             filters,
+            records,
+            signals_name,
             clients: HashMap::new(),
             library: Arc::new(RwLock::new(Library::new(embedder()))),
             saved: 0,
@@ -286,6 +300,9 @@ impl OpenSearchApp {
 
     pub(crate) fn open(&mut self, url: &str) {
         let url = url.trim();
+        if self.open_saved_link(url) {
+            return;
+        }
         if let Some(query) = tabs::search_query(url) {
             self.search(&query);
             return;
@@ -478,7 +495,7 @@ impl OpenSearchApp {
         if self.webviews.has_container(key) {
             return Ok(());
         }
-        let label = if key.name.is_empty() { "results" } else { key.name.as_str() };
+        let label = &source_name(key);
         let port = match key.route {
             Route::Direct | Route::Vpn => {
                 let dial = if key.route == Route::Direct {
@@ -608,7 +625,7 @@ impl OpenSearchApp {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
         if self.changed_at.is_some_and(|at| at.elapsed() >= SAVE_AFTER) {
-            self.save_vault();
+            self.save_vault(false);
         }
     }
 
@@ -766,24 +783,6 @@ impl OpenSearchApp {
         }
     }
 
-    /// Records a page the user opened. Tor tabs leave no trace.
-    fn visited(&mut self, id: u64) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
-            return;
-        };
-        if tab.route == Route::Tor || !tab.is_website() {
-            return;
-        }
-        let visit = Visit { url: tab.url().to_string(), title: tab.title().to_string(), time: now() };
-        match self.private.history.last_mut() {
-            Some(last) if last.url == visit.url => last.title = visit.title,
-            _ => self.private.history.push(visit),
-        }
-        let extra = self.private.history.len().saturating_sub(HISTORY_KEPT);
-        self.private.history.drain(..extra);
-        self.changed();
-    }
-
     // Saving
 
     /// Notes that something kept in the vault has changed.
@@ -874,7 +873,7 @@ impl OpenSearchApp {
             "open_vault_onboarding" => self.finish_onboarding("opensearch://vault"),
 
             "vault_submit" => self.open_vault(value.to_string()),
-            "vault_save" => self.save_vault(),
+            "vault_save" => self.save_vault(true),
             "vault_lock" => self.lock_vault(),
             "vault_wipe" => self.wipe_everything(),
             "crawl" => self.crawl(value),
@@ -896,7 +895,9 @@ impl OpenSearchApp {
                     self.wake_tor();
                 }
             }
-            _ => {}
+            _ => {
+                self.feature_command(name, value);
+            }
         }
     }
 
@@ -980,9 +981,21 @@ pub(crate) fn now() -> u64 {
 }
 
 fn page_title(url: &str) -> &'static str {
-    match url.strip_prefix("opensearch://").unwrap_or_default() {
+    match url.strip_prefix("opensearch://").unwrap_or_default().split('?').next().unwrap_or_default() {
         "welcome" => "Set up",
         "vault" => "Vault",
+        "memory" => "Pages you’ve read",
+        "bookmarks" => "Bookmarks",
+        "projects" | "project" => "Projects",
+        "passwords" => "Passwords",
+        "aliases" => "Email aliases",
+        "import" => "Import",
+        "offline" => "Saved for offline",
+        "saved" => "Saved page",
+        "archive" => "Archive",
+        "pack" => "Topic pack",
+        "receipt" => "Privacy receipt",
+        "versions" => "Earlier versions",
         "index" => "Library",
         "erased" => "Everything erased",
         _ => "Home",

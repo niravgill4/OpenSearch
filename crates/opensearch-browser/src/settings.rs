@@ -22,6 +22,8 @@ pub struct Settings {
     /// The VPN's SOCKS5 proxy, as `host:port`. Empty when there is none.
     pub vpn_proxy: String,
     pub personas: Vec<String>,
+    /// Ask for Windows Hello before a saved password is used.
+    pub confirm_person: bool,
 }
 
 impl Default for Settings {
@@ -36,6 +38,7 @@ impl Default for Settings {
             strict_sites: false,
             vpn_proxy: String::new(),
             personas: Vec::new(),
+            confirm_person: false,
         }
     }
 }

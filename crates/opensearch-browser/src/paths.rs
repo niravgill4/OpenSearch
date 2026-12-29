@@ -82,6 +82,28 @@ fn adopt(old: &Path, new: &Path) -> bool {
     true
 }
 
+/// Writes a new file in the user's downloads folder, never over one that is there.
+pub fn save_new(name: &str, contents: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let home = home.map(PathBuf::from).ok_or(std::io::ErrorKind::NotFound)?;
+    let folder = Some(home.join("Downloads")).filter(|f| f.is_dir()).unwrap_or(home);
+    let (stem, ending) = name.rsplit_once('.').unwrap_or((name, "txt"));
+    for number in 1..1000 {
+        let number = if number == 1 { String::new() } else { format!(" ({number})") };
+        let path = folder.join(format!("{stem}{number}.{ending}"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(contents)?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
 const SESSION_PREFIX: &str = "opensearch_session_";
 
 /// A folder for this run's website data, which is deleted at exit.

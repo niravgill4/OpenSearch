@@ -3,6 +3,9 @@
 use std::time::{Duration, Instant};
 
 use opensearch_ai::AiOverview;
+use opensearch_docs::reader::Article;
+use opensearch_guard::scams::Alert;
+use opensearch_identity::Secret;
 use opensearch_ranker::SearchResponse;
 
 use crate::search_page::ImageResult;
@@ -52,6 +55,13 @@ pub struct Tab {
     pub notice: Option<String>,
     /// A warning about the page, such as a likely scam.
     pub alert: Option<String>,
+    pub alerts: Vec<Alert>,
+    /// The article shown in the reading view, when that is open.
+    pub article: Option<Article>,
+    /// Saved sign-ins that fit this page: their ids and user names.
+    pub offer: Vec<(String, String)>,
+    /// A new password suggested for the form on this page.
+    pub draft: Option<Secret>,
     pub search: Option<Search>,
     /// The site whose cookies and storage the tab uses.
     pub container: String,
@@ -80,6 +90,10 @@ impl Tab {
             error: None,
             notice: None,
             alert: None,
+            alerts: Vec::new(),
+            article: None,
+            offer: Vec::new(),
+            draft: None,
             search: None,
             container: String::new(),
             html: None,
@@ -148,9 +162,7 @@ impl Tab {
     pub fn arrive(&mut self) {
         self.visit += 1;
         self.loading = self.is_website();
-        self.error = None;
-        self.notice = None;
-        self.alert = None;
+        self.leave_page();
         self.html = None;
         if search_query(self.url()) != self.search.as_ref().map(|s| s.query.clone()) {
             self.search = None;
@@ -159,6 +171,17 @@ impl Tab {
         self.needs_redraw = true;
         self.settled = false;
         self.entered = Instant::now();
+    }
+
+    /// Drops what belonged to the page being left.
+    fn leave_page(&mut self) {
+        self.error = None;
+        self.notice = None;
+        self.alert = None;
+        self.alerts.clear();
+        self.article = None;
+        self.offer.clear();
+        self.draft = None;
     }
 
     pub fn set_title(&mut self, title: &str) {
@@ -193,6 +216,12 @@ impl Tab {
         self.needs_redraw = true;
     }
 
+    /// Goes back from `show_instead` to the website, which is still open behind it.
+    pub fn show_website(&mut self) {
+        self.html = None;
+        self.article = None;
+    }
+
     /// The WebView reports its address. Returns whether the user has moved to a new page, by
     /// following a link for example.
     pub fn webview_at(&mut self, url: &str) -> bool {
@@ -211,9 +240,7 @@ impl Tab {
         } else {
             self.push(url, &title);
             self.visit += 1;
-            self.error = None;
-            self.notice = None;
-            self.alert = None;
+            self.leave_page();
             self.settled = !self.loading;
             self.entered = Instant::now();
         }

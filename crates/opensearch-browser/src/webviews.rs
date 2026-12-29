@@ -135,6 +135,7 @@ impl NavigationRules {
 pub struct WebViews {
     panes: HashMap<(u64, Pane), Pagelet>,
     containers: HashMap<ContainerKey, Container>,
+    counter: String,
     session: PathBuf,
     folders_made: u64,
     events: Sender<WebEvent>,
@@ -142,8 +143,9 @@ pub struct WebViews {
 }
 
 impl WebViews {
-    pub fn new(session: PathBuf, events: Sender<WebEvent>, rules: NavigationRules) -> Self {
-        Self { panes: HashMap::new(), containers: HashMap::new(), session, folders_made: 0, events, rules }
+    /// `counter` is the script that lets the site report see what a website does.
+    pub fn new(counter: String, session: PathBuf, events: Sender<WebEvent>, rules: NavigationRules) -> Self {
+        Self { panes: HashMap::new(), containers: HashMap::new(), counter, session, folders_made: 0, events, rules }
     }
 
     /// Whether the pane must be made, or made again because its container or level changed.
@@ -210,6 +212,7 @@ impl WebViews {
                 builder = builder.with_initialization_script(
                     &FingerprintShield::preload_hardening_js_with_level(seed, level),
                 );
+                builder = builder.with_initialization_script(&self.counter);
                 website_handlers(builder, tab, key.site().to_string(), self.rules.clone(), send.clone())
             }
         };

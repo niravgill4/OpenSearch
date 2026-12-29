@@ -47,6 +47,23 @@ impl ReceiptLog {
         entries.push_back(c);
     }
 
+    /// Adds the size of a connection that has closed to its earlier record.
+    pub fn closed(&self, tab: u64, host: &str, bytes_up: u64, bytes_down: u64) {
+        let host = host.trim_end_matches('.');
+        let mut entries = self.lock();
+        let open = entries.iter_mut().rev().find(|c| {
+            c.tab == tab
+                && c.outcome == Outcome::Allowed
+                && c.bytes_up == 0
+                && c.bytes_down == 0
+                && c.host.eq_ignore_ascii_case(host)
+        });
+        if let Some(open) = open {
+            open.bytes_up = bytes_up;
+            open.bytes_down = bytes_down;
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.lock().len()
     }
