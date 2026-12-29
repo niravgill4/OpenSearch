@@ -157,6 +157,8 @@ if ($Sites) {
 # The window must not stand still while WebView2 starts, which takes seconds the first time. The
 # first start opens a website meanwhile.
 # The browser says how long things took only when it is not a released one.
+# The first key sent takes seconds, so send one that does nothing before.
+[System.Windows.Forms.SendKeys]::SendWait('+')
 foreach ($run in 1..5 | Where-Object { -not $Released }) {
   $log = "screenshots/errors-start$run.txt"
   $script:app = Start-Process $Browser -PassThru -RedirectStandardError $log

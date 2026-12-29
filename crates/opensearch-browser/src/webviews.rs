@@ -321,17 +321,12 @@ impl WebViews {
         Ok(())
     }
 
-    #[cfg(windows)]
-    pub fn start_thread(&self, key: &ContainerKey) -> Option<crate::engine_thread::Engine> {
-        let container = self.containers.get(key)?;
-        Some(crate::engine_thread::Engine::start(container.folder.clone(), browser_args(container.port.number(), key.interpreted)))
-    }
-
     /// Starts the processes for the WebViews of `key`.
     #[cfg(windows)]
     pub fn start_engine(&self, key: &ContainerKey) -> Option<crate::engine_windows::Engine> {
         let container = self.containers.get(key)?;
-        crate::engine_windows::Engine::start(&container.folder, browser_args(container.port.number(), key.interpreted)).ok()
+        let arguments = browser_args(container.port.number(), key.interpreted);
+        Some(crate::engine_windows::Engine::start(container.folder.clone(), arguments))
     }
 
     pub fn has_spare(&self, level: SecurityLevel) -> bool {
@@ -577,6 +572,8 @@ impl Maker {
             .with_background_color((r, g, b, a))
             .with_bounds(rect(bounds))
             .with_visible(false)
+            // A new page would take the keyboard from someone typing in the address bar.
+            .with_focused(ctx.memory(|m| m.focused().is_none()))
             .with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
                 host: "127.0.0.1".to_string(),
                 port: port.to_string(),
@@ -610,6 +607,8 @@ impl Maker {
             }
         };
 
+        #[cfg(windows)]
+        let _awake = crate::engine_windows::Awake::new();
         let webview = builder
             .build_as_child(&parent)
             .map_err(|e| format!("The page could not be shown: {e}"))?;

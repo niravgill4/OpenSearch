@@ -6,8 +6,6 @@ pub mod chrome;
 pub mod chrome_ui;
 #[cfg(windows)]
 mod engine_windows;
-#[cfg(windows)]
-mod engine_thread;
 mod features;
 mod filters;
 pub mod ipc_guard;
@@ -47,12 +45,6 @@ static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new
 /// Remembers when the browser was started. Call first.
 pub fn begin() {
     BEGAN.get_or_init(std::time::Instant::now);
-}
-
-pub(crate) fn since_start(what: &str) {
-    if let Some(b) = BEGAN.get() {
-        timing(what, *b);
-    }
 }
 
 /// Writes how long after the start something was reached, once for each `what`.
