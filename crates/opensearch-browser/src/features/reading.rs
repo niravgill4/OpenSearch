@@ -99,7 +99,7 @@ impl OpenSearchApp {
 
     /// Called when a website has loaded or changed its address.
     pub(crate) fn visited(&mut self, id: u64) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == id).filter(|t| t.is_website()) else {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id).filter(|t| t.is_website() && t.html.is_none()) else {
             return;
         };
         let (url, title, visit) = (tab.url().to_string(), tab.title().to_string(), tab.visit);

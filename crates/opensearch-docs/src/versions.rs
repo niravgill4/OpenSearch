@@ -32,7 +32,9 @@ mod base64_bytes {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        STANDARD.decode(String::deserialize(d)?).map_err(D::Error::custom)
+        STANDARD
+            .decode(String::deserialize(d)?)
+            .map_err(D::Error::custom)
     }
 }
 
@@ -60,7 +62,11 @@ impl Default for PageVersions {
 
 impl PageVersions {
     pub fn new(max_per_page: usize, max_total_bytes: usize) -> Self {
-        Self { pages: BTreeMap::new(), max_per_page, max_total_bytes }
+        Self {
+            pages: BTreeMap::new(),
+            max_per_page,
+            max_total_bytes,
+        }
     }
 
     /// Stores `text` unless it equals the latest snapshot or cannot fit the
@@ -73,7 +79,9 @@ impl PageVersions {
         if self.max_per_page == 0 || latest.is_some_and(|s| s.hash == hash) {
             return false;
         }
-        let Ok(data) = zstd::encode_all(text.as_bytes(), 9) else { return false };
+        let Ok(data) = zstd::encode_all(text.as_bytes(), 9) else {
+            return false;
+        };
         if data.len() > self.max_total_bytes {
             return false;
         }
@@ -88,9 +96,16 @@ impl PageVersions {
     fn evict(&mut self) {
         let mut total = self.total_bytes();
         while total > self.max_total_bytes {
-            let oldest = self.pages.iter().min_by_key(|(_, s)| s.first().map(|f| f.taken));
-            let Some(key) = oldest.map(|(k, _)| k.clone()) else { return };
-            let Some(snapshots) = self.pages.get_mut(&key) else { return };
+            let oldest = self
+                .pages
+                .iter()
+                .min_by_key(|(_, s)| s.first().map(|f| f.taken));
+            let Some(key) = oldest.map(|(k, _)| k.clone()) else {
+                return;
+            };
+            let Some(snapshots) = self.pages.get_mut(&key) else {
+                return;
+            };
             if !snapshots.is_empty() {
                 total -= snapshots.remove(0).data.len();
             }
@@ -102,12 +117,21 @@ impl PageVersions {
 
     pub fn list(&self, url: &str) -> Vec<VersionInfo> {
         let snapshots = self.pages.get(&key(url)).into_iter().flatten();
-        snapshots.map(|s| VersionInfo { taken: s.taken, bytes: s.data.len() }).collect()
+        snapshots
+            .map(|s| VersionInfo {
+                taken: s.taken,
+                bytes: s.data.len(),
+            })
+            .collect()
     }
 
     /// The text of the snapshot at `index` in [`list`](Self::list) order.
     pub fn text(&self, url: &str, index: usize) -> Result<String, DocsError> {
-        let snapshot = self.pages.get(&key(url)).and_then(|s| s.get(index)).ok_or(DocsError::NotFound)?;
+        let snapshot = self
+            .pages
+            .get(&key(url))
+            .and_then(|s| s.get(index))
+            .ok_or(DocsError::NotFound)?;
         let mut text = String::new();
         zstd::Decoder::new(&snapshot.data[..])?
             .take(MAX_SNAPSHOT_BYTES as u64)
@@ -205,15 +229,22 @@ fn units(text: &str) -> Vec<Unit<'_>> {
         let mut chars = line.char_indices().peekable();
         while let Some((at, c)) = chars.next() {
             let next_is_space = chars.peek().is_some_and(|(_, n)| n.is_whitespace());
-            if matches!(c, '。' | '！' | '？') || (matches!(c, '.' | '!' | '?') && next_is_space) {
+            if matches!(c, '。' | '！' | '？') || (matches!(c, '.' | '!' | '?') && next_is_space)
+            {
                 let end = at + c.len_utf8();
-                units.push(Unit { sentence: line[start..end].trim(), ends_paragraph: false });
+                units.push(Unit {
+                    sentence: line[start..end].trim(),
+                    ends_paragraph: false,
+                });
                 start = end;
             }
         }
         let rest = line[start..].trim();
         if !rest.is_empty() {
-            units.push(Unit { sentence: rest, ends_paragraph: true });
+            units.push(Unit {
+                sentence: rest,
+                ends_paragraph: true,
+            });
         } else if let Some(last) = units.last_mut() {
             last.ends_paragraph = true;
         }

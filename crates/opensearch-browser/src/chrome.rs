@@ -177,6 +177,9 @@ fn shown_route(route: Route) -> search_page::Route {
 
 fn local_file_html(path: &str) -> String {
     let shown = format!("file://{path}");
+    if let Some((_, text)) = crate::saving::read_document(std::path::Path::new(path)) {
+        return search_page::render_local_file_html(&shown, &text);
+    }
     match std::fs::read(path) {
         Ok(bytes) => search_page::render_local_file_html(&shown, &String::from_utf8_lossy(&bytes)),
         Err(e) => search_page::render_local_file_html(&shown, &format!("This file could not be read: {e}")),

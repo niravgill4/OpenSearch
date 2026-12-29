@@ -46,7 +46,12 @@ pub fn extract_article_with(base_url: &str, html: &str, images: ImagePolicy) -> 
     extract(base_url, html, images, false)
 }
 
-pub(crate) fn extract(base_url: &str, html: &str, images: ImagePolicy, keep_link_lists: bool) -> Article {
+pub(crate) fn extract(
+    base_url: &str,
+    html: &str,
+    images: ImagePolicy,
+    keep_link_lists: bool,
+) -> Article {
     let doc = html::parse_document(html);
     let base = sanitize::web_url(base_url);
     let mut article = metadata::read(&doc, base.as_ref());
@@ -61,7 +66,9 @@ pub(crate) fn extract(base_url: &str, html: &str, images: ImagePolicy, keep_link
             }
         });
     }
-    article.html = sanitize::clean(&raw, base.as_ref(), None).trim().to_string();
+    article.html = sanitize::clean(&raw, base.as_ref(), None)
+        .trim()
+        .to_string();
     article.text = html::visible_text(*html::parse_fragment(&article.html).root_element());
     article.word_count = article.text.split_whitespace().count();
     article
@@ -72,7 +79,9 @@ pub fn sanitize_html(base_url: &str, html: &str, images: ImagePolicy) -> String 
     let base = sanitize::web_url(base_url);
     let fragment = html::parse_fragment(html);
     let mut raw = String::new();
-    html::serialize(*fragment.root_element(), &mut raw, &mut |n| image(n, base.as_ref(), images));
+    html::serialize(*fragment.root_element(), &mut raw, &mut |n| {
+        image(n, base.as_ref(), images)
+    });
     sanitize::clean(&raw, base.as_ref(), None)
 }
 
@@ -94,7 +103,11 @@ fn image(node: NodeRef<Node>, base: Option<&Url>, policy: ImagePolicy) -> Visit 
     let (ImagePolicy::Links, Some(source)) = (policy, source) else {
         return Visit::Skip;
     };
-    let label = img.attr("alt").map(str::trim).filter(|a| !a.is_empty()).unwrap_or("image");
+    let label = img
+        .attr("alt")
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .unwrap_or("image");
     let mut markup = String::from("<a href=\"");
     html::escape(source.as_str(), &mut markup);
     markup.push_str("\">");

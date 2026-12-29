@@ -8,7 +8,9 @@ use std::hash::{Hash, Hasher};
 use ego_tree::{iter::Edge, NodeRef};
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::states::{Rawtext, Rcdata, ScriptData};
-use html5ever::tokenizer::{BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
+use html5ever::tokenizer::{
+    BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer,
+};
 use scraper::{ElementRef, Html, Node, Selector};
 
 use crate::text::{tidy_lines, truncate_bytes};
@@ -26,19 +28,54 @@ const FORMATTING: &[&str] = &[
 ];
 
 const VOID: &[&str] = &[
-    "area", "base", "br", "col", "embed", "hr", "image", "img", "input", "keygen", "link", "meta", "param",
-    "source", "track", "wbr",
+    "area", "base", "br", "col", "embed", "hr", "image", "img", "input", "keygen", "link", "meta",
+    "param", "source", "track", "wbr",
 ];
 /// Closed implicitly by the parser, so unclosed ones do not nest.
 const IMPLIED: &[&str] = &[
-    "p", "li", "dt", "dd", "tr", "td", "th", "option", "thead", "tbody", "tfoot", "rt", "rp", "html",
-    "head", "body",
+    "p", "li", "dt", "dd", "tr", "td", "th", "option", "thead", "tbody", "tfoot", "rt", "rp",
+    "html", "head", "body",
 ];
-const HIDDEN: &[&str] = &["script", "style", "noscript", "template", "iframe", "svg", "head"];
+const HIDDEN: &[&str] = &[
+    "script", "style", "noscript", "template", "iframe", "svg", "head",
+];
 const BLOCK: &[&str] = &[
-    "address", "article", "aside", "blockquote", "br", "caption", "dd", "div", "dl", "dt", "figcaption",
-    "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p",
-    "pre", "section", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "br",
+    "caption",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "figcaption",
+    "figure",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "ul",
 ];
 
 pub(crate) fn is_block(tag: &str) -> bool {
@@ -90,7 +127,11 @@ impl Formatting {
             return;
         }
         let mut hasher = DefaultHasher::new();
-        let mut attrs: Vec<(&str, &str)> = tag.attrs.iter().map(|a| (&*a.name.local, &*a.value)).collect();
+        let mut attrs: Vec<(&str, &str)> = tag
+            .attrs
+            .iter()
+            .map(|a| (&*a.name.local, &*a.value))
+            .collect();
         attrs.sort_unstable();
         attrs.hash(&mut hasher);
         let entry = (name.to_string(), hasher.finish());
@@ -112,12 +153,16 @@ impl Formatting {
 
 impl Depth {
     fn is_excessive(&self) -> bool {
-        self.total > MAX_DEPTH || self.comparisons > MAX_ATTRIBUTE_COMPARISONS || self.formatting.is_excessive()
+        self.total > MAX_DEPTH
+            || self.comparisons > MAX_ATTRIBUTE_COMPARISONS
+            || self.formatting.is_excessive()
     }
 
     fn tag(&mut self, tag: &Tag) -> TokenSinkResult<()> {
         let name: &str = &tag.name;
-        self.comparisons = self.comparisons.saturating_add(tag.attrs.len().saturating_mul(tag.attrs.len()));
+        self.comparisons = self
+            .comparisons
+            .saturating_add(tag.attrs.len().saturating_mul(tag.attrs.len()));
         self.formatting.tag(name, tag);
         if VOID.contains(&name) || IMPLIED.contains(&name) || FORMATTING.contains(&name) {
             return TokenSinkResult::Continue;
@@ -142,7 +187,9 @@ impl Depth {
             _ if self.foreign > 0 => TokenSinkResult::Continue,
             "script" => TokenSinkResult::RawData(ScriptData),
             "textarea" | "title" => TokenSinkResult::RawData(Rcdata),
-            "iframe" | "noembed" | "noframes" | "noscript" | "style" | "xmp" => TokenSinkResult::RawData(Rawtext),
+            "iframe" | "noembed" | "noframes" | "noscript" | "style" | "xmp" => {
+                TokenSinkResult::RawData(Rawtext)
+            }
             _ => TokenSinkResult::Continue,
         }
     }
@@ -166,7 +213,10 @@ impl TokenSink for Depth {
 fn separator_runs(text: &str) -> usize {
     let separates = |b: u8| b.is_ascii_whitespace() || matches!(b, b'/' | b'"' | b'\'');
     let bytes = text.as_bytes();
-    let starts = bytes.windows(2).filter(|w| !separates(w[0]) && separates(w[1])).count();
+    let starts = bytes
+        .windows(2)
+        .filter(|w| !separates(w[0]) && separates(w[1]))
+        .count();
     starts + bytes.first().map_or(0, |&b| usize::from(separates(b)))
 }
 
@@ -181,7 +231,11 @@ fn depth_cutoff(html: &str) -> usize {
         queue.push_back(StrTendril::from_slice(chunk));
         let _ = tokenizer.feed(&mut queue);
         // Nothing comes out while the tokenizer is inside one long tag.
-        pending = if tokenizer.sink.tokens == tokens { pending + separator_runs(chunk) } else { 0 };
+        pending = if tokenizer.sink.tokens == tokens {
+            pending + separator_runs(chunk)
+        } else {
+            0
+        };
         if pending > MAX_SEPARATORS_IN_TOKEN || tokenizer.sink.is_excessive() {
             return at;
         }
@@ -231,11 +285,16 @@ fn bounded_text(root: NodeRef<Node>, max_bytes: usize, max_edges: usize) -> Stri
 
 /// Appends text with source newlines treated as ordinary spaces.
 fn push_inline(out: &mut String, text: &str) {
-    out.extend(text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }));
+    out.extend(
+        text.chars()
+            .map(|c| if c.is_whitespace() { ' ' } else { c }),
+    );
 }
 
 pub(crate) fn select<'a>(doc: &'a Html, css: &str) -> Vec<ElementRef<'a>> {
-    Selector::parse(css).map(|s| doc.select(&s).collect()).unwrap_or_default()
+    Selector::parse(css)
+        .map(|s| doc.select(&s).collect())
+        .unwrap_or_default()
 }
 
 /// The start of an element's text on one line, without scripts or styles.
@@ -250,7 +309,12 @@ pub(crate) fn meta_content(doc: &Html, keys: &[&str]) -> Option<String> {
         metas
             .iter()
             .map(|m| m.value())
-            .filter(|m| [m.attr("property"), m.attr("name")].iter().flatten().any(|k| k.eq_ignore_ascii_case(key)))
+            .filter(|m| {
+                [m.attr("property"), m.attr("name")]
+                    .iter()
+                    .flatten()
+                    .any(|k| k.eq_ignore_ascii_case(key))
+            })
             .filter_map(|m| m.attr("content").map(str::trim))
             .find(|c| !c.is_empty())
             .map(str::to_string)
@@ -285,7 +349,11 @@ pub(crate) enum Visit {
 
 /// Serializes a subtree, letting `visit` drop or rewrite nodes. The result is
 /// NOT safe to display: it must still go through `reader::sanitize::clean`.
-pub(crate) fn serialize(root: NodeRef<Node>, out: &mut String, visit: &mut dyn FnMut(NodeRef<Node>) -> Visit) {
+pub(crate) fn serialize(
+    root: NodeRef<Node>,
+    out: &mut String,
+    visit: &mut dyn FnMut(NodeRef<Node>) -> Visit,
+) {
     let mut skipping = None;
     for edge in root.traverse() {
         match edge {

@@ -640,6 +640,8 @@ impl OpenSearchApp {
             for tab in self.tabs.iter_mut().filter(|t| t.is_opening(&event.host)) {
                 let page = pages::problem::unreachable(tab.url(), &event.host, event.port, &reason);
                 tab.show_instead(page);
+                // It may have been noted already, but nothing was read.
+                self.private.history.pop_if(|last| last.url == tab.url());
             }
         }
     }

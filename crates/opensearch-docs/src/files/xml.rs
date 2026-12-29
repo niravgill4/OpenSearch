@@ -14,7 +14,11 @@ impl Tag<'_> {
     }
 
     pub(super) fn attr(&self, key: &str) -> Option<String> {
-        let attribute = self.0.attributes().flatten().find(|a| a.key.into_inner() == key.as_bytes())?;
+        let attribute = self
+            .0
+            .attributes()
+            .flatten()
+            .find(|a| a.key.into_inner() == key.as_bytes())?;
         let raw = std::str::from_utf8(&attribute.value).ok()?;
         unescape(raw).ok().map(|v| v.into_owned())
     }
@@ -38,8 +42,12 @@ pub(super) fn walk(source: &str, mut visit: impl FnMut(Token)) -> Result<(), Doc
                 visit(Token::Open(tag));
                 visit(Token::Close(&name));
             }
-            Event::End(end) => visit(Token::Close(std::str::from_utf8(end.name().into_inner()).unwrap_or(""))),
-            Event::Text(text) => visit(Token::Text(&text.xml10_content().map_err(DocsError::malformed)?)),
+            Event::End(end) => visit(Token::Close(
+                std::str::from_utf8(end.name().into_inner()).unwrap_or(""),
+            )),
+            Event::Text(text) => visit(Token::Text(
+                &text.xml10_content().map_err(DocsError::malformed)?,
+            )),
             Event::CData(data) => visit(Token::Text(&data.decode().map_err(DocsError::malformed)?)),
             Event::GeneralRef(reference) => {
                 if let Some(c) = reference.resolve_char_ref().map_err(DocsError::malformed)? {

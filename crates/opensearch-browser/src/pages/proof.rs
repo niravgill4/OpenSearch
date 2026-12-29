@@ -21,7 +21,12 @@ fn contacts(receipt: &Receipt) -> String {
                 "Did not answer".to_string()
             } else {
                 let routes: Vec<&str> = c.routes.iter().map(|r| r.words()).collect();
-                format!("Sent {}, received {}<br><span class=\"quiet\">{}</span>", size(c.bytes_up), size(c.bytes_down), routes.join(", "))
+                let moved = if c.bytes_up + c.bytes_down == 0 {
+                    "Connected, and still open".to_string()
+                } else {
+                    format!("Sent {}, received {}", size(c.bytes_up), size(c.bytes_down))
+                };
+                format!("{moved}<br><span class=\"quiet\">{}</span>", routes.join(", "))
             };
             format!("<tr><td>{who}</td><td>{}</td><td>{result}</td></tr>", c.requests)
         })
@@ -54,7 +59,7 @@ pub fn receipt(site: Option<&str>, receipt: &Receipt, notice: Option<&str>) -> S
 {note}{body}
 <div class="actions">{text}{csv}{clear}</div>
 <h2>What this covers</h2>
-<p>Every connection made through OpenSearch’s own proxy, which all its pages and searches use, since it started. Ads stopped before a connection was needed are not counted. Connections made by Tor to its own network are not listed. This list is kept in memory and is gone when you close OpenSearch.</p>"#,
+<p>Every connection made through OpenSearch’s own proxy, which all its pages and searches use, since it started. Ads stopped before a connection was needed are not counted. Amounts are added when a connection closes. Connections made by Tor to its own network are not listed. This list is kept in memory and is gone when you close OpenSearch.</p>"#,
             note = note(notice),
             text = button("receipt_save:text", "Save as text"),
             csv = button("receipt_save:csv", "Save as a spreadsheet"),

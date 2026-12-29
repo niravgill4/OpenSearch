@@ -24,7 +24,12 @@ impl TextSink {
     }
 
     pub(super) fn finish(self) -> String {
-        let lines: Vec<&str> = self.0.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
+        let lines: Vec<&str> = self
+            .0
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.is_empty())
+            .collect();
         lines.join("\n")
     }
 }

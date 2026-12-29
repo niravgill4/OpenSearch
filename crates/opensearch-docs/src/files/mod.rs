@@ -20,10 +20,10 @@ use sink::TextSink;
 const MAX_FILE_BYTES: u64 = 64 << 20;
 
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "pdf", "docx", "pptx", "xlsx", "odt", "epub", "md", "markdown", "txt", "text", "log", "csv", "tsv",
-    "html", "htm", "xhtml", "png", "jpg", "jpeg", "webp", "rs", "py", "js", "ts", "jsx", "tsx", "java", "c",
-    "h", "cpp", "hpp", "cs", "go", "rb", "php", "swift", "kt", "scala", "sh", "ps1", "sql", "toml",
-    "yaml", "yml", "json", "xml", "css", "scss", "lua", "r",
+    "pdf", "docx", "pptx", "xlsx", "odt", "epub", "md", "markdown", "txt", "text", "log", "csv",
+    "tsv", "html", "htm", "xhtml", "png", "jpg", "jpeg", "webp", "rs", "py", "js", "ts", "jsx",
+    "tsx", "java", "c", "h", "cpp", "hpp", "cs", "go", "rb", "php", "swift", "kt", "scala", "sh",
+    "ps1", "sql", "toml", "yaml", "yml", "json", "xml", "css", "scss", "lua", "r",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,9 +87,16 @@ fn read_capped(path: &Path) -> Result<Vec<u8>, DocsError> {
 /// Extracts the title and text of a file, chosen by its extension.
 pub fn extract_file(path: impl AsRef<Path>) -> Result<ExtractedFile, DocsError> {
     let path = path.as_ref();
-    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let kind = kind_of(&extension).ok_or_else(|| DocsError::UnsupportedType(extension.clone()))?;
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let bytes = read_capped(path)?;
     let mut out = TextSink::default();
     let title = match kind {
@@ -104,17 +111,33 @@ pub fn extract_file(path: impl AsRef<Path>) -> Result<ExtractedFile, DocsError> 
         FileKind::Markdown | FileKind::Text | FileKind::Csv | FileKind::Code => {
             let text = decode(&bytes)?;
             out.push(&text);
-            (kind == FileKind::Markdown).then(|| markdown_heading(&text)).flatten()
+            (kind == FileKind::Markdown)
+                .then(|| markdown_heading(&text))
+                .flatten()
         }
     };
-    let title = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or(stem);
-    Ok(ExtractedFile { title: crate::text::truncate_chars(&title, 300).to_string(), text: out.finish(), kind })
+    let title = title
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or(stem);
+    Ok(ExtractedFile {
+        title: crate::text::truncate_chars(&title, 300).to_string(),
+        text: out.finish(),
+        kind,
+    })
 }
 
 /// UTF-8, or UTF-16 with a byte order mark. NUL means it is not text.
 fn decode(bytes: &[u8]) -> Result<String, DocsError> {
     let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
-        String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|&p| unit(p)).collect::<Vec<_>>())
+        String::from_utf16_lossy(
+            &rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&p| unit(p))
+                .collect::<Vec<_>>(),
+        )
     };
     let text = match bytes {
         [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
@@ -129,7 +152,9 @@ fn decode(bytes: &[u8]) -> Result<String, DocsError> {
 }
 
 fn markdown_heading(text: &str) -> Option<String> {
-    text.lines().find_map(|l| l.strip_prefix("# ")).map(str::to_string)
+    text.lines()
+        .find_map(|l| l.strip_prefix("# "))
+        .map(str::to_string)
 }
 
 fn html(source: &str, out: &mut TextSink) -> Option<String> {

@@ -66,7 +66,9 @@ fn shared_strings(source: &str) -> Result<Vec<String>, DocsError> {
         },
         Token::Close("t") => in_text = false,
         Token::Close("rPh") => in_phonetic = false,
-        Token::Close("si") if strings.len() < MAX_SHARED_STRINGS => strings.push(std::mem::take(&mut current)),
+        Token::Close("si") if strings.len() < MAX_SHARED_STRINGS => {
+            strings.push(std::mem::take(&mut current))
+        }
         Token::Text(text) if in_text => current.push_str(text),
         _ => {}
     })?;
@@ -85,14 +87,24 @@ fn sheet(source: &str, strings: &[String], out: &mut TextSink) -> Result<(), Doc
     let mut row_has_cell = false;
     walk(source, |token| match token {
         Token::Open(tag) => match tag.name() {
-            "c" => cell = Cell { shared: tag.attr("t").as_deref() == Some("s"), ..Cell::default() },
+            "c" => {
+                cell = Cell {
+                    shared: tag.attr("t").as_deref() == Some("s"),
+                    ..Cell::default()
+                }
+            }
             "v" | "t" => cell.in_value = true,
             _ => {}
         },
         Token::Close("v" | "t") => cell.in_value = false,
         Token::Close("c") => {
             let value = if cell.shared {
-                cell.value.trim().parse().ok().and_then(|i: usize| strings.get(i)).map(String::as_str)
+                cell.value
+                    .trim()
+                    .parse()
+                    .ok()
+                    .and_then(|i: usize| strings.get(i))
+                    .map(String::as_str)
             } else {
                 Some(cell.value.as_str())
             };
@@ -141,7 +153,10 @@ pub(super) fn odt(bytes: Vec<u8>, out: &mut TextSink) -> Result<Option<String>, 
             "text:tab" => out.push("\t"),
             "text:line-break" => out.push("\n"),
             "text:s" => {
-                let count = tag.attr("text:c").and_then(|c| c.parse().ok()).unwrap_or(1usize);
+                let count = tag
+                    .attr("text:c")
+                    .and_then(|c| c.parse().ok())
+                    .unwrap_or(1usize);
                 out.push(&" ".repeat(count.min(1000)));
             }
             _ => {}

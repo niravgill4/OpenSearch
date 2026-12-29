@@ -247,7 +247,7 @@ pub fn render_index_html(
 <h2>Add a folder</h2>
 <form data-send="index_folder:"><label for="folder">Folder on this computer</label>
 <div class="row"><input id="folder" value="{folder}" spellcheck="false" required><button class="primary">Add folder</button></div></form>
-<p class="quiet">Adds text, Markdown, HTML and code files, including those in subfolders.</p>
+<p class="quiet">Adds PDF, Word, PowerPoint and Excel files, books, text, web pages, code and the names of pictures, including those in subfolders. Scanned pages have no text to find.</p>
 <h2>Add a website</h2>
 <form data-send="crawl:"><label for="site">Address of a page</label>
 <div class="row"><input id="site" value="{url}" placeholder="example.com/articles" spellcheck="false" required><button class="primary">Add website</button></div></form>

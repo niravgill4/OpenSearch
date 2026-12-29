@@ -22,7 +22,7 @@ pub fn ingest_local_dir(
     dedup: &mut ContentDeduplicator,
 ) -> Result<usize, CrawlerError> {
     fs::read_dir(root)?;
-    let documents = collect_local_dir(root, dedup);
+    let documents = collect_local_dir(root, dedup, &|_| None);
     let count = documents.len();
     for document in documents {
         index.add_document(document);
@@ -31,13 +31,24 @@ pub fn ingest_local_dir(
 }
 
 /// The readable files under `root`. Anything that cannot be opened is passed over.
-pub fn collect_local_dir(root: &Path, dedup: &mut ContentDeduplicator) -> Vec<DocumentInput> {
+/// `read_other` gives the title and text of files that are not plain text, such as PDFs, or
+/// `None` for those it cannot read.
+pub fn collect_local_dir(
+    root: &Path,
+    dedup: &mut ContentDeduplicator,
+    read_other: &dyn Fn(&Path) -> Option<(String, String)>,
+) -> Vec<DocumentInput> {
     let mut found = Vec::new();
-    collect(root, dedup, &mut found);
+    collect(root, dedup, read_other, &mut found);
     found
 }
 
-fn collect(dir: &Path, dedup: &mut ContentDeduplicator, found: &mut Vec<DocumentInput>) {
+fn collect(
+    dir: &Path,
+    dedup: &mut ContentDeduplicator,
+    read_other: &dyn Fn(&Path) -> Option<(String, String)>,
+    found: &mut Vec<DocumentInput>,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -48,12 +59,11 @@ fn collect(dir: &Path, dedup: &mut ContentDeduplicator, found: &mut Vec<Document
         if kind.is_dir() {
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
             if !matches!(name, "target" | "node_modules") && !name.starts_with('.') {
-                collect(&path, dedup, found);
+                collect(&path, dedup, read_other, found);
             }
             continue;
         }
-        let too_large = entry.metadata().map_or(true, |m| m.len() > MAX_BYTES);
-        if !kind.is_file() || too_large {
+        if !kind.is_file() {
             continue;
         }
 
@@ -62,38 +72,22 @@ fn collect(dir: &Path, dedup: &mut ContentDeduplicator, found: &mut Vec<Document
             .and_then(|e| e.to_str())
             .map(|e| e.to_lowercase())
             .unwrap_or_default();
-        if !SUPPORTED_EXTS.contains(&ext.as_str()) {
-            continue;
-        }
-
-        let Ok(raw) = fs::read(&path) else { continue };
-        let raw = String::from_utf8_lossy(&raw);
-        let raw = raw.trim_start_matches('\u{feff}').to_string();
-        if raw.trim().is_empty() {
-            continue;
-        }
         let slashed = path.to_string_lossy().replace('\\', "/");
         let url = format!("file://{}{slashed}", if slashed.starts_with('/') { "" } else { "/" });
 
-        let (title, headings, body) = if ext == "html" || ext == "htm" {
-            let extracted = extract_html(&url, &raw);
-            let title = if extracted.title.is_empty() {
-                path.file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Untitled")
-                    .to_string()
-            } else {
-                extracted.title
-            };
-            (title, extracted.headings, extracted.body)
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+        let (title, headings, body) = if !SUPPORTED_EXTS.contains(&ext.as_str()) {
+            let Some((title, text)) = read_other(&path) else { continue };
+            (if title.is_empty() { name } else { title }, String::new(), text)
         } else {
-            let title = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Untitled")
-                .to_string();
-            (title, String::new(), raw)
+            let too_large = entry.metadata().map_or(true, |m| m.len() > MAX_BYTES);
+            let Some(raw) = (!too_large).then(|| fs::read(&path).ok()).flatten() else { continue };
+            let raw = String::from_utf8_lossy(&raw);
+            read_text(&url, &ext, name, raw.trim_start_matches('\u{feff}'))
         };
+        if body.trim().is_empty() {
+            continue;
+        }
 
         if dedup.is_duplicate_and_record(&body) {
             continue;
@@ -118,4 +112,13 @@ fn collect(dir: &Path, dedup: &mut ContentDeduplicator, found: &mut Vec<Document
             timestamp_unix: ts,
         });
     }
+}
+
+/// The title, headings and text of a plain text or HTML file called `name`.
+fn read_text(url: &str, ext: &str, name: String, raw: &str) -> (String, String, String) {
+    if ext != "html" && ext != "htm" {
+        return (name, String::new(), raw.to_string());
+    }
+    let page = extract_html(url, raw);
+    (if page.title.is_empty() { name } else { page.title }, page.headings, page.body)
 }

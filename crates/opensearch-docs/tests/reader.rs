@@ -5,7 +5,8 @@ use opensearch_docs::reader::{
 const BASE: &str = "https://news.example.com/2026/story.html";
 
 fn page() -> String {
-    let para = "The harbour authority said on Tuesday that dredging would resume, after months of delay, \
+    let para =
+        "The harbour authority said on Tuesday that dredging would resume, after months of delay, \
                 once the new survey of the channel had been completed and published.";
     format!(
         r##"<!doctype html><html><head>
@@ -39,19 +40,45 @@ fn extracts_article_body_and_metadata() {
     assert_eq!(article.byline.as_deref(), Some("Mara Quill"));
     assert_eq!(article.site.as_deref(), Some("Example News"));
     assert_eq!(article.published.as_deref(), Some("2026-11-02T09:30:00Z"));
-    assert_eq!(article.lead_image.as_deref(), Some("https://news.example.com/img/harbour.jpg"));
+    assert_eq!(
+        article.lead_image.as_deref(),
+        Some("https://news.example.com/img/harbour.jpg")
+    );
     assert!(article.text.contains("dredging would resume"));
-    for junk in ["newsletter", "First comment", "Copyright", "tracking", "World", "color:red"] {
-        assert!(!article.text.contains(junk), "{junk} leaked into: {}", article.text);
+    for junk in [
+        "newsletter",
+        "First comment",
+        "Copyright",
+        "tracking",
+        "World",
+        "color:red",
+    ] {
+        assert!(
+            !article.text.contains(junk),
+            "{junk} leaked into: {}",
+            article.text
+        );
     }
-    assert!(article.word_count > 70 && article.word_count < 110, "{}", article.word_count);
+    assert!(
+        article.word_count > 70 && article.word_count < 110,
+        "{}",
+        article.word_count
+    );
 }
 
 #[test]
 fn links_are_absolute_and_images_omitted_by_default() {
     let article = extract_article(BASE, &page());
-    assert!(article.html.contains(r#"href="https://news.example.com/2026/report.pdf""#), "{}", article.html);
-    assert!(article.html.contains(r#"href="https://news.example.com/2026/story.html#costs""#));
+    assert!(
+        article
+            .html
+            .contains(r#"href="https://news.example.com/2026/report.pdf""#),
+        "{}",
+        article.html
+    );
+    assert!(article
+        .html
+        .contains(r#"href="https://news.example.com/2026/story.html#costs""#));
     assert!(!article.html.contains("<img"));
     assert!(!article.html.contains("dredger.jpg"));
 }
@@ -59,7 +86,13 @@ fn links_are_absolute_and_images_omitted_by_default() {
 #[test]
 fn images_can_be_kept_as_links() {
     let article = extract_article_with(BASE, &page(), ImagePolicy::Links);
-    assert!(article.html.contains(r#"href="https://news.example.com/img/dredger.jpg""#), "{}", article.html);
+    assert!(
+        article
+            .html
+            .contains(r#"href="https://news.example.com/img/dredger.jpg""#),
+        "{}",
+        article.html
+    );
     assert!(article.html.contains("A dredger at work"));
     assert!(!article.html.contains("<img"));
 }
@@ -99,12 +132,38 @@ fn hostile_markup_never_survives() {
         r#"<table background="https://evil.example/b.png"><tr><td>x</td></tr></table>"#,
     ];
     let bad = [
-        "<script", "onerror", "onclick", "onload", "javascript:", "vbscript:", "data:", "file:", "<iframe", "<svg",
-        "<style", "style=", "<img", "<form", "<input", "<meta", "<base", "<link", "<video", "<audio", "<object",
-        "<embed", "id=", "name=", "target=", "ping=", "background=", "srcdoc",
+        "<script",
+        "onerror",
+        "onclick",
+        "onload",
+        "javascript:",
+        "vbscript:",
+        "data:",
+        "file:",
+        "<iframe",
+        "<svg",
+        "<style",
+        "style=",
+        "<img",
+        "<form",
+        "<input",
+        "<meta",
+        "<base",
+        "<link",
+        "<video",
+        "<audio",
+        "<object",
+        "<embed",
+        "id=",
+        "name=",
+        "target=",
+        "ping=",
+        "background=",
+        "srcdoc",
     ];
     for vector in vectors {
-        let filler = "Ordinary words, repeated to make this paragraph long enough to score well. ".repeat(3);
+        let filler =
+            "Ordinary words, repeated to make this paragraph long enough to score well. ".repeat(3);
         let html = format!("<article><p>{filler}</p><p>{filler}</p>{vector}</article>");
         for out in [
             extract_article(BASE, &html).html,
@@ -113,7 +172,10 @@ fn hostile_markup_never_survives() {
         ] {
             let lower = out.to_lowercase();
             for needle in bad {
-                assert!(!lower.contains(needle), "{needle} survived from {vector}: {out}");
+                assert!(
+                    !lower.contains(needle),
+                    "{needle} survived from {vector}: {out}"
+                );
             }
         }
     }
@@ -121,7 +183,11 @@ fn hostile_markup_never_survives() {
 
 #[test]
 fn bad_base_drops_relative_links() {
-    let out = sanitize_html("javascript:alert(1)", r#"<a href="x">a</a> <a href="https://ok.example/">b</a>"#, ImagePolicy::Omit);
+    let out = sanitize_html(
+        "javascript:alert(1)",
+        r#"<a href="x">a</a> <a href="https://ok.example/">b</a>"#,
+        ImagePolicy::Omit,
+    );
     assert!(!out.contains("javascript"));
     assert!(out.contains("https://ok.example/"));
 }
@@ -132,17 +198,31 @@ fn deeply_nested_input_is_bounded() {
         let html = tag.repeat(200_000);
         let started = std::time::Instant::now();
         let _ = extract_article(BASE, &html);
-        assert!(started.elapsed().as_secs() < 20, "{tag} took {:?}", started.elapsed());
+        assert!(
+            started.elapsed().as_secs() < 20,
+            "{tag} took {:?}",
+            started.elapsed()
+        );
     }
 }
 
 #[test]
 fn depth_limit_cannot_be_hidden_from() {
-    for unit in ["<div a='<!--'>", "<!--x--!><div>", "<!--><div>", "<div a=\">\"><!--", "<svg><style><g>"] {
+    for unit in [
+        "<div a='<!--'>",
+        "<!--x--!><div>",
+        "<!--><div>",
+        "<div a=\">\"><!--",
+        "<svg><style><g>",
+    ] {
         let html = unit.repeat(100_000);
         let started = std::time::Instant::now();
         let _ = sanitize_html(BASE, &html, ImagePolicy::Omit);
-        assert!(started.elapsed().as_secs() < 10, "{unit} took {:?}", started.elapsed());
+        assert!(
+            started.elapsed().as_secs() < 10,
+            "{unit} took {:?}",
+            started.elapsed()
+        );
     }
 }
 
@@ -158,7 +238,10 @@ fn reopened_formatting_elements_are_bounded() {
 
 #[test]
 fn ordinary_unclosed_formatting_is_not_cut_short() {
-    let html = format!("{}<p>the end</p>", "<p><font face=x><b>word</p>".repeat(2000));
+    let html = format!(
+        "{}<p>the end</p>",
+        "<p><font face=x><b>word</p>".repeat(2000)
+    );
     assert!(sanitize_html(BASE, &html, ImagePolicy::Omit).contains("the end"));
 }
 
@@ -187,47 +270,84 @@ fn large_data_uris_and_scripts_do_not_truncate_the_page() {
 
 #[test]
 fn text_after_many_scripts_and_comments_is_kept() {
-    let html = format!("{}<p>the end</p>", "<script>a='<div>'</script><!-- <div> --><br><div></div>".repeat(5000));
+    let html = format!(
+        "{}<p>the end</p>",
+        "<script>a='<div>'</script><!-- <div> --><br><div></div>".repeat(5000)
+    );
     assert!(sanitize_html(BASE, &html, ImagePolicy::Omit).contains("the end"));
 }
 
 #[test]
 fn a_page_that_is_mostly_links_is_not_emptied() {
-    let links: String = (0..20).map(|i| format!("<li><a href=\"p{i}\">Chapter number {i}</a></li>")).collect();
+    let links: String = (0..20)
+        .map(|i| format!("<li><a href=\"p{i}\">Chapter number {i}</a></li>"))
+        .collect();
     let article = extract_article(BASE, &format!("<body><ul>{links}</ul></body>"));
-    assert!(article.text.contains("Chapter number 7"), "{}", article.text);
+    assert!(
+        article.text.contains("Chapter number 7"),
+        "{}",
+        article.text
+    );
 }
 
 #[test]
 fn empty_and_garbage_input_do_not_panic() {
-    for html in ["", "<", "</", "<!--", "<a href='", "\u{0}\u{1}\u{2}", "<p>\u{feff}é漢字</p>"] {
+    for html in [
+        "",
+        "<",
+        "</",
+        "<!--",
+        "<a href='",
+        "\u{0}\u{1}\u{2}",
+        "<p>\u{feff}é漢字</p>",
+    ] {
         let _ = extract_article("not a url", html);
     }
 }
 
 fn highlight(text: &str, note: Option<&str>) -> Highlight {
-    Highlight { url: BASE.into(), text: text.into(), note: note.map(Into::into), created: 1 }
+    Highlight {
+        url: BASE.into(),
+        text: text.into(),
+        note: note.map(Into::into),
+        created: 1,
+    }
 }
 
 #[test]
 fn highlights_wrap_text_across_elements() {
     let html = "<p>Alpha beta <em>gamma</em> delta.</p><p>Epsilon zeta.</p>";
-    let out = apply_highlights(html, &[highlight("beta gamma delta", Some("key \"point\""))]);
+    let out = apply_highlights(
+        html,
+        &[highlight("beta gamma delta", Some("key \"point\""))],
+    );
     assert_eq!(out.matches("<mark").count(), 3, "{out}");
-    assert!(out.contains(r#"<mark title="key &quot;point&quot;">beta </mark>"#), "{out}");
+    assert!(
+        out.contains(r#"<mark title="key &quot;point&quot;">beta </mark>"#),
+        "{out}"
+    );
     assert!(out.contains("<em><mark"), "{out}");
 
     let across = apply_highlights(html, &[highlight("delta.\nEpsilon", None)]);
-    assert!(across.contains("<mark>delta.</mark></p><p><mark>Epsilon</mark>"), "{across}");
+    assert!(
+        across.contains("<mark>delta.</mark></p><p><mark>Epsilon</mark>"),
+        "{across}"
+    );
 }
 
 #[test]
 fn highlights_ignore_missing_text_and_cannot_inject() {
     let html = "<p>5 &lt; 6 &amp; 7</p>";
     assert_eq!(apply_highlights(html, &[highlight("absent", None)]), html);
-    let out = apply_highlights(html, &[highlight("5 < 6 & 7", Some("\"><script>x</script>"))]);
+    let out = apply_highlights(
+        html,
+        &[highlight("5 < 6 & 7", Some("\"><script>x</script>"))],
+    );
     assert!(out.contains("<mark title="), "{out}");
     assert!(!out.contains("<script"), "{out}");
-    let hostile = apply_highlights("<p onclick=x()>hello<script>bad()</script></p>", &[highlight("hello", None)]);
+    let hostile = apply_highlights(
+        "<p onclick=x()>hello<script>bad()</script></p>",
+        &[highlight("hello", None)],
+    );
     assert_eq!(hostile, "<p><mark>hello</mark></p>");
 }

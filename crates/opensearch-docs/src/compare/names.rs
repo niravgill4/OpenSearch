@@ -1,22 +1,65 @@
 //! Maps the many spellings of an attribute to one row name.
 
 const ALIASES: &[(&str, &[&str])] = &[
-    ("price", &["product price", "list price", "sale price", "offer price", "price amount", "cost"]),
+    (
+        "price",
+        &[
+            "product price",
+            "list price",
+            "sale price",
+            "offer price",
+            "price amount",
+            "cost",
+        ],
+    ),
     ("brand", &["brand name", "manufacturer", "make"]),
     ("weight", &["item weight", "product weight", "net weight"]),
     ("color", &["colour"]),
-    ("screen size", &["display size", "screen", "standing screen display size"]),
-    ("model", &["model number", "model name", "item model number"]),
-    ("dimensions", &["product dimensions", "item dimensions", "size dimensions"]),
-    ("rating", &["rating value", "average rating", "customer rating"]),
-    ("reviews", &["review count", "rating count", "number of reviews"]),
+    (
+        "screen size",
+        &["display size", "screen", "standing screen display size"],
+    ),
+    (
+        "model",
+        &["model number", "model name", "item model number"],
+    ),
+    (
+        "dimensions",
+        &["product dimensions", "item dimensions", "size dimensions"],
+    ),
+    (
+        "rating",
+        &["rating value", "average rating", "customer rating"],
+    ),
+    (
+        "reviews",
+        &["review count", "rating count", "number of reviews"],
+    ),
     ("availability", &["stock", "stock status"]),
     ("author", &["authors", "creator"]),
-    ("date published", &["publication date", "published", "datepublished", "published time", "publish date"]),
+    (
+        "date published",
+        &[
+            "publication date",
+            "published",
+            "datepublished",
+            "published time",
+            "publish date",
+        ],
+    ),
     ("journal", &["journal title", "is part of"]),
-    ("bedrooms", &["number of bedrooms", "beds", "number of rooms"]),
-    ("bathrooms", &["number of bathrooms total", "number of bathrooms", "baths"]),
-    ("floor size", &["floor area", "square footage", "living area", "area"]),
+    (
+        "bedrooms",
+        &["number of bedrooms", "beds", "number of rooms"],
+    ),
+    (
+        "bathrooms",
+        &["number of bathrooms total", "number of bathrooms", "baths"],
+    ),
+    (
+        "floor size",
+        &["floor area", "square footage", "living area", "area"],
+    ),
     ("servings", &["recipe yield", "yield", "serves"]),
     ("calories", &["nutrition calories", "energy"]),
 ];
