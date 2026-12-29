@@ -148,7 +148,12 @@ if (-not $Released) {
   Go 'opensearch://vault' 3
   Ask 'Vault' "document.getElementById('pass').value = 'a passphrase for this check'; document.querySelector('form').requestSubmit()" | Out-Null
   Start-Sleep 12; Shot 'vault-made'
-  Go 'https://webauthn.io/' 10
+  # The website is not ours and sometimes does not answer at once.
+  for ($i = 0; $i -lt 4; $i++) {
+    Go 'https://webauthn.io/' 10
+    if ((Ask 'webauthn.io' "document.querySelector('button') ? 'loaded' : 'not loaded'") -eq 'loaded') { break }
+    Start-Sleep 20
+  }
   $press = "(name) => [...document.querySelectorAll('button')].find(b => b.textContent.trim().toLowerCase().startsWith(name)).click()"
   $name = "check$(Get-Random)"
   Ask 'webauthn.io' "(() => { const i = document.querySelector('input[type=text], input:not([type])'); i.value = '$name'; i.dispatchEvent(new Event('input', { bubbles: true })); ($press)('register') })()" | Out-Null
