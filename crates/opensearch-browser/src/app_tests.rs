@@ -419,3 +419,18 @@ fn a_proof_of_age_is_never_sent_without_asking() {
     let page = app.feature_page("age").unwrap();
     assert!(page.contains("id.example offers proofs") && page.contains("Code from the issuer"));
 }
+
+#[test]
+fn only_text_only_keeps_websites_out_of_a_webview() {
+    let home = Home::new("levels");
+    let mut app = home.start();
+    app.open("https://a.example/");
+    let visit = app.tab().visit;
+    app.command("set_sec:safest");
+    assert_eq!(app.tab().visit, visit, "the page may go on");
+    app.command("set_sec:text");
+    assert!(app.tab().visit > visit, "the page is fetched without its scripts");
+    let visit = app.tab().visit;
+    app.command("set_sec:safest");
+    assert!(app.tab().visit > visit && app.tab().html.is_none());
+}

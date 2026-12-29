@@ -54,7 +54,7 @@ flowchart LR
 | **Embedded Tor** | In-process `arti-client 0.49` SOCKS5 bridge with per-tab `isolated_client()` + `TCP_NODELAY` | Hides your IP address & isolates circuits per tab |
 | **Shielded Direct** | `ShieldedSocksProxy` + single-flight RFC 8484 DoH (`1.1.1.1`) + HTTPS-Only upgrade | Prevents plaintext Wi-Fi DNS leaks and blocks trackers before sockets open |
 | **Ad & Popup Shield** | `TrackerBlocker` (socket + navigation), `window.open` kill, cosmetic ad hiding, `with_new_window_req_handler` | Blocks ads, trackers, popunders, and unauthorized new windows |
-| **Anti-Fingerprinting** | `Standard` / `Safer` / `Safest` (scriptless) slider, `200×100px` letterboxing, WebRTC UDP lock (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`), ClientRects/TextMetrics/UTC farbling | Reduces cross-site browser fingerprinting |
+| **Anti-Fingerprinting** | `Standard` / `Safer` / `Safest` / `Text only` levels (Safest runs scripts and WebAssembly without a JIT compiler; Text only runs none), `200×100px` letterboxing, WebRTC UDP lock (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`), ClientRects/TextMetrics farbling | Reduces cross-site browser fingerprinting |
 | **2-Server XOR-PIR** | `PirDatabase` / `PirShardServer` / `PirClient` + `PirHttpServer` | Queries cooperative shard replicas without either server learning the target index |
 | **Mixnet** | Three relays of different operators, `ML-KEM-1024` + `X25519` at every hop, `XChaCha20-Poly1305` layers, constant-rate cells and random delays (`opensearch-mixnet`) | Also hides *when* something is sent from someone who watches the line. Needs relays run by independent people; none are run for you |
 | **Oblivious Split-State** | `k`-of-`k` XOR secret sharing (`SessionRoutingState`) with `BLAKE3` keyed MACs | Splits session routing state so no `k - 1` nodes learn session ID + destination |
@@ -65,7 +65,7 @@ flowchart LR
 
 - **Local Search & Offline Lock:** Zero network traffic leaves your machine. Vault data is protected by `OS-Cascade` + DPAPI hardware binding.
 - **Public Websites:** Arbitrary public websites (`google.com`, `wikipedia.org`, etc.) do not run FHE-PIR endpoints, so live web browsing relies on **Embedded Tor (`arti-client`)** or **Direct Shielded (DoH + HTTPS-Only)**—or, once a network of relays exists, the **mixnet**. `2-Server XOR-PIR` works today across self-hosted/cooperative shards.
-- **Browser Engine:** OpenSearch uses WebView2 with JS-level farbling, `200×100px` letterboxing, and `Safest` scriptless mode. Tor Browser still has a larger anonymity set when JavaScript is enabled.
+- **Browser Engine:** OpenSearch uses WebView2 with JS-level farbling, `200×100px` letterboxing, a `Safest` level that never compiles scripts, and a scriptless `Text only` level. Tor Browser still has a larger anonymity set when JavaScript is enabled.
 
 ---
 

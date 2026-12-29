@@ -92,8 +92,9 @@ fn test_anti_fingerprint_preload_js() {
 
     let safer_js = FingerprintShield::preload_hardening_js_with_level(42, SecurityLevel::Safer);
     assert!(safer_js.contains("AudioContext"));
-    assert!(safer_js.contains("webgl"));
-    assert!(safer_js.contains("sendBeacon"));
+    assert!(safer_js.contains("WebGL2RenderingContext"));
+    // Hiding must not mean breaking.
+    assert!(!safer_js.contains("sendBeacon") && !safer_js.contains("return null;"));
 }
 
 #[tokio::test]

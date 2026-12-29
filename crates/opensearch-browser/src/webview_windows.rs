@@ -7,10 +7,9 @@ use opensearch_guard::rules::Permission;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, PermissionRequestedEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, Result, HSTRING, PWSTR};
-use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use wry::{WebView, WebViewExtWindows};
 
@@ -36,7 +35,7 @@ pub fn forward_shortcuts(webview: &WebView, send: impl Fn(WebEvent) + 'static) -
         }
         Ok(())
     }));
-    let mut token = EventRegistrationToken::default();
+    let mut token = 0i64;
     unsafe { webview.controller().add_AcceleratorKeyPressed(&handler, &mut token) }
 }
 
@@ -100,7 +99,7 @@ pub fn block_requests(webview: &WebView, filters: Arc<Filters>) -> Result<()> {
         }
         Ok(())
     }));
-    let mut token = EventRegistrationToken::default();
+    let mut token = 0i64;
     unsafe {
         core.AddWebResourceRequestedFilter(&HSTRING::from("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         core.add_WebResourceRequested(&handler, &mut token)
@@ -120,7 +119,7 @@ pub(crate) fn hear_passkeys(webview: &WebView, owner: Arc<Owner>, send: impl Fn(
         }
         Ok(())
     }));
-    let mut token = EventRegistrationToken::default();
+    let mut token = 0i64;
     unsafe { webview.controller().CoreWebView2()?.add_WebMessageReceived(&handler, &mut token) }
 }
 
@@ -167,6 +166,16 @@ pub(crate) fn ask_for_permissions(
         send(WebEvent::Permission { tab: owner.tab(), url: take_pwstr(url), permission, answer });
         Ok(())
     }));
-    let mut token = EventRegistrationToken::default();
+    let mut token = 0i64;
     unsafe { webview.controller().CoreWebView2()?.add_PermissionRequested(&handler, &mut token) }
+}
+
+/// Tells the browser that a page has closed itself, as sign-in windows do when they are done.
+pub(crate) fn hear_closing(webview: &WebView, owner: Arc<Owner>, send: impl Fn(WebEvent) + 'static) -> Result<()> {
+    let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+        send(WebEvent::Closed { tab: owner.tab() });
+        Ok(())
+    }));
+    let mut token = 0i64;
+    unsafe { webview.controller().CoreWebView2()?.add_WindowCloseRequested(&handler, &mut token) }
 }

@@ -252,8 +252,8 @@ pub fn render_welcome_html(tor_default: bool, sec_level: &str, offline_only: boo
         &level,
         &[
             ("standard", "Standard", "Blocks ads, trackers and pop-up windows."),
-            ("safer", "Safer", "Also blocks 3D graphics and audio features that can identify your computer. A few sites look different."),
-            ("safest", "Safest", "Also turns scripts off and shows pages as plain text. Many sites will not fully work."),
+            ("safer", "Safer", "Also hides your graphics card and sound system, which can identify your computer. Sites work as usual."),
+            ("safest", "Safest", "Also runs scripts a slower way that closes a common route into browsers. Sites work, and heavy ones are slower."),
         ],
     );
     page(
@@ -700,7 +700,7 @@ pub fn render_local_file_html(url: &str, content: &str) -> String {
     )
 }
 
-/// A website at the Safest level: its text only, with none of its scripts.
+/// A website at the "Text only" level: its text only, with none of its scripts.
 pub fn render_scriptless_page_html(url: &str, tree: &RenderTree) -> String {
     let mut nodes = String::new();
     let mut in_list = false;
@@ -734,7 +734,7 @@ pub fn render_scriptless_page_html(url: &str, tree: &RenderTree) -> String {
         &tree.title,
         MONO_FONT,
         &format!(
-            r#"<main class="reader"><p class="source">{}<br>Text only, because protection is set to Safest.</p><h1>{}</h1>{nodes}</main>"#,
+            r#"<main class="reader"><p class="source">{}<br>Text only, because protection is set to Text only.</p><h1>{}</h1>{nodes}</main>"#,
             escape_html(url),
             escape_html(&tree.title),
         ),

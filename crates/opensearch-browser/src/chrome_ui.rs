@@ -38,7 +38,7 @@ pub struct ChromeView {
     pub offline: bool,
     /// Tor's progress in connecting, from 0 to 1, while it is connecting.
     pub tor_progress: Option<f32>,
-    /// `standard`, `safer` or `safest`.
+    /// `standard`, `safer`, `safest` or `text`.
     pub security: String,
     pub letterbox: bool,
     pub web_search: bool,
@@ -780,8 +780,9 @@ fn connection_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, out: &m
             heading(ui, "Blocking", p);
             for (value, name, effect) in [
                 ("standard", "Standard", "Ads, trackers and pop-up windows."),
-                ("safer", "Safer", "Also 3D graphics and audio features that can identify you."),
-                ("safest", "Safest", "Also scripts. Pages show as plain text."),
+                ("safer", "Safer", "Also hides your graphics card and sound system from sites."),
+                ("safest", "Safest", "Also runs scripts a slower, safer way. Sites still work."),
+                ("text", "Text only", "No scripts. Pages show as plain text, and many do not work."),
             ] {
                 if option(ui, Kind::Radio, value == view.security, name, effect, p) {
                     out.push(format!("set_sec:{value}"));

@@ -191,11 +191,11 @@ fn test_google_html_templates_and_snippet_normalization() {
     assert_eq!((lw, lh), (1200.0, 700.0));
     assert_eq!((lx, ly), (17.0, 82.5));
 
-    // Scriptless Safest mode strips <script>
+    // The "Text only" level strips <script>
     let tree = RenderTree::from_html("https://example.com/", "<html><head><title>Safe</title><script>evil()</script></head><body><p>Hello</p></body></html>");
-    let safest_html = render_scriptless_page_html("https://example.com", &tree);
-    assert!(!safest_html.contains("evil()"));
-    assert!(safest_html.contains("set to Safest"));
+    let text_html = render_scriptless_page_html("https://example.com", &tree);
+    assert!(!text_html.contains("evil()"));
+    assert!(text_html.contains("set to Text only"));
 
     let welcome = render_welcome_html(false, "Safer", false);
     assert!(welcome.contains("beta 0.1"));

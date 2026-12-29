@@ -71,6 +71,10 @@ pub struct Tab {
     pub search: Option<Search>,
     /// The site whose cookies and storage the tab uses.
     pub container: String,
+    /// The tab that opened this one as a window of its page, which the two can talk through.
+    pub opener: Option<u64>,
+    /// The tab whose Tor circuit this one shares, if not its own.
+    pub circuit: Option<u64>,
     /// The browser's own rendering of the current website: a scriptless or reading view.
     pub html: Option<String>,
     /// The WebView has yet to be told to open the current address.
@@ -90,6 +94,8 @@ pub struct Tab {
     reached: bool,
     /// The address the WebView last reported.
     seen: String,
+    /// The WebView has not reported an address in this tab yet.
+    seen_nothing: bool,
 }
 
 impl Tab {
@@ -109,6 +115,8 @@ impl Tab {
             help: None,
             search: None,
             container: String::new(),
+            opener: None,
+            circuit: None,
             html: None,
             needs_load: true,
             needs_redraw: true,
@@ -120,7 +128,21 @@ impl Tab {
             answered: false,
             reached: false,
             seen: String::new(),
+            seen_nothing: true,
         }
+    }
+
+    /// A window that `opener`'s page opened, whose WebView is already on its way to `url`.
+    pub fn opened_by(opener: &Tab, id: u64, url: &str) -> Self {
+        // An empty window belongs to the page that opened it.
+        let url = if is_web_url(url) { url } else { opener.url() };
+        let mut tab = Self::new(id, opener.route, url, &host_of(url).unwrap_or_default());
+        tab.container = opener.container.clone();
+        tab.opener = Some(opener.id);
+        tab.circuit = Some(opener.circuit.unwrap_or(opener.id));
+        tab.loading = true;
+        tab.webview_sent();
+        tab
     }
 
     pub fn url(&self) -> &str {
@@ -164,6 +186,7 @@ impl Tab {
         }
         if self.is_website() {
             self.container = opensearch_guard::site_of(url);
+            self.circuit = None;
         }
         self.arrive();
     }
@@ -262,9 +285,13 @@ impl Tab {
         }
         if self.url() == url {
             self.reached = true;
+            self.seen_nothing = false;
             return false;
         }
-        let redirected = !self.settled && (!self.reached || self.entered.elapsed() < REDIRECT_WINDOW);
+        // A page often opens an empty window first and then sends it somewhere.
+        let first = self.opener.is_some() && self.seen_nothing;
+        self.seen_nothing = false;
+        let redirected = first || !self.settled && (!self.reached || self.entered.elapsed() < REDIRECT_WINDOW);
         self.reached = true;
         let title = host_of(url).unwrap_or_else(|| url.to_string());
         if redirected {
@@ -376,6 +403,23 @@ pub fn file_path(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_of_a_page_stays_with_its_opener() {
+        let mut shop = Tab::new(3, Route::Tor, HOME, "Home");
+        shop.go("https://shop.example/", "Shop");
+        let mut window = Tab::opened_by(&shop, 9, "about:blank");
+        assert_eq!((window.url(), window.circuit, window.opener), ("https://shop.example/", Some(3), Some(3)));
+        window.page_finished();
+        assert!(window.webview_at("https://pay.example/"));
+        assert!(window.url() == "https://pay.example/" && !window.can_go_back());
+        assert!(!window.needs_load, "loading it again would cut it off from its opener");
+        // A window of that window is still on the first one's circuit.
+        assert_eq!(Tab::opened_by(&window, 10, "https://bank.example/").circuit, Some(3));
+        window.go("https://other.example/", "Other");
+        assert_eq!(window.circuit, None);
+    }
+
 
     fn website(url: &str) -> Tab {
         let mut tab = Tab::new(1, Route::Direct, HOME, "New tab");

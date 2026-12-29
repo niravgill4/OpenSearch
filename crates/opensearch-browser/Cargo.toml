@@ -40,8 +40,8 @@ zstd = "0.14"
 wgpu = { version = "22", default-features = false, features = ["dx12"] }
 windows-sys.workspace = true
 # The versions wry uses, whose types it hands out.
-webview2-com = "0.33"
-windows = { version = "0.58", features = [
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
   "Foundation",
   "Security_Credentials_UI",
   "Win32_Globalization",
@@ -57,15 +57,16 @@ windows = { version = "0.58", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+windows-future = "0.3"
 rfd = { version = "0.15", default-features = false }
 
 # Lets the browser build on Linux, where winit needs a window system chosen.
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { workspace = true, features = ["x11"] }
 # WebViews on Linux are GTK widgets, whose events the window loop has to pass on.
-gtk = "0.18"
+gtk = "0.19"
 # The version wry uses, whose types it hands out.
-webkit2gtk = "2.0"
+webkit2gtk = "3"
 
 [dev-dependencies]
 wat = "1"
