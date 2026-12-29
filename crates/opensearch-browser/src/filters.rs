@@ -15,6 +15,15 @@ pub struct Filters {
 }
 
 impl Filters {
+    /// Uses the lists downloaded to `folder`, or the short built-in ones.
+    pub fn with_lists(folder: &std::path::Path) -> Self {
+        let filters = Self::new();
+        if let Some(blocker) = Self::blocker_from(folder) {
+            *filters.ads.write().unwrap() = blocker;
+        }
+        filters
+    }
+
     pub fn new() -> Self {
         Self {
             trackers: TrackerBlocker::with_builtin_rules(),

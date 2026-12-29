@@ -96,10 +96,11 @@ impl OpenSearchApp {
     /// The current page, when it is one of the browser's own.
     pub(crate) fn page_html(&self) -> String {
         let tab = self.tab();
+        if let Some(html) = &tab.html {
+            return html.clone();
+        }
         if tab.is_website() {
-            return tab.html.clone().unwrap_or_else(|| {
-                search_page::page_shell("Loading", r#"<p role="status">Loading…</p>"#)
-            });
+            return search_page::page_shell("Loading", r#"<p role="status">Loading…</p>"#);
         }
         if let Some(search) = &tab.search {
             return search_page::render_serp_html(&ResultsView {

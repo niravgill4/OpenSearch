@@ -162,6 +162,29 @@ fn ordinary_unclosed_formatting_is_not_cut_short() {
     assert!(sanitize_html(BASE, &html, ImagePolicy::Omit).contains("the end"));
 }
 
+/// The tokenizer compares each attribute with all the earlier ones of its tag.
+#[test]
+fn enormous_attribute_lists_are_bounded() {
+    let attributes: String = (0..150_000).map(|i| format!(" a{i}=1")).collect();
+    let one = format!("<p>kept</p><div{attributes}>x</div>");
+    let many = format!("<div{}>x</div>", &attributes[..80_000]).repeat(40);
+    for html in [one, many] {
+        let started = std::time::Instant::now();
+        let _ = extract_article(BASE, &html);
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    }
+}
+
+#[test]
+fn large_data_uris_and_scripts_do_not_truncate_the_page() {
+    let html = format!(
+        "<img src=\"data:image/png;base64,{}\"><script>{}</script><p>the end</p>",
+        "A".repeat(1 << 20),
+        "var a = 1; ".repeat(50_000)
+    );
+    assert!(sanitize_html(BASE, &html, ImagePolicy::Omit).contains("the end"));
+}
+
 #[test]
 fn text_after_many_scripts_and_comments_is_kept() {
     let html = format!("{}<p>the end</p>", "<script>a='<div>'</script><!-- <div> --><br><div></div>".repeat(5000));

@@ -168,3 +168,116 @@ fn offline_opens_nothing_and_changing_route_reopens_the_page() {
     app.command("go:https://www.google-analytics.com/");
     assert_eq!(app.tab().url(), "http://plain.example/a", "a tracker must not be opened");
 }
+
+#[test]
+fn every_page_of_the_browser_exists_and_its_buttons_do_something() {
+    let home = Home::new("pages");
+    let mut app = home.start();
+    let names = [
+        "memory", "bookmarks", "projects", "offline", "passwords", "aliases", "receipt", "leaks", "import",
+        "personas", "nearby", "settings", "sync", "recovery", "travel", "downloads", "site?site=example.com",
+    ];
+    for name in names {
+        app.open(&format!("opensearch://{name}"));
+        let page = app.page_html();
+        assert!(!page.contains("There is no such page"), "{name}");
+        assert_ne!(app.tab().title(), "Home", "{name} has no title");
+        let body = page.split("<main").nth(1).unwrap().split("</main>").next().unwrap();
+        for command in body.split("data-send=\"").skip(1).map(|rest| rest.split('"').next().unwrap()) {
+            let command = command.split(':').next().unwrap();
+            assert!(KNOWN.contains(&command) || FEATURES.contains(&format!("\"{command}\"")), "{name}: {command}");
+        }
+    }
+}
+
+const FEATURES: &str = concat!(
+    include_str!("features/accounts.rs"),
+    include_str!("features/bring.rs"),
+    include_str!("features/checks.rs"),
+    include_str!("features/devices.rs"),
+    include_str!("features/mod.rs"),
+    include_str!("features/offline.rs"),
+    include_str!("features/organise.rs"),
+    include_str!("features/preferences.rs"),
+    include_str!("features/proof.rs"),
+    include_str!("features/reading.rs"),
+);
+
+/// Commands `app.rs` handles itself.
+const KNOWN: [&str; 15] = [
+    "go", "open_vault", "back", "home", "remember_pages", "tor_default", "strict_sites", "set_sec", "letterbox",
+    "device_first", "web_search", "open_index", "vault_wipe", "search", "nav",
+];
+
+#[test]
+fn a_bookmark_a_project_and_a_rule_for_a_website_are_kept() {
+    let home = Home::new("organise");
+    let mut app = home.start();
+    app.open("https://a.example/page");
+    app.command("bookmark");
+    assert!(app.private.is_bookmarked("https://a.example/page"));
+    app.command("bookmark");
+    assert!(!app.private.is_bookmarked("https://a.example/page"));
+
+    app.command("project_new:Trip");
+    app.command(r#"project_add:{"name":"Trip","url":"https://a.example/","title":"A"}"#);
+    app.command(r#"project_notes:{"name":"Trip","notes":"Pack <warm> things"}"#);
+    let page = app.page_html();
+    assert!(page.contains("Pack &lt;warm&gt; things") && page.contains("https://a.example/"));
+
+    app.command("site_settings:https://shop.example/basket");
+    app.command("site_route:tor");
+    app.open("https://www.shop.example/");
+    assert_eq!(app.tab().route, Route::Tor, "a website set to Tor must not open directly");
+    app.open("https://a.example/");
+    assert_eq!(app.tab().route, Route::Tor, "a tab must not leave Tor by itself");
+}
+
+#[test]
+fn a_travel_copy_brings_the_vault_back() {
+    let home = Home::new("travel");
+    let mut app = home.start();
+    app.command("vault_submit:correct horse");
+    until(&mut app, "the vault", |app| app.vault.is_some() && !app.vault_busy);
+    app.private.bookmarks.add(opensearch_identity::bookmarks::Bookmark {
+        url: "https://a.example/".into(),
+        ..Default::default()
+    }).unwrap();
+    app.changed();
+    app.command(r#"travel_leave:{"passphrase":"a very long passphrase"}"#);
+    assert!(!app.paths.vault.exists() && app.vault.is_none());
+    let page = app.page_html();
+    let file = page.split("<code>").nth(1).unwrap().split("</code>").next().unwrap().to_string();
+    assert!(std::path::Path::new(&file).exists());
+
+    app.command(&format!(r#"travel_return:{}"#, serde_json::json!({"file": file, "passphrase": "wrong"})));
+    assert!(!app.paths.vault.exists());
+    app.command(&format!(r#"travel_return:{}"#, serde_json::json!({"file": file, "passphrase": "a very long passphrase"})));
+    app.command("vault_submit:correct horse");
+    until(&mut app, "the vault", |app| app.vault.is_some() && !app.vault_busy);
+    assert!(app.private.is_bookmarked("https://a.example/"));
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn a_recovery_code_opens_the_vault_without_the_passphrase() {
+    let home = Home::new("recovery");
+    let mut app = home.start();
+    app.command("vault_submit:correct horse");
+    until(&mut app, "the vault", |app| app.vault.is_some() && !app.vault_busy);
+    app.open("opensearch://recovery");
+    app.command(r#"recovery_make:{"passphrase":"correct horse","kind":"shares"}"#);
+    until(&mut app, "the codes", |app| app.page_html().contains("<code>"));
+    let page = app.page_html();
+    let codes: Vec<&str> = page.split("<code>").skip(1).map(|c| c.split("</code>").next().unwrap()).collect();
+    assert_eq!(codes.len(), 3);
+    app.lock_vault();
+    // As on another computer, where the vault's own key is missing.
+    std::fs::remove_file(&app.paths.device_key).unwrap();
+    app.device_secret = None;
+    app.command(&format!("recovery_use:{}", serde_json::json!({"codes": codes[0]})));
+    assert!(!app.vault_busy);
+    app.command(&format!("recovery_use:{}", serde_json::json!({"codes": format!("{}\n{}", codes[2], codes[0])})));
+    until(&mut app, "the vault", |app| app.vault.is_some() && !app.vault_busy);
+    assert!(app.vault.is_some(), "{}", app.status);
+}

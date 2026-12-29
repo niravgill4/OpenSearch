@@ -65,6 +65,7 @@ impl OpenSearchApp {
                 drop(current);
                 let newer = std::mem::replace(&mut self.private, private);
                 self.private.merge(newer);
+                self.filters.ads().read().unwrap().apply_settings(&self.private.ads);
                 self.vault = Some(Arc::new(Mutex::new(vault)));
                 if had_more {
                     self.save_soon_after_opening();
@@ -142,6 +143,7 @@ impl OpenSearchApp {
         self.take_changed();
         *self.library.write().unwrap_or_else(PoisonError::into_inner) = Library::new(embedder());
         self.private = PrivateData::default();
+        self.filters.ads().read().unwrap().apply_settings(&self.private.ads);
         for tab in &mut self.tabs {
             tab.search = None;
         }
@@ -163,7 +165,7 @@ impl OpenSearchApp {
         self.add_first_tab(route, HOME);
 
         let mut unfinished: Vec<PathBuf> = Vec::new();
-        for path in [&self.paths.device_key, &self.paths.vault, &with_new(&self.paths.vault)] {
+        for path in [&self.paths.device_key, &self.paths.vault, &with_new(&self.paths.vault), &self.paths.recovery()] {
             if destroy(path).is_err() {
                 unfinished.push(path.clone());
             }

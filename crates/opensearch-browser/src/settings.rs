@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use opensearch_guard::providers::Provider;
 use opensearch_net::SecurityLevel;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,8 @@ pub struct Settings {
     pub strict_sites: bool,
     /// The VPN's SOCKS5 proxy, as `host:port`. Empty when there is none.
     pub vpn_proxy: String,
+    /// Where web searches go.
+    pub web_sources: Vec<Provider>,
     pub personas: Vec<String>,
     /// Ask for Windows Hello before a saved password is used.
     pub confirm_person: bool,
@@ -37,6 +40,7 @@ impl Default for Settings {
             remember_pages: false,
             strict_sites: false,
             vpn_proxy: String::new(),
+            web_sources: vec![Provider::DuckDuckGo],
             personas: Vec::new(),
             confirm_person: false,
         }

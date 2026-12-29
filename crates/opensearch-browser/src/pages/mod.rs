@@ -4,10 +4,13 @@
 
 pub mod accounts;
 pub mod bring;
+pub mod checks;
+pub mod devices;
 pub mod erased;
 pub mod memory;
 pub mod offline;
 pub mod organise;
+pub mod preferences;
 pub mod problem;
 pub mod proof;
 

@@ -3,8 +3,11 @@
 
 mod accounts;
 mod bring;
+mod checks;
+mod devices;
 mod offline;
 mod organise;
+mod preferences;
 mod proof;
 mod reading;
 
@@ -12,6 +15,9 @@ use std::path::PathBuf;
 
 use crate::app::OpenSearchApp;
 
+pub(crate) use checks::{Check, Download};
+pub(crate) use devices::Syncing;
+pub(crate) use preferences::{source_address, SOURCES};
 pub(crate) use proof::{record_connection, source_name, Records, RECORDS_KEPT};
 
 impl OpenSearchApp {
@@ -23,6 +29,9 @@ impl OpenSearchApp {
             || self.accounts_command(name, value)
             || self.bring_command(name, value)
             || self.offline_command(name, value)
+            || self.devices_command(name, value)
+            || self.preferences_command(name, value)
+            || self.checks_command(name, value)
             || self.choose_file(name, value)
     }
 
@@ -34,6 +43,9 @@ impl OpenSearchApp {
             .or_else(|| self.accounts_page(name))
             .or_else(|| self.bring_page(name))
             .or_else(|| self.offline_page(name))
+            .or_else(|| self.devices_page(name))
+            .or_else(|| self.preferences_page(name))
+            .or_else(|| self.checks_page(name))
     }
 
     /// Shows the system's window for choosing a file, then runs `command:its location`.
@@ -100,10 +112,6 @@ impl Form {
 
     pub fn text(&self, field: &str) -> &str {
         self.0.get(field).and_then(|v| v.as_str()).unwrap_or_default()
-    }
-
-    pub fn is_on(&self, field: &str) -> bool {
-        self.0.get(field).and_then(|v| v.as_bool()).unwrap_or_default()
     }
 }
 

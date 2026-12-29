@@ -5,7 +5,7 @@ pub mod kdf;
 pub mod memory;
 pub mod page_store;
 
-pub use dpapi::load_or_create_device_secret;
+pub use dpapi::{load_or_create_device_secret, store_device_secret};
 
 pub use error::VaultError;
 pub use hybrid_kem::{HybridCiphertext, HybridKeypair, HybridPublicKey, HybridSecretKey};

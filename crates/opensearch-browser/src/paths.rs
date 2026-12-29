@@ -12,6 +12,8 @@ pub struct Paths {
     pub onboarded: PathBuf,
     pub personas: PathBuf,
     pub filters: PathBuf,
+    /// The persona this installation belongs to. Empty for the main one.
+    pub persona: String,
 }
 
 const VAULT: &str = "opensearch.osvault";
@@ -27,7 +29,13 @@ impl Paths {
             onboarded: folder.join(ONBOARDED),
             personas: folder.join("personas"),
             filters: folder.join("filters"),
+            persona: std::env::var("OPENSEARCH_PERSONA").unwrap_or_default(),
         }
+    }
+
+    /// The recovery kit, which lies beside the vault so that both are copied together.
+    pub fn recovery(&self) -> PathBuf {
+        self.vault.with_file_name("opensearch.recovery")
     }
 
     /// The user's own data folder. `OPENSEARCH_DATA` overrides it, for a portable copy or a test.
@@ -82,12 +90,17 @@ fn adopt(old: &Path, new: &Path) -> bool {
     true
 }
 
+/// The user's downloads folder, or their home folder if they have none.
+pub fn downloads_folder() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let home = home.map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    Some(home.join("Downloads")).filter(|f| f.is_dir()).unwrap_or(home)
+}
+
 /// Writes a new file in the user's downloads folder, never over one that is there.
 pub fn save_new(name: &str, contents: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-    let home = home.map(PathBuf::from).ok_or(std::io::ErrorKind::NotFound)?;
-    let folder = Some(home.join("Downloads")).filter(|f| f.is_dir()).unwrap_or(home);
+    let folder = downloads_folder();
     let (stem, ending) = name.rsplit_once('.').unwrap_or((name, "txt"));
     for number in 1..1000 {
         let number = if number == 1 { String::new() } else { format!(" ({number})") };

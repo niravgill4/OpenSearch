@@ -56,16 +56,32 @@ function Expect([string]$pattern, [string]$what) {
 }
 $script:failures = @()
 
+# Connections of the browser and everything it started, other than those within this computer.
+function Outside {
+  $all = Get-CimInstance Win32_Process
+  $ids = @($script:app.Id)
+  do { $before = $ids.Count; $ids = @($ids + ($all | Where-Object { $ids -contains $_.ParentProcessId }).ProcessId | Where-Object { $_ } | Sort-Object -Unique) } while ($ids.Count -gt $before)
+  Get-NetTCPConnection -ErrorAction SilentlyContinue |
+    Where-Object { $ids -contains $_.OwningProcess -and $_.RemoteAddress -notin '127.0.0.1', '::1', '0.0.0.0', '::' } |
+    ForEach-Object { "$($_.RemoteAddress):$($_.RemotePort) by $((Get-Process -Id $_.OwningProcess).ProcessName)" }
+}
+
 Start-Browser; Shot 'home'
+$early = @(Outside)
+if ($early) { $failures += "it contacted $($early -join ', ') before anything was opened" } else { Write-Host 'ok   nothing is contacted before the user asks' }
 Go 'https://example.com/'; Shot 'website'; Expect 'Example Domain' 'a website opens'
 Go 'https://www.rust-lang.org/' 10; Shot 'second-website'; Expect 'Rust' 'a second website opens'
 Send '%{LEFT}' 5; Shot 'back'; Expect 'Example Domain' 'Alt+Left goes back while a page has the keyboard'
+$direct = @(Outside | Where-Object { $_ -match 'msedgewebview2' })
+if ($direct) { $failures += "pages went round the proxy to $($direct -join ', ')" } else { Write-Host 'ok   pages connect only through the proxy' }
 Send '^t' 3; Shot 'new-tab'; Expect 'Home' 'Ctrl+T opens a tab'
 Go 'opensearch://index' 2
 Send '{TAB}' 0.2
 Go 'weather in dover' 8; Shot 'search'; Expect 'dover' 'a search opens'
 Send '^{TAB}' 3; Shot 'other-tab'; Expect 'Example Domain' 'Ctrl+Tab returns to the first tab'
 Go 'opensearch://vault' 3; Shot 'vault'; Expect 'Vault' 'the vault page opens'
+
+foreach ($page in 'settings', 'passwords', 'memory', 'receipt', 'leaks', 'offline', 'import', 'nearby', 'personas') { Go "opensearch://$page" 1.5; Shot $page }
 
 $sessions = Join-Path $env:TEMP 'opensearch_session_*'
 if (-not (Test-Path $sessions)) { $failures += 'no session folder was found while running' }

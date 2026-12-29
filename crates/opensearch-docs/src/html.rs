@@ -18,6 +18,9 @@ const MAX_HTML_BYTES: usize = 5 << 20;
 const MAX_DEPTH: usize = 2000;
 const MAX_FORMATTING: usize = 64;
 const MAX_REOPENED: usize = 1_000_000;
+/// The tokenizer is quadratic in the attributes of one tag.
+const MAX_SEPARATORS_IN_TOKEN: usize = 15_000;
+const MAX_ATTRIBUTE_COMPARISONS: usize = 250_000_000;
 const FORMATTING: &[&str] = &[
     "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
 ];
@@ -62,6 +65,8 @@ struct Depth {
     total: usize,
     foreign: usize,
     formatting: Formatting,
+    tokens: usize,
+    comparisons: usize,
 }
 
 /// The parser's list of unclosed formatting elements. It re-creates them in each
@@ -107,11 +112,12 @@ impl Formatting {
 
 impl Depth {
     fn is_excessive(&self) -> bool {
-        self.total > MAX_DEPTH || self.formatting.is_excessive()
+        self.total > MAX_DEPTH || self.comparisons > MAX_ATTRIBUTE_COMPARISONS || self.formatting.is_excessive()
     }
 
     fn tag(&mut self, tag: &Tag) -> TokenSinkResult<()> {
         let name: &str = &tag.name;
+        self.comparisons = self.comparisons.saturating_add(tag.attrs.len().saturating_mul(tag.attrs.len()));
         self.formatting.tag(name, tag);
         if VOID.contains(&name) || IMPLIED.contains(&name) || FORMATTING.contains(&name) {
             return TokenSinkResult::Continue;
@@ -146,6 +152,9 @@ impl TokenSink for Depth {
     type Handle = ();
 
     fn process_token(&mut self, token: Token, _line: u64) -> TokenSinkResult<()> {
+        if !matches!(token, Token::ParseError(_)) {
+            self.tokens += 1;
+        }
         match token {
             Token::TagToken(tag) => self.tag(&tag),
             _ => TokenSinkResult::Continue,
@@ -153,16 +162,27 @@ impl TokenSink for Depth {
     }
 }
 
+/// Every further attribute needs one of these before it.
+fn separator_runs(text: &str) -> usize {
+    let separates = |b: u8| b.is_ascii_whitespace() || matches!(b, b'/' | b'"' | b'\'');
+    let bytes = text.as_bytes();
+    let starts = bytes.windows(2).filter(|w| !separates(w[0]) && separates(w[1])).count();
+    starts + bytes.first().map_or(0, |&b| usize::from(separates(b)))
+}
+
 /// How much of `html` can be parsed before the tree grows out of proportion.
 fn depth_cutoff(html: &str) -> usize {
     let mut tokenizer = Tokenizer::new(Depth::default(), Default::default());
     let mut queue = BufferQueue::default();
-    let mut at = 0;
+    let (mut at, mut pending) = (0, 0);
     while at < html.len() {
         let chunk = truncate_bytes(&html[at..], 1024);
+        let tokens = tokenizer.sink.tokens;
         queue.push_back(StrTendril::from_slice(chunk));
         let _ = tokenizer.feed(&mut queue);
-        if tokenizer.sink.is_excessive() {
+        // Nothing comes out while the tokenizer is inside one long tag.
+        pending = if tokenizer.sink.tokens == tokens { pending + separator_runs(chunk) } else { 0 };
+        if pending > MAX_SEPARATORS_IN_TOKEN || tokenizer.sink.is_excessive() {
             return at;
         }
         at += chunk.len();

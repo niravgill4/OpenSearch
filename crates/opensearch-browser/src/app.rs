@@ -28,7 +28,7 @@ use crate::ipc_guard::{new_token, open_message};
 use crate::library::Library;
 use crate::pages;
 use crate::paths::{new_session_folder, Paths};
-use crate::features::{record_connection, source_name, Records, RECORDS_KEPT};
+use crate::features::{record_connection, Check, Download, source_name, Records, RECORDS_KEPT};
 use crate::private_data::PrivateData;
 use crate::settings::Settings;
 use crate::tabs::{self, host_of, is_web_url, Route, Tab, Typed, HOME};
@@ -112,6 +112,8 @@ pub struct OpenSearchApp {
     pub(crate) vault_epoch: u64,
     /// After erasing everything: the files that could not be deleted.
     pub(crate) wipe_result: Option<Vec<PathBuf>>,
+    pub(crate) leaks: Vec<Check>,
+    pub(crate) downloads: Vec<Download>,
     changed_at: Option<Instant>,
     questions: Vec<Question>,
 
@@ -139,7 +141,7 @@ impl OpenSearchApp {
         let settings = Settings::load(&paths.settings);
         let session_folder = new_session_folder();
 
-        let filters = Arc::new(Filters::new());
+        let filters = Arc::new(Filters::with_lists(&paths.filters));
         let offline = Arc::new(AtomicBool::new(false));
         let records: Records = Arc::new(ReceiptLog::new(RECORDS_KEPT));
         let (connection_tx, connections) = mpsc::channel();
@@ -207,6 +209,8 @@ impl OpenSearchApp {
             vault_busy: false,
             vault_epoch: 0,
             wipe_result: None,
+            leaks: Vec::new(),
+            downloads: Vec::new(),
             changed_at: None,
             questions: Vec::new(),
             crawl_address: String::new(),
@@ -339,6 +343,7 @@ impl OpenSearchApp {
             self.tab_mut().error = Some(format!("{host} is a known tracker or advertiser, so it was not opened."));
             return;
         }
+        self.use_route_for(&url);
         self.tab_mut().go(&url, &host);
         self.arrived();
     }
@@ -671,9 +676,11 @@ impl OpenSearchApp {
             WebEvent::Finished { tab } => {
                 if let Some(state) = self.tab_by_id(tab).filter(|t| t.is_website()) {
                     state.page_finished();
+                    self.tidy(tab);
                     self.visited(tab);
                 }
             }
+            WebEvent::Downloaded { url, path, success } => self.downloaded(url, path, success),
             WebEvent::Title { tab, title } => {
                 if let Some(tab) = self.tab_by_id(tab).filter(|t| t.is_website()) {
                     tab.set_title(&title);
@@ -695,6 +702,19 @@ impl OpenSearchApp {
                 self.permission_asked(tab, &url, permission, answer);
             }
             WebEvent::Stopped { tab, url, reason } => self.stopped(tab, &url, reason),
+        }
+    }
+
+    /// Hides the empty places that blocked ads leave.
+    fn tidy(&mut self, id: u64) {
+        let Some(css) = self.tab_by_id(id).map(|t| t.url().to_string()).map(|url| self.filters.tidying_css(&url)) else {
+            return;
+        };
+        if let (false, Some(webview)) = (css.is_empty(), self.webviews.get(id, Pane::Web)) {
+            let css = serde_json::Value::from(css);
+            let _ = webview.evaluate_script(&format!(
+                "(() => {{ const s = new CSSStyleSheet(); s.replaceSync({css}); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }})()"
+            ));
         }
     }
 
@@ -981,6 +1001,8 @@ impl OpenSearchApp {
     /// Closes every website and forgets this run's cookies and connections.
     pub(crate) fn forget_session(&mut self) -> Vec<PathBuf> {
         self.clients.clear();
+        self.records.clear();
+        self.downloads.clear();
         self.insecure_hosts.lock().unwrap().clear();
         self.webviews.clear()
     }
@@ -1023,6 +1045,15 @@ fn page_title(url: &str) -> &'static str {
         "saved" => "Saved page",
         "archive" => "Archive",
         "pack" => "Topic pack",
+        "settings" => "Settings",
+        "site" => "Website settings",
+        "leaks" => "Leak check",
+        "downloads" => "Downloads",
+        "nearby" => "Nearby devices",
+        "sync" => "Keep devices in step",
+        "recovery" => "Recovery",
+        "travel" => "Travel",
+        "personas" => "Personas",
         "receipt" => "Privacy receipt",
         "versions" => "Earlier versions",
         "index" => "Library",
