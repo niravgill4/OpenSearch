@@ -1,56 +1,44 @@
-//! Application state and behaviour: navigation, search, vault, tab WebViews and the string
-//! commands that internal pages and the window chrome send. Drawing lives in `chrome.rs`.
+//! Application state and behaviour. The window (`chrome.rs`) and the browser's own pages act
+//! only through the string commands handled in [`OpenSearchApp::command`].
+//!
+//! Slow work runs on other threads and hands back a [`Job`], which the window's thread runs at
+//! the start of the next frame. Nothing here waits for the network or the disk.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
-use opensearch_ai::{
-    hybrid_search_rrf, synthesize_extractive_overview, AiOverview, Embedder, LocalHashEmbedder,
-    Sq8VectorIndex,
-};
-use opensearch_crawler::{ingest_local_dir, AsyncCrawler, ContentDeduplicator, CrawlConfig};
-use opensearch_index::{DocumentInput, InvertedIndex};
-use opensearch_ipc::TabRoutingMode;
+use opensearch_crawler::FetchedPage;
+use opensearch_ai::{Embedder, LocalHashEmbedder};
 use opensearch_net::{
-    DohResolver, EmbeddedTorProxy, FingerprintShield, IsolatedListener, IsolationPartition, RoutingPolicy,
-    SecurityLevel, ShieldedClient, ShieldedSocksProxy, TorStatus, TrackerBlocker,
+    ConnectionEvent, Outcome, Dial, DohResolver, EmbeddedTorProxy, Gate, IsolationPartition, RoutingPolicy, SecurityLevel,
+    ShieldedClient, ShieldedSocksProxy, TorStatus,
 };
-use opensearch_ranker::{Ranker, SearchResponse, SearchResult};
-use opensearch_vault::{load_or_create_device_secret, Argon2Params, LockedKey, Vault};
-use scraper::{Html, Selector};
-use wry::{ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView, WebViewBuilder};
+use opensearch_vault::{load_or_create_device_secret, LockedKey, Vault};
 
-use crate::broker::BrowserBroker;
+use crate::filters::Filters;
 use crate::ipc_guard::{new_token, open_message};
-use crate::renderer::RenderTree;
-#[cfg(windows)]
-use crate::webview_args::browser_args;
-use crate::search_page::{normalize_snippet, render_scriptless_page_html, ImageResult};
+use crate::library::Library;
+use crate::pages;
+use crate::paths::{new_session_folder, Paths};
+use crate::private_data::{PrivateData, Visit};
+use crate::settings::Settings;
+use crate::tabs::{self, host_of, is_web_url, Route, Tab, Typed, HOME};
+use crate::webviews::{ContainerKey, NavigationRules, Pane, Port, Stop, WebEvent, WebViews};
 
-pub(crate) struct TabWebView {
-    pub(crate) webview: WebView,
-    pub(crate) _web_context: WebContext,
-    pub(crate) data_dir: PathBuf,
-    pub(crate) rendered_state_key: String,
-    pub(crate) security_level: SecurityLevel,
-    pub(crate) routing: TabRoutingMode,
-    /// The tab's own Tor port, closed with the tab.
-    pub(crate) _tor_port: Option<IsolatedListener>,
-}
+/// Work to do on the window's thread when something slow has finished.
+pub type Job = Box<dyn FnOnce(&mut OpenSearchApp) + Send>;
 
-impl Drop for TabWebView {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.data_dir);
-    }
-}
+/// How long after a change the vault is written.
+const SAVE_AFTER: Duration = Duration::from_secs(45);
+const HISTORY_KEPT: usize = 20_000;
 
-/// Snaps external viewport dimensions to 200x100px Tor-Browser-style letterboxing buckets
-/// centered inside the available area so exact monitor/window sizes are not leaked.
+/// Snaps a website's area to steps of 200 by 100 pixels, centred, so that sites do not learn the
+/// exact size of the window.
 pub fn letterbox_bounds(
     min_x: f32,
     min_y: f32,
@@ -70,1399 +58,809 @@ pub fn letterbox_bounds(
     (x as f64, y as f64, snapped_w as f64, snapped_h as f64)
 }
 
-/// GPU-accelerated (`wgpu` + `egui`) Chrome-style browser shell with Path A hardening:
-/// - Per-tab isolated `WebContext` (cookies/cache wiped when tab closes)
-/// - `SecurityLevel` slider (`Standard` / `Safer` / `Safest` scriptless mode)
-/// - 200x100px Tor-style viewport letterboxing
-/// - In-process `DoH + TrackerBlocker` & `arti` Tor SOCKS5 proxies
-/// - DPAPI hardware-bound `.osvault` encryption + ephemeral session wipe on exit
 pub struct OpenSearchApp {
-    pub(crate) broker: BrowserBroker,
     pub(crate) runtime: tokio::runtime::Runtime,
+    pub(crate) ctx: Option<egui::Context>,
+    job_tx: Sender<Job>,
+    job_rx: Receiver<Job>,
+    web_events: Receiver<WebEvent>,
+    connections: Receiver<ConnectionEvent>,
+    ipc_token: String,
+
+    pub(crate) paths: Paths,
+    session_folder: PathBuf,
+    pub(crate) settings: Settings,
+    pub(crate) tabs: Vec<Tab>,
+    pub(crate) active: usize,
+    next_tab: u64,
+    pub(crate) webviews: WebViews,
+
     pub(crate) direct_proxy: Option<ShieldedSocksProxy>,
     pub(crate) tor_proxy: Option<EmbeddedTorProxy>,
-    pub(crate) blocker: Arc<TrackerBlocker>,
-    pub(crate) cached_clients: HashMap<String, ShieldedClient>,
-    pub(crate) embedder: LocalHashEmbedder,
-    pub(crate) vec_index: Sq8VectorIndex,
-    pub(crate) dedup: ContentDeduplicator,
-    pub(crate) session_dir: PathBuf,
-    pub(crate) tab_webviews: HashMap<u64, TabWebView>,
-    pub(crate) ipc_token: String,
-    pub(crate) webviews_built: u64,
-    pub(crate) wipe_armed: bool,
-    pub(crate) ipc_tx: Sender<String>,
-    pub(crate) ipc_rx: Receiver<String>,
-    pub(crate) vault_path: PathBuf,
-    pub(crate) device_key_path: PathBuf,
+    pub(crate) offline: Arc<AtomicBool>,
+    strict_sites: Arc<AtomicBool>,
+    insecure_hosts: Arc<Mutex<HashSet<String>>>,
+    pub(crate) filters: Arc<Filters>,
+    clients: HashMap<String, ShieldedClient>,
+
+    pub(crate) library: Arc<RwLock<Library>>,
+    /// How many documents the library holds, counted once per frame at most.
+    pub(crate) saved: usize,
+    pub(crate) private: PrivateData,
     pub(crate) device_secret: Option<LockedKey>,
-    pub(crate) vault_passphrase: String,
-    pub(crate) vault_unlocked: bool,
-    pub(crate) show_vault_panel: bool,
-    pub(crate) omnibox: String,
-    pub(crate) folder_input: String,
-    pub(crate) crawl_url_input: String,
-    pub(crate) show_index_panel: bool,
-    pub(crate) show_privacy_panel: bool,
-    pub(crate) web_fallback_enabled: bool,
-    pub(crate) tor_default: bool,
-    pub(crate) security_level: SecurityLevel,
-    pub(crate) letterbox_enabled: bool,
-    pub(crate) offline_lock: Arc<AtomicBool>,
-    pub(crate) last_serp: Option<SearchResponse>,
-    pub(crate) last_images: Vec<ImageResult>,
-    pub(crate) images_loaded_for: String,
-    pub(crate) ddg_next_form: Option<Vec<(String, String)>>,
-    pub(crate) last_overview: Option<AiOverview>,
-    pub(crate) serp_tab: String,
-    pub(crate) serp_page: usize,
-    pub(crate) bg_search_tx: Sender<BgSearchPayload>,
-    pub(crate) bg_search_rx: Receiver<BgSearchPayload>,
-    pub(crate) search_seq: u64,
-    pub(crate) bg_search_pending: bool,
-    pub(crate) bg_img_tx: Sender<(u64, String, Vec<ImageResult>)>,
-    pub(crate) bg_img_rx: Receiver<(u64, String, Vec<ImageResult>)>,
-    pub(crate) img_seq: u64,
-    pub(crate) bg_img_pending: bool,
-    pub(crate) onboard_marker_path: PathBuf,
-    pub(crate) panel_notice: Option<String>,
-    pub(crate) safest_html_cache: HashMap<String, String>,
-    pub(crate) ui_error: Option<String>,
-    pub(crate) status_line: String,
+    /// The open vault. It holds derived keys only, so the passphrase itself is not kept.
+    pub(crate) vault: Option<Arc<Mutex<Vault>>>,
+    pub(crate) vault_busy: bool,
+    /// Goes up when everything is locked or erased, so that work begun before is dropped.
+    pub(crate) vault_epoch: u64,
+    /// After erasing everything: the files that could not be deleted.
+    pub(crate) wipe_result: Option<Vec<PathBuf>>,
+    changed_at: Option<Instant>,
+
+    /// The last addresses typed on the library page, offered again.
+    pub(crate) crawl_address: String,
+    pub(crate) folder: String,
+    pub(crate) status: String,
     pub(crate) theme_applied: bool,
-    pub(crate) render_rev: u64,
 }
 
-pub(crate) struct BgSearchPayload {
-    seq: u64,
-    query: String,
-    hits: Result<(Vec<SearchResult>, Option<Vec<(String, String)>>), String>,
+impl Default for OpenSearchApp {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl OpenSearchApp {
-    pub fn new(index: Arc<RwLock<InvertedIndex>>) -> Self {
-        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let blocker = Arc::new(TrackerBlocker::with_builtin_rules());
-        let offline_lock = Arc::new(AtomicBool::new(false));
-        let doh = Arc::new(
-            DohResolver::new("https://1.1.1.1/dns-query").expect("DoH resolver init"),
-        );
+    pub fn new() -> Self {
+        let runtime = tokio::runtime::Runtime::new().expect("the system can start threads");
+        let paths = Paths::locate();
+        let settings = Settings::load(&paths.settings);
+        let session_folder = new_session_folder();
 
-        let doh_warm = Arc::clone(&doh);
-        runtime.spawn(async move {
-            doh_warm.warm_up().await;
+        let filters = Arc::new(Filters::new());
+        let offline = Arc::new(AtomicBool::new(false));
+        let (connection_tx, connections) = mpsc::channel();
+        let connection_tx = Mutex::new(connection_tx);
+        let mut gate = Gate::new(Arc::clone(&filters) as _, Arc::clone(&offline));
+        gate.sink = Some(Arc::new(move |event| {
+            let _ = connection_tx.lock().unwrap().send(event);
+        }));
+        let doh = DohResolver::new("https://1.1.1.1/dns-query")
+            .map(|doh| doh.with_fallback("https://9.9.9.9/dns-query"));
+        let direct_proxy = doh.ok().and_then(|doh| {
+            ShieldedSocksProxy::start(runtime.handle(), gate.clone(), Arc::new(doh)).ok()
         });
+        let tor_proxy = EmbeddedTorProxy::start(runtime.handle(), gate).ok();
 
-        let direct_proxy =
-            ShieldedSocksProxy::start(runtime.handle(), Arc::clone(&blocker), doh, Arc::clone(&offline_lock))
-                .ok();
-        let tor_proxy = EmbeddedTorProxy::start(
-            runtime.handle(),
-            Arc::clone(&blocker),
-            Arc::clone(&offline_lock),
-        )
-        .ok();
-        let tor_addr = tor_proxy
-            .as_ref()
-            .map(|p| p.socks5_addr())
-            .unwrap_or_else(|| "127.0.0.1:9050".to_string());
+        let strict_sites = Arc::new(AtomicBool::new(settings.strict_sites));
+        let insecure_hosts = Arc::default();
+        let (event_tx, web_events) = mpsc::channel();
+        let webviews = WebViews::new(
+            session_folder.clone(),
+            event_tx,
+            NavigationRules {
+                offline: Arc::clone(&offline),
+                strict_sites: Arc::clone(&strict_sites),
+                filters: Arc::clone(&filters),
+                insecure_hosts: Arc::clone(&insecure_hosts),
+            },
+        );
+        let (job_tx, job_rx) = mpsc::channel();
+        let first_page = if paths.onboarded.exists() { HOME } else { "opensearch://welcome" };
 
-        let mut broker = BrowserBroker::new(index, tor_addr);
-        let embedder = LocalHashEmbedder::default();
-        let vec_index = Sq8VectorIndex::new(embedder.dim());
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let vault_path = cwd.join("opensearch.osvault");
-        let device_key_path = cwd.join("opensearch.device.key");
-        let onboard_marker_path = cwd.join(".opensearch.onboarded");
-        let device_secret = load_or_create_device_secret(&device_key_path).ok();
-        let session_dir =
-            std::env::temp_dir().join(format!("opensearch_session_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&session_dir);
-        let (ipc_tx, ipc_rx) = mpsc::channel();
-        let (bg_search_tx, bg_search_rx) = mpsc::channel();
-        let (bg_img_tx, bg_img_rx) = mpsc::channel();
-
-        let first_run = !onboard_marker_path.exists();
-        let initial_omnibox = if first_run {
-            if let Some(tab) = broker.tabs.first_mut() {
-                tab.url = "opensearch://welcome".to_string();
-                tab.title = "Welcome (Beta)".to_string();
-            }
-            "opensearch://welcome".to_string()
-        } else {
-            String::new()
-        };
-
-        Self {
-            broker,
-            runtime,
+        let mut app = Self {
+            ctx: None,
+            job_tx,
+            job_rx,
+            web_events,
+            connections,
+            ipc_token: new_token(),
+            device_secret: load_or_create_device_secret(&paths.device_key).ok(),
+            paths,
+            session_folder,
+            tabs: Vec::new(),
+            active: 0,
+            next_tab: 1,
+            webviews,
             direct_proxy,
             tor_proxy,
-            blocker,
-            cached_clients: HashMap::new(),
-            embedder,
-            vec_index,
-            dedup: ContentDeduplicator::new(3),
-            session_dir,
-            tab_webviews: HashMap::new(),
-            ipc_token: new_token(),
-            webviews_built: 0,
-            wipe_armed: false,
-            ipc_tx,
-            ipc_rx,
-            vault_path,
-            device_key_path,
-            device_secret,
-            vault_passphrase: String::new(),
-            vault_unlocked: false,
-            show_vault_panel: false,
-            omnibox: initial_omnibox,
-            folder_input: cwd.display().to_string(),
-            crawl_url_input: "https://en.wikipedia.org/wiki/Rust_(programming_language)".to_string(),
-            show_index_panel: false,
-            show_privacy_panel: false,
-            web_fallback_enabled: true,
-            tor_default: false,
-            security_level: SecurityLevel::Safer,
-            letterbox_enabled: true,
-            offline_lock,
-            last_serp: None,
-            last_images: Vec::new(),
-            images_loaded_for: String::new(),
-            ddg_next_form: None,
-            last_overview: None,
-            serp_tab: "all".to_string(),
-            serp_page: 1,
-            bg_search_tx,
-            bg_search_rx,
-            search_seq: 0,
-            bg_search_pending: false,
-            bg_img_tx,
-            bg_img_rx,
-            img_seq: 0,
-            bg_img_pending: false,
-            onboard_marker_path,
-            panel_notice: None,
-            safest_html_cache: HashMap::new(),
-            ui_error: None,
-            status_line: "Shielded (Per-Tab Isolation + DoH + Subresource Block)".to_string(),
+            offline,
+            strict_sites,
+            insecure_hosts,
+            filters,
+            clients: HashMap::new(),
+            library: Arc::new(RwLock::new(Library::new(embedder()))),
+            saved: 0,
+            private: PrivateData::default(),
+            vault: None,
+            vault_busy: false,
+            vault_epoch: 0,
+            wipe_result: None,
+            changed_at: None,
+            crawl_address: String::new(),
+            folder: String::new(),
+            status: String::new(),
             theme_applied: false,
-            render_rev: 1,
-        }
-    }
-
-    pub(crate) fn bump_rev(&mut self) {
-        self.render_rev = self.render_rev.wrapping_add(1);
-    }
-
-    pub(crate) fn is_offline_locked(&self) -> bool {
-        self.offline_lock.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn push_history(&mut self, url: &str, title: &str) {
-        if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
-            if tab.url != url {
-                tab.history.truncate(tab.history_pos + 1);
-                tab.history.push(url.to_string());
-                tab.history_pos = tab.history.len() - 1;
-            }
-            tab.url = url.to_string();
-            tab.title = title.to_string();
-        }
-    }
-
-    pub(crate) fn go_home(&mut self) {
-        self.last_serp = None;
-        self.last_images.clear();
-        self.last_overview = None;
-        self.ddg_next_form = None;
-        self.ui_error = None;
-        self.omnibox.clear();
-        if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
-            tab.rendered = None;
-        }
-        self.push_history("opensearch://home", "New Tab");
-        self.bump_rev();
-    }
-
-    pub(crate) fn go_welcome(&mut self) {
-        self.last_serp = None;
-        self.last_overview = None;
-        self.ui_error = None;
-        self.omnibox = "opensearch://welcome".to_string();
-        self.push_history("opensearch://welcome", "Welcome (Beta)");
-        self.bump_rev();
-    }
-
-    pub(crate) fn go_vault(&mut self) {
-        self.last_serp = None;
-        self.last_overview = None;
-        self.panel_notice = None;
-        self.omnibox = "opensearch://vault".to_string();
-        self.push_history("opensearch://vault", "Encrypted Vault");
-        self.bump_rev();
-    }
-
-    pub(crate) fn go_index(&mut self) {
-        self.last_serp = None;
-        self.last_overview = None;
-        self.panel_notice = None;
-        self.omnibox = "opensearch://index".to_string();
-        self.push_history("opensearch://index", "Index Library");
-        self.bump_rev();
-    }
-
-    pub(crate) fn navigate_back(&mut self) {
-        let target = {
-            let tab = &mut self.broker.tabs[self.broker.active_tab];
-            if tab.history_pos == 0 {
-                return;
-            }
-            tab.history_pos -= 1;
-            tab.history[tab.history_pos].clone()
+            settings,
+            runtime,
         };
-        self.restore_url(&target);
+        let route = app.default_route();
+        app.add_first_tab(route, first_page);
+        app
     }
 
-    pub(crate) fn navigate_forward(&mut self) {
-        let target = {
-            let tab = &mut self.broker.tabs[self.broker.active_tab];
-            if tab.history_pos + 1 >= tab.history.len() {
-                return;
-            }
-            tab.history_pos += 1;
-            tab.history[tab.history_pos].clone()
-        };
-        self.restore_url(&target);
+    pub(crate) fn add_first_tab(&mut self, route: Route, url: &str) {
+        if route == Route::Tor {
+            self.wake_tor();
+        }
+        self.tabs.push(Tab::new(self.next_tab, route, url, page_title(url)));
+        self.next_tab += 1;
     }
 
-    pub(crate) fn restore_url(&mut self, url: &str) {
-        if url == "opensearch://welcome" {
-            self.last_serp = None;
-            self.last_overview = None;
-            self.omnibox = "opensearch://welcome".to_string();
-            if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
-                tab.url = url.to_string();
-                tab.title = "Welcome (Beta)".to_string();
-            }
-            self.bump_rev();
-        } else if url == "opensearch://vault" {
-            self.last_serp = None;
-            self.last_overview = None;
-            self.omnibox = "opensearch://vault".to_string();
-            if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
-                tab.url = url.to_string();
-                tab.title = "Encrypted Vault".to_string();
-            }
-            self.bump_rev();
-        } else if url == "opensearch://index" {
-            self.last_serp = None;
-            self.last_overview = None;
-            self.omnibox = "opensearch://index".to_string();
-            if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
-                tab.url = url.to_string();
-                tab.title = "Index Library".to_string();
-            }
-            self.bump_rev();
-        } else if url == "opensearch://home" {
-            self.last_serp = None;
-            self.last_overview = None;
-            self.omnibox.clear();
-            if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
-                tab.url = url.to_string();
-                tab.title = "New Tab".to_string();
-            }
-            self.bump_rev();
-        } else if let Some(q) = url.strip_prefix("opensearch://search?q=") {
-            self.run_search_internal(q, false);
-        } else {
-            self.open_url_internal(url, false);
+    // Tabs
+
+    pub(crate) fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub(crate) fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    pub(crate) fn tab_by_id(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    fn new_tab(&mut self, route: Route, url: &str) {
+        if route == Route::Tor {
+            self.wake_tor();
+        }
+        let id = self.next_tab;
+        self.next_tab += 1;
+        self.tabs.insert(self.active + 1, Tab::new(id, route, HOME, page_title(HOME)));
+        self.active += 1;
+        if url != HOME {
+            self.open(url);
         }
     }
 
-    pub(crate) fn index_folder(&mut self, path_str: &str) {
-        let path = PathBuf::from(path_str.trim());
-        if !path.exists() {
-            self.ui_error = Some(format!("Folder does not exist: {}", path.display()));
-            return;
-        }
-
-        let start_doc_count;
-        let added = {
-            let mut idx = self.broker.index.write().unwrap();
-            start_doc_count = idx.docs.len();
-            match ingest_local_dir(&path, &mut idx, &mut self.dedup) {
-                Ok(n) => {
-                    let _ = idx.commit_lexicon();
-                    for doc in &idx.docs[start_doc_count..] {
-                        let emb = self.embedder.embed(&format!("{} {}", doc.title, doc.body_preview));
-                        let _ = self.vec_index.insert(doc.doc_id, &emb);
-                    }
-                    n
-                }
-                Err(e) => {
-                    self.ui_error = Some(format!("Failed to index folder: {e}"));
-                    return;
-                }
-            }
-        };
-
-        self.ui_error = None;
-        self.show_index_panel = false;
-        self.status_line = format!("Indexed {added} local files ({} total)", start_doc_count + added);
-        self.bump_rev();
-    }
-
-    pub(crate) fn crawl_seed_url(&mut self, seed: &str) {
-        if self.is_offline_locked() {
-            self.ui_error = Some("Offline Lock is active — external crawling is disabled.".to_string());
-            return;
-        }
-        let seed_url = if seed.starts_with("http://") || seed.starts_with("https://") {
-            seed.trim().to_string()
-        } else {
-            format!("https://{}", seed.trim())
-        };
-
-        // Over the tab's route, so a crawl shows no more than browsing does.
-        let client = match self.active_client_for("crawl") {
-            Ok((client, _)) => client,
-            Err(e) => {
-                self.ui_error = Some(e);
-                return;
-            }
-        };
-        let tor_tab =
-            self.broker.tabs[self.broker.active_tab].routing == TabRoutingMode::TorIsolated;
-        if tor_tab && !matches!(self.tor_proxy.as_ref().map(|t| t.status()), None | Some(TorStatus::Ready)) {
-            self.ui_error = Some("Tor is still connecting. Try the crawl again in a moment.".to_string());
-            return;
-        }
-        let crawler = AsyncCrawler::with_fetcher(
-            client,
-            CrawlConfig {
-                max_pages: 15,
-                max_depth: 1,
-                default_delay: Duration::from_millis(150),
-                request_timeout: Duration::from_secs(8),
-                user_agent: FingerprintShield::STANDARD_USER_AGENT.to_string(),
-                respect_robots: true,
-            },
-        );
-
-        let start_count;
-        let report = {
-            let mut idx = self.broker.index.write().unwrap();
-            start_count = idx.docs.len();
-            let res = self
-                .runtime
-                .block_on(crawler.crawl(&[&seed_url], &mut idx, &mut self.dedup));
-            match res {
-                Ok(r) => {
-                    let _ = idx.commit_lexicon();
-                    for doc in &idx.docs[start_count..] {
-                        let emb = self.embedder.embed(&format!("{} {}", doc.title, doc.body_preview));
-                        let _ = self.vec_index.insert(doc.doc_id, &emb);
-                    }
-                    r
-                }
-                Err(e) => {
-                    self.ui_error = Some(format!("Crawl failed: {e}"));
-                    return;
-                }
-            }
-        };
-
-        self.ui_error = None;
-        self.show_index_panel = false;
-        self.status_line = format!(
-            "Crawled {} pages from {seed_url} ({} total)",
-            report.pages_indexed,
-            start_count + report.pages_indexed
-        );
-        self.bump_rev();
-    }
-
-    pub(crate) fn fetch_via_active_client(&mut self, url: &str, scope: &str) -> Result<String, String> {
-        if self.is_offline_locked() {
-            return Err("Offline Lock is active — external network requests are disabled.".to_string());
-        }
-        let active = self.broker.active_tab;
-        let routing = self.broker.tabs[active].routing;
-        let tab_id = self.broker.tabs[active].id;
-        let partition = IsolationPartition::new(url, &format!("{scope}-{tab_id}"));
-
-        if routing == TabRoutingMode::TorIsolated {
-            if let Some(TorStatus::Bootstrapping(frac)) = self.tor_proxy.as_ref().map(|t| t.status())
-            {
-                if frac < 0.99 {
-                    self.status_line =
-                        format!("Tor bootstrapping ({:.0}%) — connecting...", frac * 100.0);
-                }
-            }
-        }
-
-        let client = self.client_for(routing, &format!("{scope}-{tab_id}"))?;
-        let page_res = self.runtime.block_on(client.fetch_shielded(url, &partition));
-
-        match page_res {
-            Ok(page) => Ok(page.body),
-            Err(e) => {
-                if routing == TabRoutingMode::TorIsolated {
-                    if let Some(ref tor) = self.tor_proxy {
-                        match tor.status() {
-                            TorStatus::Bootstrapping(f) => Err(format!(
-                                "Embedded Tor (arti) is still bootstrapping ({:.0}%). Please wait a few seconds and retry.",
-                                f * 100.0
-                            )),
-                            TorStatus::Error(err) => Err(format!("Embedded Tor error: {err}")),
-                            _ => Err(format!("Tor request failed: {e}")),
-                        }
-                    } else {
-                        Err(format!("Tor request failed: {e}"))
-                    }
-                } else {
-                    Err(format!("Web request failed: {e}"))
-                }
-            }
-        }
-    }
-
-    /// The client for `routing`. It fails rather than connect without the route's proxy.
-    pub(crate) fn client_for(
-        &mut self,
-        routing: TabRoutingMode,
-        isolation_id: &str,
-    ) -> Result<ShieldedClient, String> {
-        let socks5_addr = match routing {
-            TabRoutingMode::DirectShielded => self
-                .direct_proxy
-                .as_ref()
-                .map(|p| p.socks5_addr())
-                .ok_or("The privacy proxy is not running, so nothing was sent.")?,
-            TabRoutingMode::TorIsolated => {
-                if let Some(ref tor) = self.tor_proxy {
-                    tor.trigger_bootstrap();
-                }
-                self.broker.tor_socks_addr.clone()
-            }
-        };
-        let cache_key = format!("{socks5_addr}|{isolation_id}");
-        if let Some(client) = self.cached_clients.get(&cache_key) {
-            return Ok(client.clone());
-        }
-        let client = ShieldedClient::new(
-            RoutingPolicy::TorIsolated {
-                socks5_addr,
-                isolation_id: isolation_id.to_string(),
-            },
-            (*self.blocker).clone(),
-            "https://1.1.1.1/dns-query",
-        )
-        .map_err(|e| format!("Could not set up the connection, so nothing was sent: {e}"))?;
-        self.cached_clients.insert(cache_key, client.clone());
-        Ok(client)
-    }
-
-    pub(crate) fn active_client_for(&mut self, scope: &str) -> Result<(ShieldedClient, String), String> {
-        let tab = &self.broker.tabs[self.broker.active_tab];
-        let (routing, isolation_id) = (tab.routing, format!("{scope}-{}", tab.id));
-        let client = self.client_for(routing, &isolation_id)?;
-        Ok((client, isolation_id))
-    }
-
-    pub(crate) fn spawn_bg_images_fetch(&mut self, query: &str) {
-        if self.is_offline_locked() || !self.web_fallback_enabled {
-            return;
-        }
-        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        let (client, isolation_id) = match self.active_client_for("img") {
-            Ok(found) => found,
-            Err(e) => {
-                self.ui_error = Some(e);
-                return;
-            }
-        };
-        let tx = self.bg_img_tx.clone();
-        self.img_seq = self.img_seq.wrapping_add(1);
-        let seq = self.img_seq;
-        let q_owned = query.to_string();
-        self.bg_img_pending = true;
-
-        self.runtime.spawn(async move {
-            let mut images = Vec::new();
-            let ddg_home = format!("https://duckduckgo.com/?q={encoded}");
-            let part_home = IsolationPartition::new(&ddg_home, &isolation_id);
-            if let Ok(page) = client.fetch_shielded(&ddg_home, &part_home).await {
-                if let Some(vqd) = extract_vqd(&page.body) {
-                    let ijs_url = format!(
-                        "https://duckduckgo.com/i.js?l=us-en&o=json&q={encoded}&vqd={vqd}&f=,,,&p=1"
-                    );
-                    let part_ijs = IsolationPartition::new(&ijs_url, &isolation_id);
-                    if let Ok(json_page) = client.fetch_shielded(&ijs_url, &part_ijs).await {
-                        images = parse_ddg_images(&json_page.body);
-                    }
-                }
-            }
-
-            if images.is_empty() {
-                let wiki_url = format!(
-                    "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch={encoded}&gsrnamespace=6&gsrlimit=20&prop=imageinfo&iiprop=url&iiurlwidth=400&format=json"
-                );
-                let part_wiki = IsolationPartition::new(&wiki_url, &isolation_id);
-                if let Ok(wiki_page) = client.fetch_shielded(&wiki_url, &part_wiki).await {
-                    images = parse_wikimedia_images(&wiki_page.body);
-                }
-            }
-
-            let _ = tx.send((seq, q_owned, images));
-        });
-    }
-
-    pub(crate) fn process_bg_images(&mut self, ctx: &egui::Context) {
-        if self.bg_img_pending {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
-        while let Ok((seq, q, imgs)) = self.bg_img_rx.try_recv() {
-            self.bg_img_pending = false;
-            if seq == self.img_seq {
-                self.last_images = imgs;
-                self.images_loaded_for = q;
-                self.bump_rev();
-            }
-        }
-    }
-
-    pub(crate) fn device_secret_bytes(&self) -> Option<&[u8; 32]> {
-        self.device_secret.as_ref().map(|k| k.as_bytes())
-    }
-
-    pub(crate) fn unlock_or_create_vault(&mut self) {
-        let pass = self.vault_passphrase.as_bytes();
-        if pass.is_empty() {
-            self.ui_error = Some("Enter a vault passphrase first.".to_string());
-            return;
-        }
-        let hw_secret = self.device_secret_bytes();
-
-        if self.vault_path.exists() {
-            match Vault::open(&self.vault_path, pass, hw_secret) {
-                Ok(mut vault) => {
-                    if let Ok(loaded) = InvertedIndex::load_from_vault(&mut vault) {
-                        let count = loaded.docs.len();
-                        let mut idx = self.broker.index.write().unwrap();
-                        *idx = loaded;
-                        self.vec_index = Sq8VectorIndex::new(self.embedder.dim());
-                        for doc in &idx.docs {
-                            let emb = self
-                                .embedder
-                                .embed(&format!("{} {}", doc.title, doc.body_preview));
-                            let _ = self.vec_index.insert(doc.doc_id, &emb);
-                        }
-                        self.status_line = format!("Hardware+Vault Unlocked • {count} docs loaded");
-                    } else {
-                        self.status_line = "Hardware+Vault Unlocked".to_string();
-                    }
-                    self.vault_unlocked = true;
-                    self.show_vault_panel = false;
-                    self.ui_error = None;
-                    self.panel_notice = Some(self.status_line.clone());
-                    self.bump_rev();
-                }
-                Err(e) => {
-                    let msg = format!("Failed to unlock vault: {e}");
-                    self.ui_error = Some(msg.clone());
-                    self.panel_notice = Some(msg);
-                    self.bump_rev();
-                }
-            }
-        } else {
-            match Vault::create(&self.vault_path, pass, Argon2Params::production(), hw_secret) {
-                Ok(mut vault) => {
-                    {
-                        let idx = self.broker.index.read().unwrap();
-                        let _ = idx.save_to_vault(&mut vault);
-                    }
-                    self.vault_unlocked = true;
-                    self.show_vault_panel = false;
-                    self.ui_error = None;
-                    self.status_line = "DPAPI-Bound Encrypted Vault Created".to_string();
-                    self.panel_notice = Some(self.status_line.clone());
-                    self.bump_rev();
-                }
-                Err(e) => {
-                    let msg = format!("Failed to create vault: {e}");
-                    self.ui_error = Some(msg.clone());
-                    self.panel_notice = Some(msg);
-                    self.bump_rev();
-                }
-            }
-        }
-    }
-
-    pub(crate) fn save_index_to_vault(&mut self) {
-        let pass = self.vault_passphrase.as_bytes();
-        if pass.is_empty() || !self.vault_unlocked {
-            self.show_vault_panel = true;
-            self.ui_error = Some("Unlock your vault before saving.".to_string());
-            return;
-        }
-        let hw_secret = self.device_secret_bytes();
-        match Vault::open(&self.vault_path, pass, hw_secret) {
-            Ok(mut vault) => {
-                let idx = self.broker.index.read().unwrap();
-                match idx.save_to_vault(&mut vault) {
-                    Ok(()) => {
-                        self.ui_error = None;
-                        self.status_line = format!("Saved {} docs to .osvault", idx.docs.len());
-                    }
-                    Err(e) => self.ui_error = Some(format!("Vault save failed: {e}")),
-                }
-            }
-            Err(e) => self.ui_error = Some(format!("Vault open failed: {e}")),
-        }
-    }
-
-    pub(crate) fn panic_wipe_all(&mut self) {
-        self.tab_webviews.clear();
-        {
-            let mut idx = self.broker.index.write().unwrap();
-            *idx = InvertedIndex::new();
-        }
-        self.vec_index = Sq8VectorIndex::new(self.embedder.dim());
-        self.last_serp = None;
-        self.last_images.clear();
-        self.last_overview = None;
-        self.safest_html_cache.clear();
-
-        if self.vault_path.exists() && !self.vault_passphrase.is_empty() {
-            let hw = self.device_secret_bytes();
-            if let Ok(mut v) = Vault::open(&self.vault_path, self.vault_passphrase.as_bytes(), hw) {
-                let _ = v.panic_wipe();
-            }
-        }
-        let _ = std::fs::remove_file(&self.vault_path);
-        let _ = std::fs::remove_file(&self.device_key_path);
-        self.vault_passphrase.clear();
-        self.vault_unlocked = false;
-        self.show_vault_panel = false;
-        self.go_home();
-        self.status_line = "PANIC WIPE COMPLETE • All local vault & history destroyed".to_string();
-    }
-
-    pub(crate) fn run_search(&mut self, query: &str) {
-        self.run_search_internal(query, true);
-    }
-
-    pub(crate) fn run_search_internal(&mut self, query: &str, record_history: bool) {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        self.ui_error = None;
-        self.omnibox = trimmed.to_string();
-        self.ddg_next_form = None;
-        self.serp_page = 1;
-        self.search_seq = self.search_seq.wrapping_add(1);
-        self.bg_search_pending = false;
-        self.last_images.clear();
-        self.images_loaded_for.clear();
-
-        let resp = {
-            let idx = self.broker.index.read().unwrap();
-            Ranker::search(&idx, trimmed, 100)
-        };
-
-        if resp.results.len() < 15 && self.web_fallback_enabled && !self.is_offline_locked() {
-            self.spawn_bg_ddg_fetch(trimmed, None);
-        }
-
-        if self.serp_tab == "images" && !self.is_offline_locked() {
-            self.spawn_bg_images_fetch(trimmed);
-        }
-
-        let idx = self.broker.index.read().unwrap();
-        let hybrid = hybrid_search_rrf(&idx, &self.vec_index, &self.embedder, trimmed, 5)
-            .unwrap_or_default();
-        self.last_overview = if resp.results.is_empty() {
-            None
-        } else {
-            Some(synthesize_extractive_overview(trimmed, &hybrid))
-        };
-        self.last_serp = Some(resp);
-        drop(idx);
-
-        if record_history {
-            self.push_history(
-                &format!("opensearch://search?q={trimmed}"),
-                &format!("{trimmed} - OpenSearch"),
-            );
-        } else if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
-            tab.url = format!("opensearch://search?q={trimmed}");
-            tab.title = format!("{trimmed} - OpenSearch");
-        }
-        self.bump_rev();
-    }
-
-    pub(crate) fn spawn_bg_ddg_fetch(&mut self, query: &str, form_params: Option<Vec<(String, String)>>) {
-        if self.is_offline_locked() {
-            return;
-        }
-        let page_url = if let Some(params) = form_params {
-            let qs: String = url::form_urlencoded::Serializer::new(String::new())
-                .extend_pairs(params.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-                .finish();
-            format!("https://html.duckduckgo.com/html/?{qs}")
-        } else {
-            let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-            format!("https://html.duckduckgo.com/html/?q={encoded}")
-        };
-
-        let (client, isolation_id) = match self.active_client_for("search") {
-            Ok(found) => found,
-            Err(e) => {
-                self.ui_error = Some(e);
-                return;
-            }
-        };
-        let partition = IsolationPartition::new(&page_url, &isolation_id);
-        let tx = self.bg_search_tx.clone();
-        let seq = self.search_seq;
-        let q_owned = query.to_string();
-        self.bg_search_pending = true;
-
-        self.runtime.spawn(async move {
-            let fetch_res = client.fetch_shielded(&page_url, &partition).await;
-            let parsed = match fetch_res {
-                Ok(page) => Ok(parse_ddg_html(&page.body)),
-                Err(e) => Err(e.to_string()),
-            };
-            let _ = tx.send(BgSearchPayload {
-                seq,
-                query: q_owned,
-                hits: parsed,
-            });
-        });
-    }
-
-    pub(crate) fn process_bg_search(&mut self, ctx: &egui::Context) {
-        if self.bg_search_pending {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
-        while let Ok(payload) = self.bg_search_rx.try_recv() {
-            self.bg_search_pending = false;
-            if payload.seq != self.search_seq {
-                continue;
-            }
-            match payload.hits {
-                Ok((web_hits, next_form)) => {
-                    self.ddg_next_form = next_form;
-                    let ts = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-
-                    {
-                        let mut idx = self.broker.index.write().unwrap();
-                        for hit in &web_hits {
-                            if !self
-                                .dedup
-                                .is_duplicate_and_record(&format!("{} {}", hit.url, hit.snippet))
-                            {
-                                let domain = url::Url::parse(&hit.url)
-                                    .ok()
-                                    .and_then(|u| u.host_str().map(|h| h.to_string()))
-                                    .unwrap_or_default();
-                                let id = idx.add_document(DocumentInput {
-                                    url: hit.url.clone(),
-                                    domain,
-                                    title: hit.title.clone(),
-                                    headings: String::new(),
-                                    anchor_text: String::new(),
-                                    body: format!("{}. {}", hit.title, hit.snippet),
-                                    filetype: "html".to_string(),
-                                    timestamp_unix: ts,
-                                });
-                                let emb = self
-                                    .embedder
-                                    .embed(&format!("{} {}", hit.title, hit.snippet));
-                                let _ = self.vec_index.insert(id, &emb);
-                            }
-                        }
-                        let _ = idx.commit_lexicon();
-                    }
-
-                    if let Some(ref mut serp) = self.last_serp {
-                        for hit in web_hits {
-                            if !serp.results.iter().any(|r| r.url == hit.url) {
-                                serp.results.push(hit);
-                            }
-                        }
-                        serp.total_hits = serp.results.len();
-                    }
-
-                    let hybrid = {
-                        let idx = self.broker.index.read().unwrap();
-                        hybrid_search_rrf(
-                            &idx,
-                            &self.vec_index,
-                            &self.embedder,
-                            &payload.query,
-                            5,
-                        )
-                        .unwrap_or_default()
-                    };
-                    if !hybrid.is_empty() {
-                        self.last_overview =
-                            Some(synthesize_extractive_overview(&payload.query, &hybrid));
-                    }
-                    self.bump_rev();
-                }
-                Err(err) => {
-                    self.ui_error = Some(err);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn load_more_results(&mut self) {
-        let Some(form) = self.ddg_next_form.clone() else {
+    fn close_tab(&mut self, id: u64) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
-        let query = self.omnibox.clone();
-        self.spawn_bg_ddg_fetch(&query, Some(form));
+        self.webviews.close_tab(id);
+        self.tabs.remove(at);
+        if self.tabs.is_empty() {
+            self.active = 0;
+            let route = self.default_route();
+            self.add_first_tab(route, HOME);
+        } else if at < self.active || self.active == self.tabs.len() {
+            self.active -= 1;
+        }
     }
 
-    pub(crate) fn open_url(&mut self, raw_url: &str) {
-        self.open_url_internal(raw_url, true);
+    pub(crate) fn default_route(&self) -> Route {
+        if self.settings.tor_for_new_tabs { Route::Tor } else { Route::Direct }
     }
 
-    pub(crate) fn open_url_internal(&mut self, raw_url: &str, record_history: bool) {
-        let mut url = if raw_url.starts_with("http://")
-            || raw_url.starts_with("https://")
-            || raw_url.starts_with("file://")
-        {
-            raw_url.to_string()
-        } else {
-            format!("https://{raw_url}")
+    pub(crate) fn wake_tor(&self) {
+        // Offline means that nothing is contacted, Tor included.
+        if let (Some(tor), false) = (&self.tor_proxy, self.is_offline()) {
+            tor.trigger_bootstrap();
+        }
+    }
+
+    pub(crate) fn is_offline(&self) -> bool {
+        self.offline.load(Ordering::Relaxed)
+    }
+
+    // Going to pages
+
+    /// Opens what was typed: an address or a search.
+    pub(crate) fn go(&mut self, typed: &str) {
+        match tabs::understand(typed) {
+            Some(Typed::Address(address)) => self.open(&address),
+            Some(Typed::Words(words)) => self.search(&words),
+            None => {}
+        }
+    }
+
+    pub(crate) fn open(&mut self, url: &str) {
+        let url = url.trim();
+        if let Some(query) = tabs::search_query(url) {
+            self.search(&query);
+            return;
+        }
+        if url.starts_with("opensearch://") {
+            self.tab_mut().go(url, page_title(url));
+            return;
+        }
+        if let Some(path) = tabs::file_path(url) {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            self.tab_mut().go(&tabs::file_url(&path), &name);
+            return;
+        }
+        let Ok(parsed) = url::Url::parse(url) else {
+            self.tab_mut().error = Some("That is not a complete address.".to_string());
+            return;
         };
-
-        // HTTPS-Only mode: upgrade plaintext http:// to https:// for public domains.
+        if !is_web_url(parsed.as_str()) {
+            self.tab_mut().error = Some(format!("Addresses that start with {}: can't be opened.", parsed.scheme()));
+            return;
+        }
+        let host = parsed.host_str().unwrap_or_default().to_string();
+        let mut url = parsed.to_string();
         if let Some(rest) = url.strip_prefix("http://") {
-            let is_local = rest.starts_with("localhost") || rest.starts_with("127.0.0.1");
-            if !is_local {
+            if !self.insecure_hosts.lock().unwrap().contains(&host) {
                 url = format!("https://{rest}");
             }
         }
-
-        if (url.starts_with("http://") || url.starts_with("https://")) && self.is_offline_locked() {
-            self.ui_error = Some(
-                "Offline Lock is active — external website navigation is blocked.".to_string(),
-            );
+        if self.is_offline() {
+            self.tab_mut().error = Some("You are offline, so the website was not opened.".to_string());
             return;
         }
-
-        if url.starts_with("http") && self.broker.direct_client.blocker().should_block(&url) {
-            self.ui_error = Some(format!("Blocked tracker/ad URL by Privacy Shield: {url}"));
+        if self.filters.blocks_page(&url) {
+            self.tab_mut().error = Some(format!("{host} is a known tracker or advertiser, so it was not opened."));
             return;
         }
+        self.tab_mut().go(&url, &host);
+        self.arrived();
+    }
 
-        // In Safest mode, fetch via ShieldedClient/Tor and render scriptless via pure-Rust RenderTree!
-        if self.security_level == SecurityLevel::Safest
-            && (url.starts_with("http://") || url.starts_with("https://"))
-        {
-            match self.fetch_via_active_client(&url, "safest") {
-                Ok(raw_html) => {
-                    let tree = RenderTree::from_html(&raw_html);
-                    let page_html = render_scriptless_page_html(&url, &tree);
-                    self.safest_html_cache.insert(url.clone(), page_html);
+    /// Starts whatever the current page needs besides its WebView.
+    fn arrived(&mut self) {
+        let tab = self.tab();
+        if let (Some(query), true) = (tabs::search_query(tab.url()), tab.search.is_none()) {
+            self.start_search(&query);
+        } else if tab.is_website() && self.settings.security_level() == SecurityLevel::Safest {
+            self.fetch_without_scripts();
+        }
+    }
+
+    fn step(&mut self, forward: bool) {
+        if self.tab_mut().step(forward) {
+            self.arrived();
+        }
+    }
+
+    fn reload(&mut self) {
+        let tab = self.tab_mut();
+        tab.search = None;
+        tab.arrive();
+        self.arrived();
+    }
+
+    fn stop(&mut self) {
+        let tab = self.tab_mut();
+        tab.loading = false;
+        let id = tab.id;
+        if let Some(webview) = self.webviews.get(id, Pane::Web) {
+            let _ = webview.evaluate_script("window.stop()");
+        }
+    }
+
+    /// At the Safest level the browser fetches the page itself and shows only its text.
+    fn fetch_without_scripts(&mut self) {
+        let (id, visit, url) = (self.tab().id, self.tab().visit, self.tab().url().to_string());
+        self.fetch(&url.clone(), "page", move |app, result| {
+            let Some(tab) = app.tab_by_id(id).filter(|t| t.visit == visit) else {
+                return;
+            };
+            tab.page_finished();
+            match result {
+                Ok(page) => {
+                    let tree = crate::renderer::RenderTree::from_html(&url, &page.body);
+                    tab.set_title(&tree.title);
+                    tab.html = Some(crate::search_page::render_scriptless_page_html(&url, &tree));
+                    tab.needs_redraw = true;
                 }
-                Err(err) => {
-                    self.ui_error = Some(err);
+                Err(e) => tab.error = Some(e),
+            }
+        });
+    }
+
+    // The network
+
+    /// Fetches `url` over the current tab's route, then runs `then` on the window's thread.
+    pub(crate) fn fetch(
+        &mut self,
+        url: &str,
+        purpose: &str,
+        then: impl FnOnce(&mut Self, Result<FetchedPage, String>) + Send + 'static,
+    ) {
+        let (route, tab) = (self.tab().route, self.tab().id);
+        let url = url.to_string();
+        let identity = format!("{purpose}-{tab}");
+        let client = self.client(route, &identity);
+        self.spawn(async move {
+            let result = match client {
+                Ok(client) => client
+                    .fetch_shielded(&url, &IsolationPartition::new(&url, &identity))
+                    .await
+                    .map_err(|e| format!("The page could not be fetched: {e}")),
+                Err(e) => Err(e),
+            };
+            Box::new(move |app: &mut Self| then(app, result)) as Job
+        });
+    }
+
+    /// The client for `route`. It fails rather than connect some other way.
+    pub(crate) fn client(&mut self, route: Route, identity: &str) -> Result<ShieldedClient, String> {
+        if self.is_offline() {
+            return Err("You are offline, so nothing was sent.".to_string());
+        }
+        const NO_PROXY: &str = "The privacy proxy is not running, so nothing was sent.";
+        let key = format!("{route:?}|{identity}");
+        if let Some(client) = self.clients.get(&key) {
+            return Ok(client.clone());
+        }
+        let address = match route {
+            Route::Direct => self.direct_proxy.as_ref().ok_or(NO_PROXY)?.socks5_addr(),
+            Route::Tor => {
+                self.wake_tor();
+                self.tor_proxy.as_ref().ok_or(NO_PROXY)?.socks5_addr()
+            }
+            Route::Vpn => {
+                let key = ContainerKey { route, name: "fetch".to_string() };
+                self.ensure_container(&key)?;
+                format!("127.0.0.1:{}", self.webviews.port(&key).ok_or(NO_PROXY)?)
+            }
+        };
+        let policy = RoutingPolicy::TorIsolated {
+            socks5_addr: address,
+            isolation_id: identity.to_string(),
+        };
+        let blocker = opensearch_net::TrackerBlocker::with_builtin_rules();
+        let client = ShieldedClient::new(policy, blocker, "https://1.1.1.1/dns-query")
+            .map_err(|e| format!("The connection could not be set up, so nothing was sent: {e}"))?;
+        self.clients.insert(key, client.clone());
+        Ok(client)
+    }
+
+    /// Runs `work` in the background and its job on the window's thread.
+    pub(crate) fn spawn(&self, work: impl std::future::Future<Output = Job> + Send + 'static) {
+        let (jobs, ctx) = (self.job_tx.clone(), self.ctx.clone());
+        self.runtime.spawn(async move {
+            let _ = jobs.send(work.await);
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Like [`Self::spawn`], for work that keeps a processor or the disk busy.
+    pub(crate) fn spawn_blocking(&self, work: impl FnOnce() -> Job + Send + 'static) {
+        let (jobs, ctx) = (self.job_tx.clone(), self.ctx.clone());
+        self.runtime.spawn_blocking(move || {
+            let _ = jobs.send(work());
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Lets background work report progress before it is finished.
+    pub(crate) fn reporter(&self) -> impl Fn(Job) + Clone + Send + 'static {
+        let (jobs, ctx) = (self.job_tx.clone(), self.ctx.clone());
+        move |job| {
+            let _ = jobs.send(job);
+            if let Some(ctx) = &ctx {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    // WebViews
+
+    pub(crate) fn ensure_container(&mut self, key: &ContainerKey) -> Result<(), String> {
+        if self.webviews.has_container(key) {
+            return Ok(());
+        }
+        let label = if key.name.is_empty() { "results" } else { key.name.as_str() };
+        let port = match key.route {
+            Route::Direct | Route::Vpn => {
+                let dial = if key.route == Route::Direct {
+                    Dial::Direct
+                } else if self.settings.vpn_proxy.is_empty() {
+                    return Err("Add your VPN's proxy address in Settings first.".to_string());
+                } else {
+                    Dial::Upstream(self.settings.vpn_proxy.clone())
+                };
+                let proxy = self.direct_proxy.as_ref().ok_or("The privacy proxy is not running.")?;
+                Port::Proxy(proxy.listen(label, dial).map_err(|e| e.to_string())?)
+            }
+            Route::Tor => {
+                self.wake_tor();
+                let tor = self.tor_proxy.as_ref().ok_or("Tor could not be started.")?;
+                Port::Tor(tor.listen_isolated(label).map_err(|e| e.to_string())?)
+            }
+        };
+        self.webviews.add_container(key.clone(), port);
+        Ok(())
+    }
+
+    /// The container for the current page. Tor tabs never share one, so that each has its own
+    /// circuit. A tab that followed a link to another site stays where it is unless sites are
+    /// kept strictly apart, because many sign-ins pass through a second site.
+    fn container_for(&self, tab: &Tab, pane: Pane) -> ContainerKey {
+        let site = match pane {
+            Pane::Own => String::new(),
+            Pane::Web => tab.container.clone(),
+        };
+        let name = match tab.route {
+            Route::Tor => format!("{site}#{}", tab.id),
+            _ => site,
+        };
+        ContainerKey { route: tab.route, name }
+    }
+
+    /// Shows the current page in `area`. Called once per frame.
+    pub(crate) fn show_page(&mut self, ctx: &egui::Context, frame: &eframe::Frame, area: egui::Rect) {
+        let level = self.settings.security_level();
+        let tab = self.tab();
+        let on_web = tab.is_website() && tab.html.is_none() && level != SecurityLevel::Safest;
+        let (id, pane) = (tab.id, if on_web { Pane::Web } else { Pane::Own });
+        let bounds = letterbox_bounds(
+            area.min.x,
+            area.min.y,
+            area.width(),
+            area.height(),
+            self.settings.letterbox && on_web,
+        );
+
+        let key = self.container_for(self.tab(), pane);
+        if self.webviews.is_missing(id, pane, &key, level) {
+            let built = self
+                .ensure_container(&key)
+                .and_then(|()| self.webviews.build(ctx, frame, id, pane, &key, level, bounds));
+            let tab = self.tab_mut();
+            match built {
+                Ok(()) => {
+                    tab.needs_load = true;
+                    tab.needs_redraw = true;
+                }
+                Err(e) => {
+                    // Trying again every frame would make thousands of windows.
+                    tab.loading = false;
+                    if tab.error.is_none() {
+                        tab.error = Some(e);
+                    }
                     return;
                 }
             }
         }
 
-        self.omnibox = url.clone();
-        self.last_serp = None;
-        self.ui_error = None;
-
-        let host = url::Url::parse(&url)
-            .ok()
-            .and_then(|u| u.host_str().map(|h| h.to_string()))
-            .unwrap_or_else(|| url.clone());
-        if record_history {
-            self.push_history(&url, &host);
-        } else if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
-            tab.url = url.clone();
-            tab.title = host;
+        if on_web && self.tab().needs_load {
+            let url = self.tab().url().to_string();
+            if let Some(webview) = self.webviews.get(id, pane) {
+                let _ = webview.load_url(&url);
+            }
+            self.tab_mut().webview_sent();
+        } else if !on_web && self.tab().needs_redraw {
+            let html = crate::ipc_guard::seal_page(&self.page_html(), &self.ipc_token);
+            if let Some(webview) = self.webviews.get(id, pane) {
+                let _ = webview.load_html(&html);
+            }
+            self.tab_mut().needs_redraw = false;
         }
-        self.status_line = format!(
-            "WebView2 ({})  •  {url}",
-            self.security_level.label()
-        );
-        self.bump_rev();
+        self.webviews.show_only(id, pane, bounds);
     }
 
-    pub(crate) fn submit_input(&mut self, raw: &str) {
-        let input = raw.trim().to_string();
-        if input.is_empty() {
+    /// Handles everything that happened since the last frame.
+    pub(crate) fn tick(&mut self, ctx: &egui::Context) {
+        if self.ctx.is_none() {
+            self.ctx = Some(ctx.clone());
+        }
+        while let Ok(job) = self.job_rx.try_recv() {
+            job(self);
+        }
+        while let Ok(event) = self.web_events.try_recv() {
+            self.web_event(event);
+        }
+        while let Ok(event) = self.connections.try_recv() {
+            self.connection(event);
+        }
+        if let Ok(library) = self.library.try_read() {
+            self.saved = library.len();
+        }
+        self.follow_webview();
+        if matches!(self.tor_proxy.as_ref().map(|t| t.status()), Some(TorStatus::Bootstrapping(_))) {
+            ctx.request_repaint_after(Duration::from_millis(300));
+        }
+        if self.tab().is_website() {
+            // The WebView does not say when a page changes its own address.
+            ctx.request_repaint_after(Duration::from_millis(400));
+        }
+        if self.changed_at.is_some_and(|at| at.elapsed() >= SAVE_AFTER) {
+            self.save_vault();
+        }
+    }
+
+    fn connection(&mut self, event: ConnectionEvent) {
+        if let Outcome::Failed(reason) = event.outcome {
+            // The WebView's own message would not say why, or offer another way in.
+            for tab in self.tabs.iter_mut().filter(|t| t.is_opening(&event.host)) {
+                let page = pages::problem::unreachable(tab.url(), &event.host, event.port, &reason);
+                tab.show_instead(page);
+            }
+        }
+    }
+
+    fn follow_webview(&mut self) {
+        let id = self.tab().id;
+        let Some(Ok(url)) = self.webviews.get(id, Pane::Web).map(|w| w.url()) else {
+            return;
+        };
+        if self.tab_mut().webview_at(&url) {
+            self.visited(id);
+        }
+    }
+
+    fn web_event(&mut self, event: WebEvent) {
+        match event {
+            WebEvent::Command(sealed) => {
+                if let Some(command) = open_message(&sealed, &self.ipc_token) {
+                    self.command(&command.to_string());
+                }
+            }
+            WebEvent::Started { tab } => {
+                if let Some(tab) = self.tab_by_id(tab).filter(|t| t.is_website()) {
+                    tab.page_started();
+                }
+            }
+            WebEvent::Finished { tab } => {
+                if let Some(state) = self.tab_by_id(tab).filter(|t| t.is_website()) {
+                    state.page_finished();
+                    self.visited(tab);
+                }
+            }
+            WebEvent::Title { tab, title } => {
+                if let Some(tab) = self.tab_by_id(tab).filter(|t| t.is_website()) {
+                    tab.set_title(&title);
+                }
+            }
+            WebEvent::NewTab { from, url } => {
+                let Some(at) = self.tabs.iter().position(|t| t.id == from) else {
+                    return;
+                };
+                let (route, container) = (self.tabs[at].route, self.tabs[at].container.clone());
+                self.active = at;
+                self.new_tab(route, &url);
+                if !self.settings.strict_sites && self.tab().is_website() {
+                    self.tab_mut().container = container;
+                }
+            }
+            WebEvent::Stopped { tab, url, reason } => self.stopped(tab, &url, reason),
+        }
+    }
+
+    fn stopped(&mut self, id: u64, url: &str, reason: Stop) {
+        let host = host_of(url).unwrap_or_else(|| url.to_string());
+        let Some(tab) = self.tab_by_id(id) else {
+            return;
+        };
+        match reason {
+            Stop::Offline => tab.error = Some(format!("You are offline, so {host} was not opened.")),
+            Stop::Blocked => {
+                tab.error = Some(format!("{host} is a known tracker or advertiser, so it was not opened."));
+            }
+            Stop::Insecure => {
+                let secure = url.replacen("http://", "https://", 1);
+                // The secure address sent the page back here, so trying it again would loop.
+                if tab.url() == secure {
+                    let page = pages::problem::not_secure(url, &host);
+                    tab.show_instead(page);
+                } else {
+                    tab.go(&secure, &host);
+                }
+            }
+            Stop::OtherSite => tab.go(url, &host),
+        }
+    }
+
+    /// Records a page the user opened. Tor tabs leave no trace.
+    fn visited(&mut self, id: u64) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
+            return;
+        };
+        if tab.route == Route::Tor || !tab.is_website() {
             return;
         }
-        match input.as_str() {
-            "opensearch://home" => {
-                self.go_home();
-                return;
+        let visit = Visit { url: tab.url().to_string(), title: tab.title().to_string(), time: now() };
+        match self.private.history.last_mut() {
+            Some(last) if last.url == visit.url => last.title = visit.title,
+            _ => self.private.history.push(visit),
+        }
+        let extra = self.private.history.len().saturating_sub(HISTORY_KEPT);
+        self.private.history.drain(..extra);
+        self.changed();
+    }
+
+    // Saving
+
+    /// Notes that something kept in the vault has changed.
+    pub(crate) fn changed(&mut self) {
+        self.changed_at.get_or_insert_with(Instant::now);
+    }
+
+    pub(crate) fn has_unsaved(&self) -> bool {
+        self.changed_at.is_some()
+    }
+
+    pub(crate) fn take_changed(&mut self) -> bool {
+        self.changed_at.take().is_some()
+    }
+
+    pub(crate) fn save_settings(&mut self) {
+        self.strict_sites.store(self.settings.strict_sites, Ordering::Relaxed);
+        if let Err(e) = self.settings.save(&self.paths.settings) {
+            self.status = format!("Your settings could not be saved: {e}");
+        }
+    }
+
+    /// Shows a message on the current page of the browser's own.
+    pub(crate) fn tell(&mut self, tab: u64, message: impl Into<String>) {
+        let message = message.into();
+        self.status.clone_from(&message);
+        if let Some(tab) = self.tab_by_id(tab) {
+            tab.notice = Some(message);
+            tab.needs_redraw = true;
+        }
+    }
+
+    /// Draws the browser's own pages again where they show something that has changed.
+    pub(crate) fn redraw_own_pages(&mut self) {
+        for tab in self.tabs.iter_mut().filter(|t| !t.is_website()) {
+            tab.needs_redraw = true;
+        }
+    }
+
+    // Commands
+
+    pub(crate) fn command(&mut self, command: &str) {
+        let (name, value) = command.split_once(':').unwrap_or((command, ""));
+        match name {
+            "new_tab" => {
+                let route = if value == "tor" { Route::Tor } else { self.default_route() };
+                self.new_tab(route, HOME);
             }
-            "opensearch://welcome" => {
-                self.go_welcome();
-                return;
+            "close_tab" => {
+                if let Ok(id) = value.parse() {
+                    self.close_tab(id);
+                }
             }
-            "opensearch://vault" => {
-                self.go_vault();
-                return;
+            "switch_tab" => {
+                if let Some(at) = self.tabs.iter().position(|t| t.id.to_string() == value) {
+                    self.active = at;
+                }
             }
-            "opensearch://index" => {
-                self.go_index();
-                return;
+            "back" => self.step(false),
+            "forward" => self.step(true),
+            "reload" => self.reload(),
+            "stop" => self.stop(),
+            "home" => self.open(HOME),
+            "go" => self.go(value),
+            "nav" => self.open(value),
+            "focus_chrome" => {
+                let id = self.tab().id;
+                for pane in [Pane::Own, Pane::Web] {
+                    if let Some(webview) = self.webviews.get(id, pane) {
+                        let _ = webview.focus_parent();
+                    }
+                }
+            }
+            "dismiss" => self.tab_mut().error = None,
+            "open_insecure" => self.open_insecure(value),
+
+            "search" => self.search(value),
+            "tab" => self.show_results_of(value),
+            "more" | "next_page" => self.turn_page(1),
+            "prev_page" => self.turn_page(-1),
+            "page" => self.show_results_page(value.parse().unwrap_or(1)),
+
+            "open_welcome" => self.open("opensearch://welcome"),
+            "open_vault" => self.open("opensearch://vault"),
+            "open_index" => self.open("opensearch://index"),
+            "finish_onboarding" => self.finish_onboarding(HOME),
+            "open_vault_onboarding" => self.finish_onboarding("opensearch://vault"),
+
+            "vault_submit" => self.open_vault(value.to_string()),
+            "vault_save" => self.save_vault(),
+            "vault_lock" => self.lock_vault(),
+            "vault_wipe" => self.wipe_everything(),
+            "crawl" => self.crawl(value),
+            "index_folder" => self.index_folder(value),
+
+            "set_mode" => self.set_mode(value),
+            "set_sec" => {
+                self.settings.security = value.to_string();
+                self.save_settings();
+            }
+            "letterbox" => self.set(|s, on| s.letterbox = on, value),
+            "web_search" => self.set(|s, on| s.web_search = on, value),
+            "device_first" => self.set(|s, on| s.device_first = on, value),
+            "remember_pages" => self.set(|s, on| s.remember_pages = on, value),
+            "strict_sites" => self.set(|s, on| s.strict_sites = on, value),
+            "tor_default" => {
+                self.set(|s, on| s.tor_for_new_tabs = on, value);
+                if value == "on" {
+                    self.wake_tor();
+                }
             }
             _ => {}
         }
-        let looks_like_url = input.starts_with("http://")
-            || input.starts_with("https://")
-            || input.starts_with("file://")
-            || (!input.contains(' ') && input.contains('.'));
-
-        if looks_like_url {
-            self.open_url(&input);
-        } else {
-            self.run_search(&input);
-        }
     }
 
-    pub(crate) fn process_ipc_messages(&mut self) {
-        while let Ok(sealed) = self.ipc_rx.try_recv() {
-            let Some(msg) = open_message(&sealed, &self.ipc_token) else {
-                continue;
-            };
-            if let Some(q) = msg.strip_prefix("search:") {
-                self.run_search(q);
-            } else if let Some(url) = msg.strip_prefix("nav:") {
-                self.open_url(url);
-            } else if let Some(tab) = msg.strip_prefix("tab:") {
-                self.serp_tab = tab.to_string();
-                if self.serp_tab == "images" {
-                    let q = self.omnibox.clone();
-                    if !q.is_empty() && self.images_loaded_for != q {
-                        self.spawn_bg_images_fetch(&q);
-                    }
-                }
-                self.bump_rev();
-            } else if msg == "more" || msg == "next_page" {
-                self.serp_page = self.serp_page.saturating_add(1);
-                let total_loaded = self
-                    .last_serp
-                    .as_ref()
-                    .map(|s| s.results.len())
-                    .unwrap_or(0);
-                if self.serp_page * 10 > total_loaded && self.ddg_next_form.is_some() {
-                    self.load_more_results();
-                }
-                self.bump_rev();
-            } else if msg == "prev_page" {
-                self.serp_page = self.serp_page.saturating_sub(1).max(1);
-                self.bump_rev();
-            } else if let Some(p_str) = msg.strip_prefix("page:") {
-                if let Ok(p) = p_str.parse::<usize>() {
-                    self.serp_page = p.max(1);
-                    let total_loaded = self
-                        .last_serp
-                        .as_ref()
-                        .map(|s| s.results.len())
-                        .unwrap_or(0);
-                    if self.serp_page * 10 > total_loaded && self.ddg_next_form.is_some() {
-                        self.load_more_results();
-                    }
-                    self.bump_rev();
-                }
-            } else if msg == "home" {
-                self.go_home();
-            } else if msg == "open_welcome" {
-                self.go_welcome();
-            } else if msg == "finish_onboarding" {
-                let _ = std::fs::write(&self.onboard_marker_path, b"v0.1.0-beta");
-                self.go_home();
-            } else if msg == "open_vault_onboarding" {
-                let _ = std::fs::write(&self.onboard_marker_path, b"v0.1.0-beta");
-                self.go_vault();
-            } else if msg == "open_index" {
-                self.go_index();
-            } else if msg == "open_vault" {
-                self.go_vault();
-            } else if let Some(pass) = msg.strip_prefix("vault_submit:") {
-                self.vault_passphrase = pass.to_string();
-                self.unlock_or_create_vault();
-            } else if msg == "vault_save" {
-                self.save_index_to_vault();
-                self.panel_notice = Some(
-                    self.ui_error
-                        .clone()
-                        .unwrap_or_else(|| self.status_line.clone()),
-                );
-                self.bump_rev();
-            } else if msg == "vault_wipe" {
-                self.panic_wipe_all();
-            } else if let Some(u) = msg.strip_prefix("crawl:") {
-                self.crawl_url_input = u.to_string();
-                self.crawl_seed_url(u);
-                self.panel_notice = Some(
-                    self.ui_error
-                        .clone()
-                        .unwrap_or_else(|| self.status_line.clone()),
-                );
-                self.bump_rev();
-            } else if let Some(p) = msg.strip_prefix("index_folder:") {
-                self.folder_input = p.to_string();
-                self.index_folder(p);
-                self.panel_notice = Some(
-                    self.ui_error
-                        .clone()
-                        .unwrap_or_else(|| self.status_line.clone()),
-                );
-                self.bump_rev();
-            } else if let Some(m) = msg.strip_prefix("set_mode:") {
-                match m {
-                    "direct" => {
-                        self.offline_lock.store(false, Ordering::Relaxed);
-                        self.tor_default = false;
-                        if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
-                            tab.routing = TabRoutingMode::DirectShielded;
-                        }
-                    }
-                    "tor" => {
-                        self.offline_lock.store(false, Ordering::Relaxed);
-                        self.tor_default = true;
-                        if let Some(ref tor) = self.tor_proxy {
-                            tor.trigger_bootstrap();
-                        }
-                        if let Some(tab) = self.broker.tabs.get_mut(self.broker.active_tab) {
-                            tab.routing = TabRoutingMode::TorIsolated;
-                        }
-                    }
-                    "offline" => {
-                        self.offline_lock.store(true, Ordering::Relaxed);
-                    }
-                    _ => {}
-                }
-                self.bump_rev();
-            } else if let Some(s) = msg.strip_prefix("set_sec:") {
-                self.security_level = match s {
-                    "standard" => SecurityLevel::Standard,
-                    "safest" => SecurityLevel::Safest,
-                    _ => SecurityLevel::Safer,
-                };
-                self.bump_rev();
-            }
-        }
+    fn set(&mut self, apply: impl Fn(&mut Settings, bool), value: &str) {
+        apply(&mut self.settings, value == "on");
+        self.save_settings();
     }
 
-    pub(crate) fn ensure_tab_webview(
-        &mut self,
-        ctx: &egui::Context,
-        frame: &eframe::Frame,
-        tab_id: u64,
-        routing: TabRoutingMode,
-        bounds: Rect,
-    ) {
-        // Rebuild the tab's WebView if its SecurityLevel or route changed: the proxy is fixed
-        // when a WebView is made.
-        if let Some(existing) = self.tab_webviews.get(&tab_id) {
-            if existing.security_level == self.security_level && existing.routing == routing {
-                return;
-            }
-            self.tab_webviews.remove(&tab_id);
-        }
-
-        let mut tor_port = None;
-        let proxy_port = match routing {
-            TabRoutingMode::DirectShielded => self.direct_proxy.as_ref().map(|p| p.port()),
-            TabRoutingMode::TorIsolated => {
-                if let Some(ref tor) = self.tor_proxy {
-                    tor.trigger_bootstrap();
-                    tor_port = tor.listen_isolated(&format!("tab-{tab_id}")).ok();
-                }
-                tor_port.as_ref().map(IsolatedListener::port)
-            }
-        };
-        let Some(proxy_port) = proxy_port else {
-            self.ui_error = Some("The privacy proxy is not running, so the page was not opened.".to_string());
+    fn set_mode(&mut self, mode: &str) {
+        self.offline.store(mode == "offline", Ordering::Relaxed);
+        if mode == "offline" {
             return;
-        };
-
-        // A folder is not reused: the previous WebView may still hold it, with its old proxy.
-        self.webviews_built += 1;
-        let data_dir = self
-            .session_dir
-            .join(format!("tab_{tab_id}_{}", self.webviews_built));
-        let _ = std::fs::create_dir_all(&data_dir);
-        let mut web_ctx = WebContext::new(Some(data_dir.clone()));
-
-        let blocker = Arc::clone(&self.blocker);
-        let offline_flag = Arc::clone(&self.offline_lock);
-        let preload =
-            FingerprintShield::preload_hardening_js_with_level(tab_id as u32, self.security_level);
-        let tx = self.ipc_tx.clone();
-        let egui_ctx = ctx.clone();
-
-        let safest_mode = self.security_level == SecurityLevel::Safest;
-        let mut builder = WebViewBuilder::with_web_context(&mut web_ctx)
-            .with_html("<html><body style='background:#202124'></body></html>")
-            .with_bounds(bounds)
-            .with_initialization_script(&preload)
-            .with_ipc_handler(move |req| {
-                let _ = tx.send(req.body().to_string());
-                egui_ctx.request_repaint();
-            })
-            .with_navigation_handler(move |nav_url| {
-                if offline_flag.load(Ordering::Relaxed)
-                    && (nav_url.starts_with("http://") || nav_url.starts_with("https://"))
-                {
-                    return false;
-                }
-                if safest_mode
-                    && nav_url.starts_with("http://")
-                    && !nav_url.starts_with("http://127.0.0.1")
-                    && !nav_url.starts_with("http://localhost")
-                {
-                    return false;
-                }
-                !blocker.should_block(&nav_url)
-            })
-            .with_new_window_req_handler(|_popup_url| false);
-
-        builder = builder.with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
-            host: "127.0.0.1".to_string(),
-            port: proxy_port.to_string(),
-        }));
-        #[cfg(windows)]
-        {
-            use wry::WebViewBuilderExtWindows;
-            builder = builder.with_additional_browser_args(browser_args(proxy_port));
         }
-
-        match builder.build_as_child(frame) {
-            Ok(wv) => {
-                self.tab_webviews.insert(
-                    tab_id,
-                    TabWebView {
-                        webview: wv,
-                        _web_context: web_ctx,
-                        data_dir,
-                        rendered_state_key: String::new(),
-                        security_level: self.security_level,
-                        routing,
-                        _tor_port: tor_port,
-                    },
-                );
+        let tor = mode == "tor";
+        self.settings.tor_for_new_tabs = tor;
+        self.save_settings();
+        if tor {
+            self.wake_tor();
+        }
+        let tab = self.tab_mut();
+        let route = if tor { Route::Tor } else { Route::Direct };
+        if tab.route != route {
+            tab.route = route;
+            // A website must not carry on over the old connection.
+            if tab.is_website() {
+                tab.arrive();
+                self.arrived();
             }
-            Err(e) => self.ui_error = Some(format!("Tab WebView2 init failed: {e}")),
         }
+    }
+
+    fn finish_onboarding(&mut self, next: &str) {
+        let _ = std::fs::write(&self.paths.onboarded, b"0.2");
+        self.open(next);
+    }
+
+    fn open_insecure(&mut self, url: &str) {
+        if let (Some(host), true) = (host_of(url), url.starts_with("http://")) {
+            self.insecure_hosts.lock().unwrap().insert(host);
+            self.open(url);
+        }
+    }
+
+    /// Closes every website and forgets this run's cookies and connections.
+    pub(crate) fn forget_session(&mut self) -> Vec<PathBuf> {
+        self.clients.clear();
+        self.insecure_hosts.lock().unwrap().clear();
+        self.webviews.clear()
     }
 }
 
 impl Drop for OpenSearchApp {
     fn drop(&mut self) {
-        self.tab_webviews.clear();
-        if self.vault_unlocked {
-            self.save_index_to_vault();
-        }
-        self.vault_passphrase.clear();
-        let _ = std::fs::remove_dir_all(&self.session_dir);
+        self.save_vault_now();
+        self.forget_session();
+        let _ = std::fs::remove_dir_all(&self.session_folder);
     }
 }
 
-fn extract_vqd(html: &str) -> Option<String> {
-    for marker in ["vqd=\"", "vqd='", "vqd="] {
-        if let Some(pos) = html.find(marker) {
-            let rest = &html[pos + marker.len()..];
-            let end = rest
-                .find(|c: char| !c.is_alphanumeric() && c != '-')
-                .unwrap_or(rest.len());
-            let tok = &rest[..end];
-            if tok.len() >= 8 {
-                return Some(tok.to_string());
-            }
-        }
-    }
-    None
+pub(crate) fn embedder() -> Box<dyn Embedder> {
+    Box::<LocalHashEmbedder>::default()
 }
 
-fn extract_ddg_target_url(href: &str) -> String {
-    if let Some(pos) = href.find("uddg=") {
-        let rest = &href[pos + 5..];
-        let encoded = rest.split('&').next().unwrap_or(rest);
-        let decoded: String = url::form_urlencoded::parse(format!("u={encoded}").as_bytes())
-            .find(|(k, _)| k == "u")
-            .map(|(_, v)| v.into_owned())
-            .unwrap_or_default();
-        if !decoded.is_empty() {
-            return decoded;
-        }
-    }
-    if href.starts_with("//") {
-        return format!("https:{href}");
-    }
-    href.to_string()
+pub(crate) fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn parse_ddg_html(
-    html_body: &str,
-) -> (Vec<SearchResult>, Option<Vec<(String, String)>>) {
-    let doc = Html::parse_document(html_body);
-    let result_sel = Selector::parse(".result").unwrap();
-    let title_sel = Selector::parse("a.result__a").unwrap();
-    let snippet_sel = Selector::parse(".result__snippet").unwrap();
-    let next_form_sel = Selector::parse(".nav-link form input[type='hidden']").unwrap();
-
-    let next_params: Vec<(String, String)> = doc
-        .select(&next_form_sel)
-        .filter_map(|inp| {
-            let name = inp.value().attr("name")?.to_string();
-            let val = inp.value().attr("value").unwrap_or("").to_string();
-            Some((name, val))
-        })
-        .collect();
-    let next_form = if next_params.is_empty() {
-        None
-    } else {
-        Some(next_params)
-    };
-
-    let mut web_hits = Vec::new();
-    for (rank, el) in doc.select(&result_sel).take(30).enumerate() {
-        let Some(a) = el.select(&title_sel).next() else {
-            continue;
-        };
-        let title = normalize_snippet(&a.text().collect::<String>());
-        let raw_href = a.value().attr("href").unwrap_or("");
-        let final_url = extract_ddg_target_url(raw_href);
-        if title.is_empty() || !final_url.starts_with("http") {
-            continue;
-        }
-        let snippet = el
-            .select(&snippet_sel)
-            .next()
-            .map(|s| normalize_snippet(&s.text().collect::<String>()))
-            .unwrap_or_default();
-
-        web_hits.push(SearchResult {
-            doc_id: rank as u32,
-            url: final_url,
-            title,
-            snippet,
-            score: 100.0 - rank as f32,
-        });
+fn page_title(url: &str) -> &'static str {
+    match url.strip_prefix("opensearch://").unwrap_or_default() {
+        "welcome" => "Welcome",
+        "vault" => "Vault",
+        "index" => "Library",
+        "erased" => "Everything erased",
+        _ => "New tab",
     }
-
-    (web_hits, next_form)
-}
-
-fn parse_ddg_images(json_str: &str) -> Vec<ImageResult> {
-    let mut images = Vec::new();
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) else {
-        return images;
-    };
-    let Some(arr) = val.get("results").and_then(|r| r.as_array()) else {
-        return images;
-    };
-    for item in arr.iter().take(24) {
-        let title = item
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Image")
-            .to_string();
-        let image_url = item
-            .get("image")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let thumb_url = item
-            .get("thumbnail")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&image_url)
-            .to_string();
-        let source_url = item
-            .get("url")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&image_url)
-            .to_string();
-        let domain = url::Url::parse(&source_url)
-            .ok()
-            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
-            .unwrap_or_else(|| "web".to_string());
-        if !thumb_url.is_empty() && !source_url.is_empty() {
-            images.push(ImageResult {
-                title,
-                image_url,
-                thumb_url,
-                source_url,
-                domain,
-            });
-        }
-    }
-    images
-}
-
-fn parse_wikimedia_images(json_str: &str) -> Vec<ImageResult> {
-    let mut images = Vec::new();
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) else {
-        return images;
-    };
-    let Some(pages) = val
-        .get("query")
-        .and_then(|q| q.get("pages"))
-        .and_then(|p| p.as_object())
-    else {
-        return images;
-    };
-    for (_id, page) in pages {
-        let title = page
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Image")
-            .trim_start_matches("File:")
-            .to_string();
-        if let Some(info) = page
-            .get("imageinfo")
-            .and_then(|a| a.as_array())
-            .and_then(|a| a.first())
-        {
-            let image_url = info
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let thumb_url = info
-                .get("thumburl")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&image_url)
-                .to_string();
-            let source_url = info
-                .get("descriptionurl")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&image_url)
-                .to_string();
-            if !thumb_url.is_empty() {
-                images.push(ImageResult {
-                    title,
-                    image_url,
-                    thumb_url,
-                    source_url,
-                    domain: "commons.wikimedia.org".to_string(),
-                });
-            }
-        }
-    }
-    images
 }

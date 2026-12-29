@@ -51,6 +51,8 @@ pub struct Tab {
     pub error: Option<String>,
     pub notice: Option<String>,
     pub search: Option<Search>,
+    /// The site whose cookies and storage the tab uses.
+    pub container: String,
     /// The browser's own rendering of the current website: a scriptless or reading view.
     pub html: Option<String>,
     /// The WebView has yet to be told to open the current address.
@@ -76,6 +78,7 @@ impl Tab {
             error: None,
             notice: None,
             search: None,
+            container: String::new(),
             html: None,
             needs_load: true,
             needs_redraw: true,
@@ -121,6 +124,9 @@ impl Tab {
         if self.url() != url {
             self.push(url, title);
         }
+        if self.is_website() {
+            self.container = opensearch_guard::site_of(url);
+        }
         self.arrive();
     }
 
@@ -165,6 +171,22 @@ impl Tab {
     pub fn page_finished(&mut self) {
         self.loading = false;
         self.settled = true;
+    }
+
+    /// Whether the tab is still waiting for the first answer from `host`.
+    pub fn is_opening(&self, host: &str) -> bool {
+        self.is_website()
+            && !self.settled
+            && self.html.is_none()
+            && host_of(self.url()).is_some_and(|h| h.trim_end_matches('.').eq_ignore_ascii_case(host))
+    }
+
+    /// Shows one of the browser's own pages in place of the website, under its address.
+    pub fn show_instead(&mut self, page: String) {
+        self.html = Some(page);
+        self.loading = false;
+        self.settled = true;
+        self.needs_redraw = true;
     }
 
     /// The WebView reports its address. Returns whether the user has moved to a new page, by

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use opensearch_net::{FingerprintShield, IsolatedListener, ProxyPort, SecurityLevel};
+use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{PageLoadEvent, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::filters::Filters;
@@ -45,6 +46,13 @@ pub struct ContainerKey {
     pub name: String,
 }
 
+impl ContainerKey {
+    /// The site this container is for. Tor containers have their tab's number after it.
+    fn site(&self) -> &str {
+        self.name.split('#').next().unwrap_or_default()
+    }
+}
+
 struct Container {
     folder: PathBuf,
     port: Port,
@@ -71,12 +79,19 @@ pub enum Pane {
     Web,
 }
 
+/// Left, top, width and height within the window.
+pub type Area = (f64, f64, f64, f64);
+
+fn rect((x, y, width, height): Area) -> Rect {
+    Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(width, height).into() }
+}
+
 struct Pagelet {
     webview: WebView,
     _context: WebContext,
     container: ContainerKey,
     level: SecurityLevel,
-    bounds: Option<Rect>,
+    bounds: Area,
     shown: bool,
 }
 
@@ -135,6 +150,10 @@ impl WebViews {
         self.containers.contains_key(key)
     }
 
+    pub fn port(&self, key: &ContainerKey) -> Option<u16> {
+        self.containers.get(key).map(|c| c.port.number())
+    }
+
     pub fn add_container(&mut self, key: ContainerKey, port: Port) {
         self.folders_made += 1;
         let folder = self.session.join(format!("site_{}", self.folders_made));
@@ -151,7 +170,7 @@ impl WebViews {
         pane: Pane,
         key: &ContainerKey,
         level: SecurityLevel,
-        bounds: Rect,
+        bounds: Area,
     ) -> Result<(), String> {
         self.panes.remove(&(tab, pane));
         let container = self.containers.get(key).ok_or("The page has no connection to use.")?;
@@ -160,7 +179,7 @@ impl WebViews {
 
         let mut builder = WebViewBuilder::with_web_context(&mut context)
             .with_background_color((24, 24, 24, 255))
-            .with_bounds(bounds)
+            .with_bounds(rect(bounds))
             .with_visible(false)
             .with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
                 host: "127.0.0.1".to_string(),
@@ -184,7 +203,7 @@ impl WebViews {
                 builder = builder.with_initialization_script(
                     &FingerprintShield::preload_hardening_js_with_level(seed, level),
                 );
-                website_handlers(builder, tab, key.name.clone(), self.rules.clone(), send)
+                website_handlers(builder, tab, key.site().to_string(), self.rules.clone(), send)
             }
         };
 
@@ -193,7 +212,7 @@ impl WebViews {
             .map_err(|e| format!("The page could not be shown: {e}"))?;
         self.panes.insert(
             (tab, pane),
-            Pagelet { webview, _context: context, container: key.clone(), level, bounds: Some(bounds), shown: false },
+            Pagelet { webview, _context: context, container: key.clone(), level, bounds, shown: false },
         );
         Ok(())
     }
@@ -203,12 +222,12 @@ impl WebViews {
     }
 
     /// Shows one pane at `bounds` and hides the rest, touching only what has changed.
-    pub fn show_only(&mut self, tab: u64, pane: Pane, bounds: Rect) {
+    pub fn show_only(&mut self, tab: u64, pane: Pane, bounds: Area) {
         for (key, pagelet) in &mut self.panes {
             let wanted = *key == (tab, pane);
-            if wanted && pagelet.bounds != Some(bounds) {
-                let _ = pagelet.webview.set_bounds(bounds);
-                pagelet.bounds = Some(bounds);
+            if wanted && pagelet.bounds != bounds {
+                let _ = pagelet.webview.set_bounds(rect(bounds));
+                pagelet.bounds = bounds;
             }
             if pagelet.shown != wanted {
                 let _ = pagelet.webview.set_visible(wanted);

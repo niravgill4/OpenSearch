@@ -13,7 +13,10 @@ opensearch-crawler = { path = "../opensearch-crawler" }
 opensearch-net = { path = "../opensearch-net" }
 opensearch-ipc = { path = "../opensearch-ipc" }
 opensearch-ai = { path = "../opensearch-ai" }
+opensearch-guard = { path = "../opensearch-guard" }
+bincode.workspace = true
 eframe.workspace = true
+psl = "2.1"
 rand.workspace = true
 wry.workspace = true
 scraper.workspace = true
@@ -22,6 +25,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
+zeroize.workspace = true
+zstd = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

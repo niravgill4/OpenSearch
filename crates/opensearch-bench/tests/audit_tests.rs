@@ -49,7 +49,7 @@ fn fuzz_html_query_and_url_parsers_never_panic() {
         let _ = canonicalize_url(input);
         let _ = RobotsRules::parse(input);
         let _ = extract_html("https://audit.local/", input);
-        let tree = RenderTree::from_html(input);
+        let tree = RenderTree::from_html("https://example.com/", input);
         assert!(!format!("{:?}", tree.nodes).contains("alert(1)"));
     }
 }

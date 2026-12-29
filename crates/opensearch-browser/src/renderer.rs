@@ -18,8 +18,9 @@ pub struct RenderTree {
 }
 
 impl RenderTree {
-    /// Parses HTML into a clean, script-stripped `RenderTree` ready for `egui`/`wgpu` layout.
-    pub fn from_html(html: &str) -> Self {
+    /// Parses the page at `address` into a clean, script-stripped `RenderTree` ready for `egui`/`wgpu` layout.
+    pub fn from_html(address: &str, html: &str) -> Self {
+        let base = url::Url::parse(address).ok();
         let doc = Html::parse_document(html);
         let title_sel = scraper::Selector::parse("title").unwrap();
         let title = doc
@@ -31,13 +32,13 @@ impl RenderTree {
         let mut nodes = Vec::new();
         let body_sel = scraper::Selector::parse("body").unwrap();
         let root = doc.select(&body_sel).next().unwrap_or_else(|| doc.root_element());
-        walk_element(root, &mut nodes);
+        walk_element(root, base.as_ref(), &mut nodes);
 
         Self { title, nodes }
     }
 }
 
-fn walk_element(el: scraper::ElementRef<'_>, out: &mut Vec<RenderNode>) {
+fn walk_element(el: scraper::ElementRef<'_>, base: Option<&url::Url>, out: &mut Vec<RenderNode>) {
     let tag = el.value().name();
     if matches!(tag, "script" | "style" | "noscript" | "svg") {
         return;
@@ -75,7 +76,10 @@ fn walk_element(el: scraper::ElementRef<'_>, out: &mut Vec<RenderNode>) {
                 if !text.is_empty() {
                     out.push(RenderNode::Link {
                         text,
-                        href: href.to_string(),
+                        // The page is shown without its address, so links must be complete.
+                        href: base
+                            .and_then(|b| b.join(href).ok())
+                            .map_or_else(|| href.to_string(), |u| u.to_string()),
                     });
                 }
             }
@@ -84,7 +88,7 @@ fn walk_element(el: scraper::ElementRef<'_>, out: &mut Vec<RenderNode>) {
             for child in el.children() {
                 if let Node::Element(_) = child.value() {
                     if let Some(child_el) = scraper::ElementRef::wrap(child) {
-                        walk_element(child_el, out);
+                        walk_element(child_el, base, out);
                     }
                 }
             }

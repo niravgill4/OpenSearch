@@ -29,10 +29,21 @@ pub struct Visit {
 
 /// Everything private except the library. Unknown and missing fields are tolerated, so that a
 /// vault can be opened by a slightly older or newer version.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrivateData {
     pub history: Vec<Visit>,
+}
+
+impl PrivateData {
+    pub fn is_empty(&self) -> bool {
+        self.history.is_empty()
+    }
+
+    /// Adds what was gathered before the vault was opened.
+    pub fn merge(&mut self, newer: PrivateData) {
+        self.history.extend(newer.history);
+    }
 }
 
 /// Everything a vault holds, serialized and ready to write.

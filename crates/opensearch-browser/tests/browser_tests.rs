@@ -76,7 +76,7 @@ fn test_render_tree_strips_scripts_and_extracts_nodes() {
           </body>
         </html>
     "#;
-    let tree = RenderTree::from_html(html);
+    let tree = RenderTree::from_html("https://example.com/", html);
     assert_eq!(tree.title, "Test Page");
     assert!(tree.nodes.contains(&RenderNode::Heading {
         level: 1,
@@ -87,7 +87,7 @@ fn test_render_tree_strips_scripts_and_extracts_nodes() {
         .contains(&RenderNode::Paragraph("Local pure-Rust rendering.".to_string())));
     assert!(tree.nodes.contains(&RenderNode::Link {
         text: "Example".to_string(),
-        href: "https://example.com".to_string()
+        href: "https://example.com/".to_string()
     }));
 }
 
@@ -186,7 +186,7 @@ fn test_google_html_templates_and_snippet_normalization() {
     assert_eq!((lx, ly), (17.0, 82.5));
 
     // Scriptless Safest mode strips <script>
-    let tree = RenderTree::from_html("<html><head><title>Safe</title><script>evil()</script></head><body><p>Hello</p></body></html>");
+    let tree = RenderTree::from_html("https://example.com/", "<html><head><title>Safe</title><script>evil()</script></head><body><p>Hello</p></body></html>");
     let safest_html = render_scriptless_page_html("https://example.com", &tree);
     assert!(!safest_html.contains("evil()"));
     assert!(safest_html.contains("set to Safest"));
@@ -226,7 +226,7 @@ fn test_addresses_and_terms_never_become_script() {
         assert!(!script.contains("example.com"), "address in script");
     }
 
-    let tree = RenderTree::from_html("<body><a href=\"https://example.com/x'+alert(1)+'\">x</a></body>");
+    let tree = RenderTree::from_html("https://example.com/", "<body><a href=\"https://example.com/x'+alert(1)+'\">x</a></body>");
     let page = render_scriptless_page_html("https://example.com", &tree);
     assert!(page.contains(r#"<a href="https://example.com/x'+alert(1)+'" data-nav>"#));
     assert!(!page.contains("nav:https"));

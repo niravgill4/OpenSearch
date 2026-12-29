@@ -98,7 +98,7 @@ fn main() -> std::io::Result<()> {
     write("file", render_local_file_html("file:///home/sam/notes/harbour-interviews.md", "# Harbour interviews\n\nHe kept the tide table pinned inside the wheelhouse door\nand wrote the ferry times over it in pencil.\n"))?;
     write("reader", render_scriptless_page_html(
         "https://en.wikipedia.org/wiki/Tide_table",
-        &RenderTree::from_html("<title>Tide table</title><body><h1>Tide table</h1><p>Tide tables, sometimes called tide charts, are used for tidal prediction and show the daily times and levels of high and low tides, usually for a particular location.</p><h2>Publication and scope</h2><p>Tide tables are published in various forms, such as paper-based tables and tables available on the Internet.</p><ul><li>Standard ports</li><li>Secondary ports</li></ul><a href='https://en.wikipedia.org/wiki/Tide'>Tide</a><pre>high 04:12  5.1 m</pre></body>"),
+        &RenderTree::from_html("https://en.wikipedia.org/wiki/Tide_table", "<title>Tide table</title><body><h1>Tide table</h1><p>Tide tables, sometimes called tide charts, are used for tidal prediction and show the daily times and levels of high and low tides, usually for a particular location.</p><h2>Publication and scope</h2><p>Tide tables are published in various forms, such as paper-based tables and tables available on the Internet.</p><ul><li>Standard ports</li><li>Secondary ports</li></ul><a href='https://en.wikipedia.org/wiki/Tide'>Tide</a><pre>high 04:12  5.1 m</pre></body>"),
     ))?;
     write("shell", page_shell(
         "Page shell",
