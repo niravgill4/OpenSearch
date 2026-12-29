@@ -597,6 +597,7 @@ fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<
                 ("Ask your library", "go:opensearch://ask"),
                 ("Assistant", "go:opensearch://assistant"),
                 ("Spoken commands", "go:opensearch://voice"),
+                ("Proof of age", "go:opensearch://age"),
             ],
         ),
         (

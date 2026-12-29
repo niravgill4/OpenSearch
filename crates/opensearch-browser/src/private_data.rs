@@ -13,6 +13,7 @@ use opensearch_guard::adblock::AdBlockSettings;
 use opensearch_guard::rules::{ForgetRules, RankingRules, RouteRules, SitePermissions};
 use opensearch_identity::aliases::AliasBook;
 use opensearch_identity::bookmarks::BookmarkStore;
+use opensearch_identity::age::AgeStore;
 use opensearch_identity::passkeys::PasskeyStore;
 use opensearch_identity::passwords::PasswordStore;
 use opensearch_identity::Secret;
@@ -55,6 +56,8 @@ pub struct PrivateData {
     pub bookmarks: BookmarkStore,
     pub passwords: PasswordStore,
     pub passkeys: PasskeyStore,
+    /// Not copied to other devices, because each proof may be used only once.
+    pub age: AgeStore,
     pub aliases: AliasBook,
     pub alias_account: AliasAccount,
     pub projects: Vec<Project>,

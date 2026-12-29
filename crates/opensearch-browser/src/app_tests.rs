@@ -177,7 +177,7 @@ fn every_page_of_the_browser_exists_and_its_buttons_do_something() {
     let names = [
         "memory", "bookmarks", "projects", "offline", "passwords", "aliases", "receipt", "leaks", "import",
         "personas", "nearby", "settings", "sync", "recovery", "travel", "downloads", "site?site=example.com",
-        "ask", "compare", "model", "assistant", "addons", "voice",
+        "ask", "compare", "model", "assistant", "addons", "voice", "age",
     ];
     for name in names {
         app.open(&format!("opensearch://{name}"));
@@ -195,6 +195,7 @@ fn every_page_of_the_browser_exists_and_its_buttons_do_something() {
 const FEATURES: &str = concat!(
     include_str!("features/accounts.rs"),
     include_str!("features/addons.rs"),
+    include_str!("features/age.rs"),
     include_str!("features/assistant.rs"),
     include_str!("features/help.rs"),
     include_str!("features/bring.rs"),
@@ -383,4 +384,34 @@ fn an_add_on_is_off_until_allowed_and_does_not_run_once_altered() {
     app.command(&format!("addon_add:{}", file.display()));
     app.command(&format!("addon_remove:{id}"));
     assert!(app.addons.is_empty() && app.settings.addons.is_empty() && !kept.exists());
+}
+
+#[test]
+fn a_proof_of_age_is_never_sent_without_asking() {
+    let home = Home::new("age");
+    let mut app = home.start();
+    app.command("vault_submit:a long enough passphrase");
+    until(&mut app, "the vault", |app| app.vault.is_some());
+    app.open("https://shop.example/wine");
+    let id = app.tab().id;
+    let query = r#"{"credentials":[{"id":"a","format":"mso_mdoc","meta":{"doctype_value":"eu.europa.ec.av.1"},"claims":[{"path":["eu.europa.ec.av.1","CLAIM"]}]}]}"#;
+    let ask = |claim: &str| {
+        let query: String = url::form_urlencoded::byte_serialize(query.replace("CLAIM", claim).as_bytes()).collect();
+        format!("av://?response_type=vp_token&response_mode=direct_post&client_id=redirect_uri%3Ahttps%3A%2F%2Fcheck.example%2Fa&response_uri=https%3A%2F%2Fcheck.example%2Fa&nonce=n&dcql_query={query}")
+    };
+    app.age_link(id, &ask("birth_date"));
+    assert!(app.age_prompt().is_none() && app.status.contains("more than your age"), "{}", app.status);
+    app.age_link(id, &ask("age_over_18"));
+    let prompt = app.age_prompt().unwrap();
+    assert!(prompt.text.starts_with("shop.example wants proof that you are at least 18. The proof goes to check.example."));
+    assert_eq!(prompt.choices[0].0, "Get proofs");
+    app.command("age_send");
+    assert!(app.age_prompt().is_some(), "there is nothing to send");
+    app.open("https://other.example/");
+    app.tick(&egui::Context::default());
+    assert!(app.age_asks.is_empty());
+
+    app.command(r#"age_offer:openid-credential-offer://?credential_offer={"credential_issuer":"https://id.example","credential_configuration_ids":["proof_of_age"],"grants":{"urn:ietf:params:oauth:grant-type:pre-authorized_code":{"pre-authorized_code":"x","tx_code":{}}}}"#);
+    let page = app.feature_page("age").unwrap();
+    assert!(page.contains("id.example offers proofs") && page.contains("Code from the issuer"));
 }

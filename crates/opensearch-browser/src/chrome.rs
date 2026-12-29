@@ -76,7 +76,7 @@ impl OpenSearchApp {
             };
             return Some(Prompt { text, choices: choices.iter().copied().map(owned).collect() });
         }
-        if let Some(prompt) = self.passkey_prompt() {
+        if let Some(prompt) = self.passkey_prompt().or_else(|| self.age_prompt()) {
             return Some(prompt);
         }
         let offer = &self.tab().offer;

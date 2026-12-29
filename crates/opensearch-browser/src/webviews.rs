@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+use opensearch_identity::age::{AgeQuestion, Offer};
 use opensearch_guard::rules::Permission;
 use opensearch_net::{FingerprintShield, IsolatedListener, ProxyPort, SecurityLevel};
 use wry::dpi::{LogicalPosition, LogicalSize};
@@ -36,6 +37,8 @@ pub enum WebEvent {
     Permission { tab: u64, url: String, permission: Permission, answer: Answer },
     /// The page at `url` asks for a passkey. The message is the page's own and not to be trusted.
     Passkey { tab: u64, url: String, message: String },
+    /// The page tried to open a link that asks for a proof of age, or offers some.
+    AgeLink { tab: u64, url: String },
 }
 
 pub type Answer = Box<dyn FnOnce(bool)>;
@@ -377,10 +380,16 @@ fn website_handlers<'a>(
                 stopped(WebEvent::Stopped { tab, url, reason });
                 false
             }
+            None if Offer::is_link(&url) && !is_web_url(&url) || AgeQuestion::is_link(&url) => {
+                stopped(WebEvent::AgeLink { tab, url });
+                false
+            }
             None => is_web_url(&url) || url.starts_with("about:") || url.starts_with("blob:"),
         })
         .with_new_window_req_handler(move |url| {
-            if is_web_url(&url) {
+            if AgeQuestion::is_link(&url) {
+                opened(WebEvent::AgeLink { tab, url });
+            } else if is_web_url(&url) {
                 opened(WebEvent::NewTab { from: tab, url });
             }
             false

@@ -19,6 +19,7 @@ use opensearch_docs::maps::KeptMap;
 use opensearch_guard::receipt::ReceiptLog;
 use opensearch_guard::report::signal_script;
 use opensearch_guard::rules::{Access, Permission, Setting, SitePermissions};
+use opensearch_identity::age::Offer;
 use opensearch_identity::passkeys::page_script;
 use opensearch_net::{
     ConnectionEvent, Outcome, Dial, DohResolver, EmbeddedTorProxy, Gate, IsolationPartition, RoutingPolicy, SecurityLevel,
@@ -32,7 +33,7 @@ use crate::library::Library;
 use crate::pages;
 use crate::paths::{new_session_folder, Paths};
 use crate::features::{
-    load_addons, record_connection, source_name, Assistant, Check, Download, Installed, Models, PasskeyAsk, Records, RECORDS_KEPT,
+    load_addons, record_connection, source_name, Assistant, Check, Download, Installed, Models, AgeAsk, PasskeyAsk, Records, RECORDS_KEPT,
 };
 use crate::private_data::PrivateData;
 use crate::settings::Settings;
@@ -106,6 +107,9 @@ pub struct OpenSearchApp {
     /// What answers to requests for passkeys are called inside websites.
     pub(crate) passkeys_name: String,
     pub(crate) passkey_asks: Vec<PasskeyAsk>,
+    pub(crate) age_asks: Vec<AgeAsk>,
+    /// Proofs of age an issuer offers, waiting for the user.
+    pub(crate) age_offer: Option<Offer>,
     /// When the vault was last opened with its passphrase.
     pub(crate) vault_opened_at: Option<Instant>,
     clients: HashMap<String, ShieldedClient>,
@@ -222,6 +226,8 @@ impl OpenSearchApp {
             signals_name,
             passkeys_name,
             passkey_asks: Vec::new(),
+            age_asks: Vec::new(),
+            age_offer: None,
             vault_opened_at: None,
             clients: HashMap::new(),
             library: Arc::new(RwLock::new(Library::new(embedder()))),
@@ -738,6 +744,7 @@ impl OpenSearchApp {
                 self.permission_asked(tab, &url, permission, answer);
             }
             WebEvent::Passkey { tab, url, message } => self.passkey_asked(tab, &url, &message),
+            WebEvent::AgeLink { tab, url } => self.age_link(tab, &url),
             WebEvent::Stopped { tab, url, reason } => self.stopped(tab, &url, reason),
         }
     }
@@ -818,6 +825,7 @@ impl OpenSearchApp {
         }
         // The pages that asked these are gone, so nothing waits for an answer.
         self.passkey_asks.retain(|a| open.contains(&(a.tab, a.visit)));
+        self.age_asks.retain(|a| open.contains(&(a.tab, a.visit)));
     }
 
     fn stopped(&mut self, id: u64, url: &str, reason: Stop) {
@@ -1073,6 +1081,7 @@ fn page_title(url: &str) -> &'static str {
         "assistant" => "Assistant",
         "addons" => "Add-ons",
         "voice" => "Spoken commands",
+        "age" => "Proof of age",
         "receipt" => "Privacy receipt",
         "versions" => "Earlier versions",
         "index" => "Library",
