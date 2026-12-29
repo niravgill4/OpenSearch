@@ -27,6 +27,7 @@ pub(crate) fn source_name(key: &ContainerKey) -> String {
 pub(crate) fn record_connection(records: &ReceiptLog, route: Route, event: &ConnectionEvent) {
     let (route, name) = match event.source.split_once('|') {
         Some(("Vpn", name)) => (GuardRoute::Vpn, name),
+        Some(("Mixnet", name)) => (GuardRoute::Mixnet, name),
         Some((_, name)) => (guard_route(route), name),
         None => (guard_route(route), ""),
     };
@@ -59,6 +60,7 @@ pub(crate) fn guard_route(route: Route) -> GuardRoute {
         Route::Direct => GuardRoute::Direct,
         Route::Tor => GuardRoute::Tor,
         Route::Vpn => GuardRoute::Vpn,
+        Route::Mixnet => GuardRoute::Mixnet,
     }
 }
 

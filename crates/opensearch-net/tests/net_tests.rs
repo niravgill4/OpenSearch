@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use opensearch_index::{PirDatabase, PirShardServer};
 use opensearch_net::{
-    build_dns_a_query, is_public_address, parse_dns_response, sanitize_url, CoverTrafficScheduler, DohResolver, Gate, Dial, Outcome,
-    EmbeddedTorProxy, FingerprintShield, FirstPartyCookieJar, IsolationPartition, MixNode,
-    MixNodeServer, MixnetClient, NetError, PeeledHop, PirHttpClient, PirHttpServer, RoutingPolicy,
-    SecurityLevel, SessionRoutingState, ShieldedClient, ShieldedSocksProxy, SphinxPacket,
-    SplitStateCoordinator, TorStatus, TrackerBlocker, SPHINX_PACKET_SIZE,
+    build_dns_a_query, is_public_address, parse_dns_response, sanitize_url, DohResolver, Gate, Dial, Outcome,
+    EmbeddedTorProxy, FingerprintShield, FirstPartyCookieJar, IsolationPartition,
+    NetError, PirHttpClient, PirHttpServer, RoutingPolicy,
+    SecurityLevel, SessionRoutingState, ShieldedClient, ShieldedSocksProxy,
+    SplitStateCoordinator, TorStatus, TrackerBlocker,
 };
 
 #[test]
@@ -140,75 +140,6 @@ async fn test_shielded_socks_proxy_blocks_trackers_and_binds_loopback() {
 }
 
 #[test]
-fn test_pq_sphinx_mixnet_and_cover_traffic() {
-    let n1 = MixNode::generate([1u8; 16]);
-    let n2 = MixNode::generate([2u8; 16]);
-    let n3 = MixNode::generate([3u8; 16]);
-    let route = [
-        (n1.id, n1.public_key()),
-        (n2.id, n2.public_key()),
-        (n3.id, n3.public_key()),
-    ];
-
-    let msg = b"GET https://example.com/search?q=privacy";
-    let packet = SphinxPacket::build(&route, msg, false).unwrap();
-    assert_eq!(packet.as_bytes().len(), SPHINX_PACKET_SIZE);
-
-    let hop1 = n1.peel(&packet).unwrap();
-    let p2 = match hop1 {
-        PeeledHop::Forward { next_node_id, packet } => {
-            assert_eq!(next_node_id, n2.id);
-            assert_eq!(packet.as_bytes().len(), SPHINX_PACKET_SIZE);
-            packet
-        }
-        _ => panic!("expected Forward at hop 1"),
-    };
-
-    let hop2 = n2.peel(&p2).unwrap();
-    let p3 = match hop2 {
-        PeeledHop::Forward { next_node_id, packet } => {
-            assert_eq!(next_node_id, n3.id);
-            assert_eq!(packet.as_bytes().len(), SPHINX_PACKET_SIZE);
-            packet
-        }
-        _ => panic!("expected Forward at hop 2"),
-    };
-
-    let hop3 = n3.peel(&p3).unwrap();
-    match hop3 {
-        PeeledHop::Final { is_cover, payload } => {
-            assert!(!is_cover);
-            assert_eq!(payload, msg);
-        }
-        _ => panic!("expected Final at hop 3"),
-    }
-
-    // Constant-rate cover traffic scheduler emits uniform 8192-byte frames.
-    let mut sched = CoverTrafficScheduler::new(50);
-    sched.enqueue_real(packet);
-    let f1 = sched.next_frame(&route).unwrap();
-    let f2 = sched.next_frame(&route).unwrap();
-    assert_eq!(f1.as_bytes().len(), SPHINX_PACKET_SIZE);
-    assert_eq!(f2.as_bytes().len(), SPHINX_PACKET_SIZE);
-    assert_eq!(sched.real_frames_emitted, 1);
-    assert_eq!(sched.cover_frames_emitted, 1);
-
-    // Peel the cover frame through all 3 hops and verify it is marked `is_cover = true`.
-    let c2 = match n1.peel(&f2).unwrap() {
-        PeeledHop::Forward { packet, .. } => packet,
-        _ => panic!("expected Forward"),
-    };
-    let c3 = match n2.peel(&c2).unwrap() {
-        PeeledHop::Forward { packet, .. } => packet,
-        _ => panic!("expected Forward"),
-    };
-    match n3.peel(&c3).unwrap() {
-        PeeledHop::Final { is_cover, .. } => assert!(is_cover),
-        _ => panic!("expected Final cover"),
-    }
-}
-
-#[test]
 fn test_oblivious_split_state_routing() {
     let state = SessionRoutingState {
         session_id: [0xABu8; 16],
@@ -232,64 +163,6 @@ fn test_oblivious_split_state_routing() {
     let mut tampered = shares.clone();
     tampered[1].share_bytes[0] ^= 0xFF;
     assert!(SplitStateCoordinator::reconstruct(&tampered, &key).is_err());
-}
-
-#[tokio::test]
-async fn test_live_tcp_3hop_pq_sphinx_mixnet_and_exit_fetch() {
-    use std::collections::HashMap;
-    use tokio::io::AsyncWriteExt;
-
-    // Start a local mock origin website.
-    let origin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin_addr = origin_listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        while let Ok((mut sock, _)) = origin_listener.accept().await {
-            let mut req_buf = [0u8; 1024];
-            let _ = sock.read(&mut req_buf).await;
-            let body = b"<html><body>Hello through PQ Mixnet!</body></html>";
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = sock.write_all(resp.as_bytes()).await;
-            let _ = sock.write_all(body).await;
-            let _ = sock.shutdown().await;
-        }
-    });
-
-    let dir = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
-    let blocker = Arc::new(TrackerBlocker::with_builtin_rules());
-    let http = reqwest::Client::new();
-    let rt = tokio::runtime::Handle::current();
-
-    let n1 = MixNodeServer::start(&rt, [1u8; 16], "127.0.0.1:0", Arc::clone(&dir), false, Arc::clone(&blocker), http.clone()).unwrap();
-    let n2 = MixNodeServer::start(&rt, [2u8; 16], "127.0.0.1:0", Arc::clone(&dir), false, Arc::clone(&blocker), http.clone()).unwrap();
-    let n3 = MixNodeServer::start(&rt, [3u8; 16], "127.0.0.1:0", Arc::clone(&dir), true, Arc::clone(&blocker), http).unwrap();
-
-    {
-        let mut w = dir.write().await;
-        w.insert([1u8; 16], n1.addr());
-        w.insert([2u8; 16], n2.addr());
-        w.insert([3u8; 16], n3.addr());
-    }
-
-    let route = vec![n1.info(), n2.info(), n3.info()];
-
-    // Send a real HTTP GET through all 3 PQ Sphinx TCP hops.
-    let url = format!("http://{}/index.html", origin_addr);
-    let resp = MixnetClient::send_request(&route, "GET", &url, Vec::new()).await.unwrap();
-    assert_eq!(resp.status, 200);
-    assert_eq!(resp.body, b"<html><body>Hello through PQ Mixnet!</body></html>");
-
-    // Exit node blocks trackers before touching the network.
-    let blocked = MixnetClient::send_request(&route, "GET", "https://doubleclick.net/track.js", Vec::new())
-        .await
-        .unwrap();
-    assert_eq!(blocked.status, 403);
-
-    // Send an indistinguishable cover frame over the live TCP mixnet.
-    MixnetClient::send_cover_frame(&route).await.unwrap();
 }
 
 #[tokio::test]
@@ -495,4 +368,41 @@ async fn test_many_lookups_of_one_name_all_finish() {
         let failed = tokio::time::timeout(std::time::Duration::from_secs(20), lookup).await;
         assert!(failed.expect("a lookup hung").unwrap());
     }
+}
+
+/// Three relays on this computer, and a real website behind them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn real_a_website_opens_through_the_mixnet() {
+    use opensearch_mixnet::{Directory, ExitPolicy, Mixnet, Relay, RelayEntry, RelayKey, Rhythm};
+
+    let mut directory = Directory { name: "Test".into(), expires: u64::MAX, rhythm: Rhythm::default(), relays: Vec::new() };
+    let mut listeners = Vec::new();
+    for n in 0..3u8 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        directory.relays.push(RelayEntry {
+            name: n.to_string(),
+            operator: n.to_string(),
+            address: listener.local_addr().unwrap().to_string(),
+            key: data_encoding::BASE64.encode(RelayKey::from_seed([n; 32]).public()),
+            exit: n == 0,
+        });
+        listeners.push(listener);
+    }
+    let mut relays = Vec::new();
+    for (n, listener) in listeners.into_iter().enumerate() {
+        let exit = (n == 0).then(ExitPolicy::default);
+        relays.push(Relay::start(listener, RelayKey::from_seed([n as u8; 32]), directory.clone(), exit).await.unwrap());
+    }
+    let gate = Gate::new(Arc::new(TrackerBlocker::with_builtin_rules()), Arc::new(AtomicBool::new(false)));
+    let doh = Arc::new(DohResolver::new("https://1.1.1.1/dns-query").unwrap());
+    let proxy = ShieldedSocksProxy::start(&tokio::runtime::Handle::current(), gate, doh).unwrap();
+    let port = proxy.listen("test", Dial::Mixnet(Mixnet::new(directory).lane())).unwrap();
+    let policy = RoutingPolicy::TorIsolated { socks5_addr: format!("127.0.0.1:{}", port.port()), isolation_id: "test".into() };
+    let client = ShieldedClient::new(policy, TrackerBlocker::with_builtin_rules(), "https://1.1.1.1/dns-query").unwrap();
+    let url = "https://example.com/";
+    let page = client.fetch_shielded(url, &IsolationPartition::new(url, "test")).await.unwrap();
+    assert!(page.status == 200 && page.body.contains("Example Domain"));
+    assert!(relays.iter().all(|r| r.circuits() == 1));
+    println!("MIXNET opened {url}");
 }

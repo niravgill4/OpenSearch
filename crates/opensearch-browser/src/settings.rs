@@ -22,6 +22,10 @@ pub struct Settings {
     pub strict_sites: bool,
     /// The VPN's SOCKS5 proxy, as `host:port`. Empty when there is none.
     pub vpn_proxy: String,
+    /// Where the list of a mix network's relays is, and the public key of who signs it. Both are
+    /// empty when there is none.
+    pub mixnet_list: String,
+    pub mixnet_publisher: String,
     /// Where web searches go.
     pub web_sources: Vec<Provider>,
     pub personas: Vec<String>,
@@ -44,6 +48,8 @@ impl Default for Settings {
             remember_pages: false,
             strict_sites: false,
             vpn_proxy: String::new(),
+            mixnet_list: String::new(),
+            mixnet_publisher: String::new(),
             web_sources: vec![Provider::DuckDuckGo],
             personas: Vec::new(),
             confirm_person: false,

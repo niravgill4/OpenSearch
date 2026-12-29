@@ -43,7 +43,7 @@ jobs:
       - run: npm ci
         working-directory: crates/opensearch-identity/tests/age-issuer
         if: always()
-      - run: cargo test -p opensearch-identity --locked -- --ignored real_
+      - run: cargo test -p opensearch-identity -p opensearch-net --locked -- --ignored --nocapture real_
         if: always()
 
   # Starts the real browser on Windows and uses it like a person would.

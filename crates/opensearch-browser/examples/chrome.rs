@@ -51,6 +51,7 @@ fn main() -> eframe::Result<()> {
         website: !has("tor"),
         bookmarked: false,
         vpn: has("vpn"),
+        mixnet: false,
         status: String::new(),
     };
     let dark = has("dark");

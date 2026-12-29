@@ -16,6 +16,7 @@ opensearch-ai = { path = "../opensearch-ai" }
 opensearch-assist = { path = "../opensearch-assist" }
 opensearch-docs = { path = "../opensearch-docs" }
 opensearch-guard = { path = "../opensearch-guard" }
+opensearch-mixnet = { path = "../opensearch-mixnet" }
 opensearch-identity = { path = "../opensearch-identity" }
 bincode.workspace = true
 eframe.workspace = true

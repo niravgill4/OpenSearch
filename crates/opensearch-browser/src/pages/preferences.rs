@@ -103,6 +103,7 @@ pub struct SiteView<'a> {
     pub remember: &'a str,
     pub permissions: Vec<(Permission, Setting)>,
     pub vpn: bool,
+    pub mixnet: bool,
     pub kept: bool,
     pub notice: Option<&'a str>,
 }
@@ -112,9 +113,13 @@ pub fn site(view: &SiteView) -> String {
     if view.vpn {
         routes.push(("vpn", "Always my VPN"));
     }
+    if view.mixnet {
+        routes.push(("mixnet", "Always the mixnet"));
+    }
     let route = match view.route {
         Some(Route::Tor) => "tor",
         Some(Route::Vpn) => "vpn",
+        Some(Route::Mixnet) => "mixnet",
         _ => "usual",
     };
     let rank = match view.rank {

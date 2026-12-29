@@ -12,6 +12,7 @@ mod maps;
 mod offline;
 mod organise;
 mod age;
+mod mixnet;
 mod passkeys;
 mod preferences;
 mod proof;
@@ -51,6 +52,7 @@ impl OpenSearchApp {
             || self.maps_command(name, value)
             || self.passkeys_command(name, value)
             || self.age_command(name, value)
+            || self.mixnet_command(name, value)
             || self.choose_file(name, value)
     }
 
@@ -70,6 +72,7 @@ impl OpenSearchApp {
             .or_else(|| self.addons_page(name))
             .or_else(|| self.voice_page(name))
             .or_else(|| self.age_page(name))
+            .or_else(|| self.mixnet_page(name))
             .or_else(|| self.maps_page(name))
     }
 

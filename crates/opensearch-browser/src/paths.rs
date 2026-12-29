@@ -38,6 +38,11 @@ impl Paths {
         self.vault.with_file_name("opensearch.recovery")
     }
 
+    /// The signed list of a mix network's relays.
+    pub fn relays(&self) -> PathBuf {
+        self.settings.with_file_name("relays.json")
+    }
+
     /// Encrypted maps, whose names and keys are in the vault.
     pub fn maps(&self) -> PathBuf {
         self.settings.with_file_name("maps")

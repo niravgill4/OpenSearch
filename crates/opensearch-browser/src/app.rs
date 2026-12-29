@@ -20,6 +20,7 @@ use opensearch_guard::receipt::ReceiptLog;
 use opensearch_guard::report::signal_script;
 use opensearch_guard::rules::{Access, Permission, Setting, SitePermissions};
 use opensearch_identity::age::Offer;
+use opensearch_mixnet::Mixnet;
 use opensearch_identity::passkeys::page_script;
 use opensearch_net::{
     ConnectionEvent, Outcome, Dial, DohResolver, EmbeddedTorProxy, Gate, IsolationPartition, RoutingPolicy, SecurityLevel,
@@ -107,6 +108,7 @@ pub struct OpenSearchApp {
     /// What answers to requests for passkeys are called inside websites.
     pub(crate) passkeys_name: String,
     pub(crate) passkey_asks: Vec<PasskeyAsk>,
+    pub(crate) mixnet: Option<Arc<Mixnet>>,
     pub(crate) age_asks: Vec<AgeAsk>,
     /// Proofs of age an issuer offers, waiting for the user.
     pub(crate) age_offer: Option<Offer>,
@@ -226,6 +228,7 @@ impl OpenSearchApp {
             signals_name,
             passkeys_name,
             passkey_asks: Vec::new(),
+            mixnet: None,
             age_asks: Vec::new(),
             age_offer: None,
             vault_opened_at: None,
@@ -486,7 +489,7 @@ impl OpenSearchApp {
                 self.wake_tor();
                 self.tor_proxy.as_ref().ok_or(NO_PROXY)?.socks5_addr()
             }
-            Route::Vpn => {
+            Route::Vpn | Route::Mixnet => {
                 let key = ContainerKey { route, name: "fetch".to_string() };
                 self.ensure_container(&key)?;
                 format!("127.0.0.1:{}", self.webviews.port(&key).ok_or(NO_PROXY)?)
@@ -544,9 +547,11 @@ impl OpenSearchApp {
         }
         let label = &source_name(key);
         let port = match key.route {
-            Route::Direct | Route::Vpn => {
+            Route::Direct | Route::Vpn | Route::Mixnet => {
                 let dial = if key.route == Route::Direct {
                     Dial::Direct
+                } else if key.route == Route::Mixnet {
+                    Dial::Mixnet(self.mixnet()?.lane())
                 } else if self.settings.vpn_proxy.is_empty() {
                     return Err("Add your VPN's proxy address in Settings first.".to_string());
                 } else {
@@ -983,6 +988,7 @@ impl OpenSearchApp {
         let route = match mode {
             "tor" => Route::Tor,
             "vpn" => Route::Vpn,
+            "mixnet" => Route::Mixnet,
             _ => Route::Direct,
         };
         if self.tab().url() == WELCOME {
@@ -1082,6 +1088,7 @@ fn page_title(url: &str) -> &'static str {
         "addons" => "Add-ons",
         "voice" => "Spoken commands",
         "age" => "Proof of age",
+        "mixnet" => "Mixnet",
         "receipt" => "Privacy receipt",
         "versions" => "Earlier versions",
         "index" => "Library",

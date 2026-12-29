@@ -48,6 +48,8 @@ pub struct ChromeView {
     pub bookmarked: bool,
     /// A VPN proxy is set up, so it can be chosen.
     pub vpn: bool,
+    /// A mix network is set up, so it can be chosen.
+    pub mixnet: bool,
     pub status: String,
 }
 
@@ -149,6 +151,11 @@ fn frame_colors(route: Route) -> FrameColors {
             strip: Color32::from_rgb(0x0a, 0x28, 0x45),
             bar: Color32::from_rgb(0x12, 0x3b, 0x61),
             hover: Color32::from_rgb(0x20, 0x51, 0x7e),
+        },
+        Route::Mixnet => FrameColors {
+            strip: Color32::from_rgb(0x3a, 0x22, 0x08),
+            bar: Color32::from_rgb(0x57, 0x34, 0x0f),
+            hover: Color32::from_rgb(0x6e, 0x46, 0x19),
         },
         Route::Offline => FrameColors {
             strip: Color32::from_rgb(0x28, 0x2c, 0x2a),
@@ -334,6 +341,7 @@ fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, width: 
         Route::Direct => "direct connection",
         Route::Tor => "through Tor",
         Route::Vpn => "through your VPN’s proxy",
+        Route::Mixnet => "through the mixnet",
         Route::Offline => "offline",
     };
     let name = format!("{}, {via}", tab.title);
@@ -418,6 +426,7 @@ fn address_bar(ui: &mut Ui, view: &ChromeView, colors: &FrameColors, p: &Palette
         Route::Direct => "Direct",
         Route::Tor => "Tor",
         Route::Vpn => "VPN",
+        Route::Mixnet => "Mixnet",
         Route::Offline => "Offline",
     };
     let galley = ui.painter().layout_no_wrap(label.to_string(), semibold(13.5), FRAME_INK);
@@ -598,6 +607,7 @@ fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<
                 ("Assistant", "go:opensearch://assistant"),
                 ("Spoken commands", "go:opensearch://voice"),
                 ("Proof of age", "go:opensearch://age"),
+                ("Mixnet", "go:opensearch://mixnet"),
             ],
         ),
         (
@@ -655,15 +665,17 @@ fn connection_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, out: &m
                 Route::Direct => "direct",
                 Route::Tor => "tor",
                 Route::Vpn => "vpn",
+                Route::Mixnet => "mixnet",
                 Route::Offline => "offline",
             };
             for (value, name, effect) in [
                 ("direct", "Direct", "Fastest. Your provider sees which sites you visit, and sites see your IP address."),
                 ("tor", "Tor", "Slower. Sites see a Tor address instead of yours."),
                 ("vpn", "VPN", "Through your VPN’s proxy. Sites see its address instead of yours."),
+                ("mixnet", "Mixnet", "Slowest. Also hides from someone who watches your line when you send something."),
                 ("offline", "Offline", "Nothing is sent, from any tab."),
             ] {
-                if value == "vpn" && !view.vpn {
+                if (value == "vpn" && !view.vpn) || (value == "mixnet" && !view.mixnet) {
                     continue;
                 }
                 if option(ui, Kind::Radio, value == route, name, effect, p) {

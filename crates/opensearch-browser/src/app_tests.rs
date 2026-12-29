@@ -162,6 +162,8 @@ fn offline_opens_nothing_and_changing_route_reopens_the_page() {
     assert!(app.tab().visit > visit && app.tab().needs_load);
     // A route that is not set up must fail rather than go another way.
     assert!(app.client(Route::Vpn, "test").is_err());
+    app.command("set_mode:mixnet");
+    assert!(app.client(Route::Mixnet, "test").is_err());
     app.command("go:http://plain.example/a");
     assert_eq!(app.tab().url(), "https://plain.example/a");
     app.command("open_insecure:http://plain.example/a");
@@ -177,7 +179,7 @@ fn every_page_of_the_browser_exists_and_its_buttons_do_something() {
     let names = [
         "memory", "bookmarks", "projects", "offline", "passwords", "aliases", "receipt", "leaks", "import",
         "personas", "nearby", "settings", "sync", "recovery", "travel", "downloads", "site?site=example.com",
-        "ask", "compare", "model", "assistant", "addons", "voice", "age",
+        "ask", "compare", "model", "assistant", "addons", "voice", "age", "mixnet",
     ];
     for name in names {
         app.open(&format!("opensearch://{name}"));
@@ -196,6 +198,7 @@ const FEATURES: &str = concat!(
     include_str!("features/accounts.rs"),
     include_str!("features/addons.rs"),
     include_str!("features/age.rs"),
+    include_str!("features/mixnet.rs"),
     include_str!("features/assistant.rs"),
     include_str!("features/help.rs"),
     include_str!("features/bring.rs"),

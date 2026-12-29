@@ -32,6 +32,8 @@ pub enum Route {
     Tor,
     /// The user's own VPN, through its proxy.
     Vpn,
+    /// Relays that also hide when something is sent.
+    Mixnet,
     Offline,
 }
 
@@ -266,6 +268,7 @@ pub fn render_home_html(view: &HomeView) -> String {
         Route::Direct => ("direct", "Searches your library first, then the web over a direct connection."),
         Route::Tor => ("tor", "Searches your library first, then the web through Tor."),
         Route::Vpn => ("vpn", "Searches your library first, then the web through your VPN."),
+        Route::Mixnet => ("mixnet", "Searches your library first, then the web through the mixnet."),
         Route::Offline => ("offline", "You are offline. Only your library is searched."),
     };
     let library = if view.saved == 0 {

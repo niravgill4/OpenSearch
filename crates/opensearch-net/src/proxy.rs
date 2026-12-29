@@ -1,7 +1,8 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use opensearch_mixnet::{is_public_address, Lane};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::AbortHandle;
@@ -11,42 +12,16 @@ use crate::error::NetError;
 use crate::gate::{bind_loopback, Gate};
 use crate::tor::read_socks5_connect;
 
-/// Whether `ip` is an address on the public internet. Websites must not be able to use the
-/// browser to reach this computer or the network it is on.
-pub fn is_public_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_public_v4(v4),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => is_public_v4(v4),
-            None => is_public_v6(v6),
-        },
-    }
-}
-
-fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    !(a == 0
-        || a >= 224
-        || ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        // Carrier-grade NAT, 100.64.0.0/10.
-        || (a == 100 && (64..128).contains(&b)))
-}
-
-fn is_public_v6(ip: Ipv6Addr) -> bool {
-    // Only global unicast, 2000::/3, is public.
-    ip.segments()[0] & 0xe000 == 0x2000
-}
-
 /// How a port reaches the internet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum Dial {
     /// Straight from this computer, with names looked up over HTTPS.
     Direct,
     /// Through another SOCKS5 proxy at this `host:port`, such as a VPN's, which also looks up
     /// names. If it is down the connection fails: nothing goes out directly instead.
     Upstream(String),
+    /// Through the relays of a mix network, the last of which looks up names.
+    Mixnet(Lane),
 }
 
 /// Loopback SOCKS5 proxy for traffic that does not use Tor.
@@ -149,6 +124,10 @@ async fn handle(
     let connected = match dial {
         Dial::Direct => dial_direct(doh, &host, port).await,
         Dial::Upstream(proxy) => dial_upstream(proxy, &host, port).await,
+        Dial::Mixnet(lane) => match lane.connect(&host, port).await {
+            Ok(mut remote) => return passage.carry(&mut stream, &mut remote).await,
+            Err(e) => Err(DialError::Failed(format!("mixnet: {e}"))),
+        },
     };
     match connected {
         Ok(mut remote) => {

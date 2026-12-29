@@ -23,6 +23,7 @@ pub enum Route {
     Direct,
     Tor,
     Vpn,
+    Mixnet,
 }
 
 /// One search, belonging to the tab that made it.

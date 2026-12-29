@@ -23,6 +23,7 @@ pub enum Route {
     Direct,
     Tor,
     Vpn,
+    Mixnet,
 }
 
 impl Route {
@@ -31,6 +32,7 @@ impl Route {
             Route::Direct => "direct connection",
             Route::Tor => "Tor",
             Route::Vpn => "VPN",
+            Route::Mixnet => "mixnet",
         }
     }
 }
