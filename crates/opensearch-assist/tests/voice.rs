@@ -80,3 +80,14 @@ fn very_long_sentences_are_broken_up() {
     assert!(speakable(&"é".repeat(1000)).len() == 4);
     assert!(speakable(&"a. ".repeat(100_000)).len() <= 5000);
 }
+
+#[test]
+fn every_listed_phrase_is_a_command() {
+    use opensearch_assist::voice::{parse, FIXED, OPEN, SEARCH};
+    for phrase in FIXED {
+        assert!(parse(phrase).is_some(), "{phrase}");
+    }
+    for start in SEARCH.iter().chain(OPEN) {
+        assert!(parse(&format!("{start} the tide tables")).is_some(), "{start}");
+    }
+}

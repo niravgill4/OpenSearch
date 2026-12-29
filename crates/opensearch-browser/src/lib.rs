@@ -26,6 +26,8 @@ mod webview_windows;
 mod windows_connections;
 #[cfg(windows)]
 mod windows_hello;
+#[cfg(windows)]
+mod windows_speech;
 mod webviews;
 
 pub use app::OpenSearchApp;

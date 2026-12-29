@@ -8,6 +8,7 @@ description = "Hardened rustls networking, DoH/ODoH, tracker blocker, FPI, and p
 [dependencies]
 opensearch-crawler = { path = "../opensearch-crawler" }
 opensearch-index = { path = "../opensearch-index" }
+opensearch-mixnet = { path = "../opensearch-mixnet" }
 opensearch-vault = { path = "../opensearch-vault" }
 aho-corasick.workspace = true
 arti-client.workspace = true
@@ -23,3 +24,6 @@ thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+data-encoding = "2"

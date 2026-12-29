@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use opensearch_ai::Embedder;
+use opensearch_docs::maps::{Area, MapKey};
 use opensearch_docs::offline::OfflineSite;
 use opensearch_docs::packs::PackKey;
 use opensearch_docs::reader::Highlight;
@@ -12,6 +13,8 @@ use opensearch_guard::adblock::AdBlockSettings;
 use opensearch_guard::rules::{ForgetRules, RankingRules, RouteRules, SitePermissions};
 use opensearch_identity::aliases::AliasBook;
 use opensearch_identity::bookmarks::BookmarkStore;
+use opensearch_identity::age::AgeStore;
+use opensearch_identity::passkeys::PasskeyStore;
 use opensearch_identity::passwords::PasswordStore;
 use opensearch_identity::Secret;
 use opensearch_vault::Vault;
@@ -52,6 +55,9 @@ pub struct PrivateData {
     pub ads: AdBlockSettings,
     pub bookmarks: BookmarkStore,
     pub passwords: PasswordStore,
+    pub passkeys: PasskeyStore,
+    /// Not copied to other devices, because each proof may be used only once.
+    pub age: AgeStore,
     pub aliases: AliasBook,
     pub alias_account: AliasAccount,
     pub projects: Vec<Project>,
@@ -60,9 +66,22 @@ pub struct PrivateData {
     pub offline_sites: Vec<OfflineSite>,
     /// Wikipedia and other ZIM files on this computer.
     pub archives: Vec<PathBuf>,
+    pub maps: Vec<SavedMap>,
     /// Signs the topic packs this user makes.
     pub pack_key: Option<PackKey>,
     pub syncing: Syncing,
+}
+
+/// A map of one area, in an encrypted file of its own.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedMap {
+    pub name: String,
+    pub area: Area,
+    pub saved_at: u64,
+    pub bytes: u64,
+    /// The file's name, which says nothing about the place.
+    pub file: String,
+    pub key: MapKey,
 }
 
 /// What making email aliases needs.
@@ -115,11 +134,13 @@ impl PrivateData {
         self.ads.disabled_sites.extend(newer.ads.disabled_sites);
         self.bookmarks.import(newer.bookmarks.bookmarks);
         self.passwords.import(newer.passwords.logins, crate::app::now());
+        self.passkeys.passkeys.extend(newer.passkeys.passkeys);
         self.aliases.records.extend(newer.aliases.records);
         self.projects.extend(newer.projects);
         self.highlights.extend(newer.highlights);
         self.offline_sites.extend(newer.offline_sites);
         self.archives.extend(newer.archives);
+        self.maps.extend(newer.maps);
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {

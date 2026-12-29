@@ -96,6 +96,7 @@ impl OpenSearchApp {
                 let route = match value {
                     "tor" => Some(opensearch_guard::Route::Tor),
                     "vpn" => Some(opensearch_guard::Route::Vpn),
+                    "mixnet" => Some(opensearch_guard::Route::Mixnet),
                     _ => None,
                 };
                 private.routes.set(site, route);
@@ -161,6 +162,7 @@ impl OpenSearchApp {
                     },
                     permissions: Permission::ALL.map(|p| (p, self.private.permissions.setting(&url, p))).to_vec(),
                     vpn: !self.settings.vpn_proxy.is_empty(),
+                    mixnet: !self.settings.mixnet_publisher.is_empty(),
                     kept: self.vault.is_some(),
                     notice,
                 })
@@ -176,6 +178,7 @@ impl OpenSearchApp {
         let route = match self.private.routes.sites.get(&site) {
             Some(opensearch_guard::Route::Tor) => Route::Tor,
             Some(opensearch_guard::Route::Vpn) => Route::Vpn,
+            Some(opensearch_guard::Route::Mixnet) => Route::Mixnet,
             _ => return,
         };
         if self.tab().route == Route::Direct {

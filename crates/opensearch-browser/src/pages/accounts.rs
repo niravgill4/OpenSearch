@@ -1,9 +1,10 @@
 //! Saved sign-ins and email aliases.
 
 use opensearch_identity::aliases::AliasBook;
+use opensearch_identity::passkeys::PasskeyStore;
 use opensearch_identity::passwords::{Login, PasswordStore};
 
-use super::{button, field_form, input, note, small_button, switch};
+use super::{button, field_form, input, note, small_button, switch, when};
 use crate::private_data::AliasAccount;
 use crate::search_page::{count, escape_html, page_shell};
 
@@ -19,6 +20,7 @@ pub fn needs_vault(title: &str, does: &str) -> String {
 
 pub struct PasswordsView<'a> {
     pub store: &'a PasswordStore,
+    pub passkeys: &'a PasskeyStore,
     pub find: &'a str,
     /// The sign-in shown in full.
     pub shown: Option<&'a Login>,
@@ -74,9 +76,11 @@ pub fn passwords(view: &PasswordsView) -> String {
 <label for="notes">Notes</label><textarea id="notes" name="notes" rows="3"></textarea>
 <div class="actions"><button class="primary">Save</button></div></form>
 <div class="actions">{random}{words}</div>
+<h2>Passkeys</h2>
+{passkeys}
 <h2>Good to know</h2>
-<p>When a page has a password field and you have a sign-in for that website, OpenSearch offers to fill it in. It never fills one in on another website, so a copy of a sign-in page gets nothing. New sign-ins are not saved by themselves: add them here.</p>
-<p>Passkeys work through Windows Hello, which keeps them. They are not in this list.</p>"#,
+<p>When a page has a password field and you have a sign-in for that website, OpenSearch offers to fill it in. It never fills one in on another website, so a copy of a sign-in page gets nothing. New sign-ins are not saved by themselves: add them here.</p>"#,
+            passkeys = passkeys(view.passkeys, view.now),
             note = note(view.notice),
             shown = view.shown.map(|l| login(l, view.now)).unwrap_or_default(),
             health = health(view.store),
@@ -88,6 +92,28 @@ pub fn passwords(view: &PasswordsView) -> String {
             words = button("password_generate:words", "Suggest one made of words"),
         ),
     )
+}
+
+fn passkeys(store: &PasskeyStore, now: u64) -> String {
+    let rows: String = store
+        .passkeys
+        .iter()
+        .map(|p| {
+            let used = if p.last_used == 0 { "not yet".to_string() } else { when(now, p.last_used) };
+            format!(
+                r#"<tr><td>{}</td><td>{}</td><td>{used}</td><td><button class="link" data-send="passkey_delete:{}" data-ask="Delete this passkey? If it is your only way into the account, you will be locked out.">Delete</button></td></tr>"#,
+                escape_html(&p.rp_id),
+                escape_html(&p.user_name),
+                escape_html(&p.id),
+            )
+        })
+        .collect();
+    let list = if rows.is_empty() {
+        String::new()
+    } else {
+        format!("<table><thead><tr><th>Website</th><th>User name</th><th>Used</th><th></th></tr></thead><tbody>{rows}</tbody></table>")
+    };
+    format!("{list}<p>When a website offers to make a passkey, OpenSearch asks whether to keep it here in your vault. It then signs you in without a password, on that website only, and moves with your vault to your other devices.</p>")
 }
 
 fn login(login: &Login, now: u64) -> String {

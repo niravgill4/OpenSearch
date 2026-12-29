@@ -4,8 +4,10 @@ use opensearch_docs::offline::{OfflinePage, OfflineSite};
 use opensearch_docs::packs::VerifiedPack;
 use opensearch_docs::zim::ZimRef;
 
-use super::{button, date, field_form, file_form, link, not_kept, note, small_button, when};
+use super::maps::{map_size, saved_maps};
+use super::{button, date, field_form, file_form, input, link, not_kept, note, small_button, when};
 use crate::features::own_address;
+use crate::private_data::SavedMap;
 use crate::search_page::{count, escape_html, page_shell};
 
 /// What an archive shows: an article, or titles that match a search.
@@ -16,6 +18,7 @@ pub enum ArchiveView {
 
 pub fn offline(
     sites: &[OfflineSite],
+    maps: &[SavedMap],
     archives: &[(String, String)],
     current: &str,
     kept: bool,
@@ -60,7 +63,11 @@ pub fn offline(
 <p class="quiet">Saves the text of up to 60 pages, starting there and following its links. Pictures and video are not saved.</p>
 <h2>Pack for a trip</h2>
 {trip_form}
-<p class="quiet">Searches the web and saves the ten best pages it can read, so you have them without a connection. Maps are not included.</p>
+<p class="quiet">Searches the web and saves the ten best pages it can read, so you have them without a connection.</p>
+<h2>Maps</h2>
+{maps}
+{map_form}
+<p class="quiet">Streets, paths and places from OpenStreetMap, encrypted on this computer and opened by your vault. OpenSearch knows where 7,342 towns are without asking anyone. The map itself comes from build.protomaps.com, which can tell which area was downloaded; use Tor if that matters.</p>
 <h2>Wikipedia and other archives</h2>
 <ul>{archives}</ul>
 <p>Download an archive that ends in .zim from {kiwix}, then add it here. It is read from where it is, so keep the file.</p>
@@ -71,7 +78,17 @@ pub fn offline(
             note = note(notice),
             kept = not_kept(kept),
             site_form = field_form("offline_save", "Its address", current, "example.com/guide", "Save"),
-            trip_form = field_form("trip", "Where, or what about", "", "Lisbon with children", "Pack"),
+            trip_form = format!(
+                r#"<form data-send-all="trip:">{}{}<div class="actions"><button>Pack</button></div></form>"#,
+                input("topic", "Where, or what about", "", "Lisbon with children"),
+                map_size("map", "A map of the place", true),
+            ),
+            maps = saved_maps(maps, now),
+            map_form = format!(
+                r#"<form data-send-all="map_save:">{}{}<div class="actions"><button>Save the map</button></div></form>"#,
+                input("place", "Town or position", "", "Porto, or 41.15, -8.61"),
+                map_size("size", "How much", false),
+            ),
             kiwix = link("https://library.kiwix.org/", "Kiwix"),
             archive_form = file_form("archive_add", "The archive’s location", "Add"),
             projects = link("opensearch://projects", "project"),

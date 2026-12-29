@@ -1,0 +1,27 @@
+# Compares what leaves the computer with OpenSearch and with other browsers.
+name: Scoreboard
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 1 * *"
+  pull_request:
+    paths: [".github/scoreboard.py", ".github/workflows/scoreboard.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: scoreboard-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p opensearch-browser --locked
+      - run: python .github/scoreboard.py target/release/opensearch-browser.exe results
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scoreboard
+          path: results

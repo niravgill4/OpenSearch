@@ -162,6 +162,8 @@ fn offline_opens_nothing_and_changing_route_reopens_the_page() {
     assert!(app.tab().visit > visit && app.tab().needs_load);
     // A route that is not set up must fail rather than go another way.
     assert!(app.client(Route::Vpn, "test").is_err());
+    app.command("set_mode:mixnet");
+    assert!(app.client(Route::Mixnet, "test").is_err());
     app.command("go:http://plain.example/a");
     assert_eq!(app.tab().url(), "https://plain.example/a");
     app.command("open_insecure:http://plain.example/a");
@@ -177,7 +179,7 @@ fn every_page_of_the_browser_exists_and_its_buttons_do_something() {
     let names = [
         "memory", "bookmarks", "projects", "offline", "passwords", "aliases", "receipt", "leaks", "import",
         "personas", "nearby", "settings", "sync", "recovery", "travel", "downloads", "site?site=example.com",
-        "ask", "compare", "model", "assistant", "addons",
+        "ask", "compare", "model", "assistant", "addons", "voice", "age", "mixnet", "masked",
     ];
     for name in names {
         app.open(&format!("opensearch://{name}"));
@@ -195,17 +197,23 @@ fn every_page_of_the_browser_exists_and_its_buttons_do_something() {
 const FEATURES: &str = concat!(
     include_str!("features/accounts.rs"),
     include_str!("features/addons.rs"),
+    include_str!("features/age.rs"),
+    include_str!("features/masked.rs"),
+    include_str!("features/mixnet.rs"),
     include_str!("features/assistant.rs"),
     include_str!("features/help.rs"),
     include_str!("features/bring.rs"),
     include_str!("features/checks.rs"),
     include_str!("features/devices.rs"),
+    include_str!("features/maps.rs"),
     include_str!("features/mod.rs"),
     include_str!("features/offline.rs"),
     include_str!("features/organise.rs"),
+    include_str!("features/passkeys.rs"),
     include_str!("features/preferences.rs"),
     include_str!("features/proof.rs"),
     include_str!("features/reading.rs"),
+    include_str!("features/voice.rs"),
 );
 
 /// Commands `app.rs` handles itself.
@@ -213,6 +221,63 @@ const KNOWN: [&str; 15] = [
     "go", "open_vault", "back", "home", "remember_pages", "tor_default", "strict_sites", "set_sec", "letterbox",
     "device_first", "web_search", "open_index", "vault_wipe", "search", "nav",
 ];
+
+#[test]
+fn spoken_commands_are_done() {
+    let home = Home::new("voice");
+    let mut app = home.start();
+    let tabs = app.tabs.len();
+    app.heard("Open a new tab, please.");
+    assert_eq!(app.tabs.len(), tabs + 1);
+    app.heard("open example dot com");
+    assert_eq!(app.tab().url(), "https://example.com/");
+    app.heard("go back");
+    assert!(!app.tab().is_website());
+    app.heard("the tide is high");
+    assert!(app.status.contains("not a command"));
+    app.heard("close tab");
+    assert_eq!(app.tabs.len(), tabs);
+}
+
+#[test]
+fn a_passkey_is_kept_in_the_vault_and_offered_only_where_it_belongs() {
+    let home = Home::new("passkeys");
+    let mut app = home.start();
+    app.command("vault_submit:a long enough passphrase");
+    until(&mut app, "the vault", |app| app.vault.is_some());
+    app.open("https://example.com/");
+    let id = app.tab().id;
+    let new = r#"{"kind":"create","number":1,"challenge":"AAEC","userId":"dXNlcg","userName":"dana","verification":"required"}"#;
+    app.passkey_asked(id, "https://evil.example/", &new.replace(r#""number""#, r#""rpId":"example.com","number""#));
+    assert!(app.passkey_prompt().is_none(), "another site's name");
+    app.passkey_asked(id, "https://example.com/", new);
+    assert!(app.passkey_prompt().unwrap().text.contains("dana at example.com"));
+    // Windows Hello would ask on Windows, and nobody is there to answer.
+    if cfg!(windows) {
+        return;
+    }
+    app.command("passkey_save");
+    assert!(app.passkey_prompt().is_none());
+    assert_eq!(app.private.passkeys.passkeys.len(), 1);
+
+    let sign_in = r#"{"kind":"get","number":2,"challenge":"AAAA","quiet":true}"#;
+    app.passkey_asked(id, "https://other.example/", sign_in);
+    assert!(app.passkey_prompt().is_none(), "a site that has none");
+    app.passkey_asked(id, "https://example.com/", sign_in);
+    let choice = app.passkey_prompt().unwrap().choices.remove(0);
+    assert_eq!(choice.0, "Sign in as dana");
+    app.command("passkey_use:AAAA");
+    assert_eq!(app.private.passkeys.passkeys[0].last_used, 0, "an unknown passkey");
+    app.passkey_asked(id, "https://example.com/", sign_in);
+    app.command(&choice.1);
+    assert!(app.private.passkeys.passkeys[0].last_used > 0 && app.passkey_prompt().is_none());
+
+    // Leaving the page takes its question away.
+    app.passkey_asked(id, "https://example.com/", sign_in);
+    app.open("https://other.example/");
+    app.tick(&egui::Context::default());
+    assert!(app.passkey_asks.is_empty());
+}
 
 #[test]
 fn a_bookmark_a_project_and_a_rule_for_a_website_are_kept() {
@@ -323,4 +388,34 @@ fn an_add_on_is_off_until_allowed_and_does_not_run_once_altered() {
     app.command(&format!("addon_add:{}", file.display()));
     app.command(&format!("addon_remove:{id}"));
     assert!(app.addons.is_empty() && app.settings.addons.is_empty() && !kept.exists());
+}
+
+#[test]
+fn a_proof_of_age_is_never_sent_without_asking() {
+    let home = Home::new("age");
+    let mut app = home.start();
+    app.command("vault_submit:a long enough passphrase");
+    until(&mut app, "the vault", |app| app.vault.is_some());
+    app.open("https://shop.example/wine");
+    let id = app.tab().id;
+    let query = r#"{"credentials":[{"id":"a","format":"mso_mdoc","meta":{"doctype_value":"eu.europa.ec.av.1"},"claims":[{"path":["eu.europa.ec.av.1","CLAIM"]}]}]}"#;
+    let ask = |claim: &str| {
+        let query: String = url::form_urlencoded::byte_serialize(query.replace("CLAIM", claim).as_bytes()).collect();
+        format!("av://?response_type=vp_token&response_mode=direct_post&client_id=redirect_uri%3Ahttps%3A%2F%2Fcheck.example%2Fa&response_uri=https%3A%2F%2Fcheck.example%2Fa&nonce=n&dcql_query={query}")
+    };
+    app.age_link(id, &ask("birth_date"));
+    assert!(app.age_prompt().is_none() && app.status.contains("more than your age"), "{}", app.status);
+    app.age_link(id, &ask("age_over_18"));
+    let prompt = app.age_prompt().unwrap();
+    assert!(prompt.text.starts_with("shop.example wants proof that you are at least 18. The proof goes to check.example."));
+    assert_eq!(prompt.choices[0].0, "Get proofs");
+    app.command("age_send");
+    assert!(app.age_prompt().is_some(), "there is nothing to send");
+    app.open("https://other.example/");
+    app.tick(&egui::Context::default());
+    assert!(app.age_asks.is_empty());
+
+    app.command(r#"age_offer:openid-credential-offer://?credential_offer={"credential_issuer":"https://id.example","credential_configuration_ids":["proof_of_age"],"grants":{"urn:ietf:params:oauth:grant-type:pre-authorized_code":{"pre-authorized_code":"x","tx_code":{}}}}"#);
+    let page = app.feature_page("age").unwrap();
+    assert!(page.contains("id.example offers proofs") && page.contains("Code from the issuer"));
 }

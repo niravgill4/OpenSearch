@@ -49,6 +49,7 @@ impl OpenSearchApp {
             website: tab.is_website(),
             bookmarked: self.private.is_bookmarked(tab.url()),
             vpn: !self.settings.vpn_proxy.is_empty(),
+            mixnet: !self.settings.mixnet_publisher.is_empty(),
             status: match tor {
                 Some(TorStatus::Error(e)) => format!("Tor could not connect: {e}"),
                 _ => self.status.clone(),
@@ -75,6 +76,9 @@ impl OpenSearchApp {
                 &[("Show steps", "assist_show"), ("Stop", "assist_stop")]
             };
             return Some(Prompt { text, choices: choices.iter().copied().map(owned).collect() });
+        }
+        if let Some(prompt) = self.passkey_prompt().or_else(|| self.age_prompt()) {
+            return Some(prompt);
         }
         let offer = &self.tab().offer;
         let mut choices: Vec<(String, String)> = offer
@@ -182,6 +186,7 @@ fn shown_route(route: Route) -> search_page::Route {
         Route::Direct => search_page::Route::Direct,
         Route::Tor => search_page::Route::Tor,
         Route::Vpn => search_page::Route::Vpn,
+        Route::Mixnet => search_page::Route::Mixnet,
     }
 }
 

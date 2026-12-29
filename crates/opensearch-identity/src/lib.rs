@@ -7,12 +7,14 @@
 //! vault; their secret fields are plain text once serialized.
 
 mod aead;
+pub mod age;
 pub mod aliases;
 pub mod bookmarks;
 mod codec;
 mod error;
 pub mod import;
 pub mod nearby;
+pub mod passkeys;
 pub mod passwords;
 pub mod recovery;
 pub mod sealed;

@@ -16,6 +16,8 @@ opensearch-ai = { path = "../opensearch-ai" }
 opensearch-assist = { path = "../opensearch-assist" }
 opensearch-docs = { path = "../opensearch-docs" }
 opensearch-guard = { path = "../opensearch-guard" }
+opensearch-mixnet = { path = "../opensearch-mixnet" }
+opensearch-gecko = { path = "../opensearch-gecko" }
 opensearch-identity = { path = "../opensearch-identity" }
 bincode.workspace = true
 eframe.workspace = true
@@ -42,12 +44,16 @@ webview2-com = "0.33"
 windows = { version = "0.58", features = [
   "Foundation",
   "Security_Credentials_UI",
+  "Win32_Media_Audio",
+  "Win32_Media_Speech",
   "Win32_NetworkManagement_IpHelper",
   "Win32_Networking_WinSock",
+  "Win32_System_Com",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Threading",
   "Win32_System_WinRT",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
 rfd = { version = "0.15", default-features = false }
@@ -57,6 +63,8 @@ rfd = { version = "0.15", default-features = false }
 eframe = { workspace = true, features = ["x11"] }
 # WebViews on Linux are GTK widgets, whose events the window loop has to pass on.
 gtk = "0.18"
+# The version wry uses, whose types it hands out.
+webkit2gtk = "2.0"
 
 [dev-dependencies]
 wat = "1"

@@ -5,6 +5,7 @@
 pub mod compare;
 pub mod files;
 mod html;
+pub mod maps;
 pub mod offline;
 pub mod packs;
 pub mod reader;

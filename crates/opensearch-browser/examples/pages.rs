@@ -4,8 +4,10 @@
 use std::{env, fs, path::PathBuf};
 
 use opensearch_ai::AiOverview;
+use opensearch_browser::pages;
 use opensearch_browser::search_page::*;
 use opensearch_browser::RenderTree;
+use opensearch_identity::age::{AgeStore, Offer};
 use opensearch_ranker::{SearchResponse, SearchResult};
 
 fn main() -> std::io::Result<()> {
@@ -31,6 +33,7 @@ fn main() -> std::io::Result<()> {
     write("home", home(1204, Route::Direct, VaultState::Open, &recent))?;
     write("home-empty", home(0, Route::Direct, VaultState::Missing, &[]))?;
     write("home-offline", home(5, Route::Offline, VaultState::Missing, &recent))?;
+    write("home-mixnet", home(5, Route::Mixnet, VaultState::Open, &recent))?;
     write("home-tor", home(5, Route::Tor, VaultState::Locked, &recent))?;
 
     let hit = |title: &str, url: &str, snippet: &str| SearchResult {
@@ -100,6 +103,10 @@ fn main() -> std::io::Result<()> {
         "https://en.wikipedia.org/wiki/Tide_table",
         &RenderTree::from_html("https://en.wikipedia.org/wiki/Tide_table", "<title>Tide table</title><body><h1>Tide table</h1><p>Tide tables, sometimes called tide charts, are used for tidal prediction and show the daily times and levels of high and low tides, usually for a particular location.</p><h2>Publication and scope</h2><p>Tide tables are published in various forms, such as paper-based tables and tables available on the Internet.</p><ul><li>Standard ports</li><li>Secondary ports</li></ul><a href='https://en.wikipedia.org/wiki/Tide'>Tide</a><pre>high 04:12  5.1 m</pre></body>"),
     ))?;
+    let offer = Offer::from_json(r#"{"credential_issuer":"https://id.example","credential_configuration_ids":["proof_of_age"],"grants":{"urn:ietf:params:oauth:grant-type:pre-authorized_code":{"pre-authorized_code":"x","tx_code":{}}}}"#).ok();
+    write("voice", pages::voice::voice(None))?;
+    write("age", pages::age::age(None, true, &AgeStore::default(), offer.as_ref(), 0))?;
+    write("mixnet", pages::mixnet::mixnet(Some("The list of relays could not be fetched."), None))?;
     write("shell", page_shell(
         "Page shell",
         "<h1>Page shell</h1><p>Every plain element a page can use.</p><p class=\"note\">A status message.</p><h2>Facts</h2><dl><dt>Connection</dt><dd>Direct</dd><dt>Blocked</dt><dd>14 requests</dd></dl><h2>Table</h2><table><thead><tr><th>Site</th><th>Requests</th></tr></thead><tbody><tr><td>example.org</td><td>12</td></tr></tbody></table><form><label for=\"n\">Name</label><input id=\"n\" placeholder=\"Harbour project\"><fieldset><legend>Options</legend><label><input type=\"checkbox\" checked> Keep a copy of every page</label><label><input type=\"radio\" name=\"r\"> Ask each time</label></fieldset><div class=\"actions\"><button class=\"primary\">Save</button><button>Cancel</button><button class=\"danger\">Delete</button></div></form><details><summary>More</summary><p>Hidden text with <code>code</code>.</p></details>",

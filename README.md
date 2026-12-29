@@ -11,7 +11,7 @@
 [![Crypto](https://img.shields.io/badge/Vault-OS--Cascade%20%2B%20ML--KEM--1024-38BDF8)](#cryptography--privacy-architecture)
 [![Tor](https://img.shields.io/badge/Tor-Embedded%20arti--client-FBBF24)](#live-web-browsing)
 
-OpenSearch combines a sub-5 ms local search & RAG engine (`BM25F` + `PageRank` + `SQ8` vectors) with a WebView2 browser shell whose frame colour shows the connection in use, **OS-Cascade** 3-layer local encryption, embedded **Tor (`arti-client`)** per-tab stream isolation, an **Ad/Popup/New-Window Shield**, and tested **Beyond-Tor** modules (`2-Server XOR-PIR`, `ML-KEM-1024` Sphinx Mixnet with constant-rate cover traffic, and Oblivious Split-State).
+OpenSearch combines a sub-5 ms local search & RAG engine (`BM25F` + `PageRank` + `SQ8` vectors) with a WebView2 browser shell whose frame colour shows the connection in use, **OS-Cascade** 3-layer local encryption, embedded **Tor (`arti-client`)** per-tab stream isolation, an **Ad/Popup/New-Window Shield**, a **mix network** with its own relay program (`opensearch-relay`), and tested **Beyond-Tor** modules (`2-Server XOR-PIR` and Oblivious Split-State).
 
 ---
 
@@ -41,7 +41,7 @@ flowchart LR
     UI -->|"Tor Default"| TOR["EmbeddedTorProxy (arti-client)\nPer-Tab Isolated Circuits + TrackerBlocker"]
     UI -->|"Direct Mode"| SOCKS["ShieldedSocksProxy\nDoH 1.1.1.1 (Single-Flight) + TrackerBlocker"]
     UI -->|"Cooperative Shards"| PIR["2-Server XOR-PIR\nInformation-Theoretic Private Lookup"]
-    UI -->|"Cooperative Relays"| MIX["PQ Sphinx Mixnet (8,192 B)\nML-KEM-1024 + X25519 + Cover Traffic + Split-State"]
+    UI -->|"Cooperative Relays"| MIX["Mixnet (4,112 B frames)\nML-KEM-1024 + X25519 + constant rate + random delays"]
 ```
 
 ---
@@ -56,7 +56,7 @@ flowchart LR
 | **Ad & Popup Shield** | `TrackerBlocker` (socket + navigation), `window.open` kill, cosmetic ad hiding, `with_new_window_req_handler` | Blocks ads, trackers, popunders, and unauthorized new windows |
 | **Anti-Fingerprinting** | `Standard` / `Safer` / `Safest` (scriptless) slider, `200×100px` letterboxing, WebRTC UDP lock (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`), ClientRects/TextMetrics/UTC farbling | Reduces cross-site browser fingerprinting |
 | **2-Server XOR-PIR** | `PirDatabase` / `PirShardServer` / `PirClient` + `PirHttpServer` | Queries cooperative shard replicas without either server learning the target index |
-| **PQ Sphinx Mixnet** | `ML-KEM-1024` + `X25519` + `XChaCha20-Poly1305` fixed `8,192 B` packets + `CoverTrafficScheduler` + `MixNodeServer` TCP exit proxy | Post-quantum onion routing + constant-rate cover traffic across cooperative relays |
+| **Mixnet** | Three relays of different operators, `ML-KEM-1024` + `X25519` at every hop, `XChaCha20-Poly1305` layers, constant-rate cells and random delays (`opensearch-mixnet`) | Also hides *when* something is sent from someone who watches the line. Needs relays run by independent people; none are run for you |
 | **Oblivious Split-State** | `k`-of-`k` XOR secret sharing (`SessionRoutingState`) with `BLAKE3` keyed MACs | Splits session routing state so no `k - 1` nodes learn session ID + destination |
 
 ---
@@ -64,7 +64,7 @@ flowchart LR
 ## Honest Threat Model
 
 - **Local Search & Offline Lock:** Zero network traffic leaves your machine. Vault data is protected by `OS-Cascade` + DPAPI hardware binding.
-- **Public Websites:** Arbitrary public websites (`google.com`, `wikipedia.org`, etc.) do not run FHE-PIR or Sphinx mixnet endpoints, so live web browsing relies on **Embedded Tor (`arti-client`)** or **Direct Shielded (DoH + HTTPS-Only)**—while `2-Server XOR-PIR` and `PQ Sphinx Mixnet` work today across self-hosted/cooperative shards and `MixNodeServer` relays.
+- **Public Websites:** Arbitrary public websites (`google.com`, `wikipedia.org`, etc.) do not run FHE-PIR endpoints, so live web browsing relies on **Embedded Tor (`arti-client`)** or **Direct Shielded (DoH + HTTPS-Only)**—or, once a network of relays exists, the **mixnet**. `2-Server XOR-PIR` works today across self-hosted/cooperative shards.
 - **Browser Engine:** OpenSearch uses WebView2 with JS-level farbling, `200×100px` letterboxing, and `Safest` scriptless mode. Tor Browser still has a larger anonymity set when JavaScript is enabled.
 
 ---
@@ -77,7 +77,8 @@ flowchart LR
 | `opensearch-index` | `Analyzer`, `fst` lexicon, `RoaringBitmap` postings, `2-Server XOR-PIR` |
 | `opensearch-ranker` | `BM25F` + `PageRank` + query operators |
 | `opensearch-crawler` | Async crawler, `robots.txt`, `BLAKE3` + `SimHash` dedup, local folder ingestion |
-| `opensearch-net` | `arti-client` Tor bridge, DoH resolver, `TrackerBlocker`, `FingerprintShield`, `PQ Sphinx Mixnet`, `Oblivious Split-State` |
+| `opensearch-net` | `arti-client` Tor bridge, DoH resolver, `TrackerBlocker`, `FingerprintShield`, `Oblivious Split-State` |
+| `opensearch-mixnet` | The mix network: connections, relays (`opensearch-relay`) and signed relay lists |
 | `opensearch-ipc` | Framed IPC + Windows Job Object sandbox |
 | `opensearch-browser` | `egui` browser window, WebView2 tabs, internal pages (`examples/chrome.rs` and `examples/pages.rs` show them on their own) |
 | `opensearch-ai` | `SQ8` quantized vector index + hybrid RRF + extractive AI Overview |
@@ -87,7 +88,7 @@ flowchart LR
 
 ## Visual Cryptography Explainer
 
-A 5-scene Remotion animation explaining `OS-Cascade`, `2-Server XOR-PIR`, `PQ Sphinx Mixnet`, and `Oblivious Split-State` is included in [`video/`](video/):
+A 5-scene Remotion animation explaining `OS-Cascade`, `2-Server XOR-PIR`, an earlier design of the mixnet, and `Oblivious Split-State` is included in [`video/`](video/):
 
 ```powershell
 cd video

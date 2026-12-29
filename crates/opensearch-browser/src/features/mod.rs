@@ -8,11 +8,17 @@ mod bring;
 mod checks;
 mod devices;
 mod help;
+mod maps;
 mod offline;
 mod organise;
+mod age;
+mod masked;
+mod mixnet;
+mod passkeys;
 mod preferences;
 mod proof;
 mod reading;
+mod voice;
 
 use std::path::PathBuf;
 
@@ -23,6 +29,8 @@ pub(crate) use assistant::Assistant;
 pub(crate) use checks::{Check, Download};
 pub(crate) use devices::Syncing;
 pub(crate) use help::{Found, Help, Kind, Models};
+pub(crate) use age::AgeAsk;
+pub(crate) use passkeys::PasskeyAsk;
 pub(crate) use preferences::{source_address, SOURCES};
 pub(crate) use proof::{record_connection, source_name, Records, RECORDS_KEPT};
 
@@ -41,6 +49,12 @@ impl OpenSearchApp {
             || self.help_command(name, value)
             || self.assistant_command(name, value)
             || self.addons_command(name, value)
+            || self.voice_command(name, value)
+            || self.maps_command(name, value)
+            || self.passkeys_command(name, value)
+            || self.age_command(name, value)
+            || self.mixnet_command(name, value)
+            || self.masked_command(name, value)
             || self.choose_file(name, value)
     }
 
@@ -58,6 +72,11 @@ impl OpenSearchApp {
             .or_else(|| self.help_page(name))
             .or_else(|| self.assistant_page(name))
             .or_else(|| self.addons_page(name))
+            .or_else(|| self.voice_page(name))
+            .or_else(|| self.age_page(name))
+            .or_else(|| self.mixnet_page(name))
+            .or_else(|| self.masked_page(name))
+            .or_else(|| self.maps_page(name))
     }
 
     /// Shows the system's window for choosing a file, then runs `command:its location`.

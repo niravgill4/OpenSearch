@@ -23,6 +23,7 @@ pub enum Route {
     Direct,
     Tor,
     Vpn,
+    Mixnet,
 }
 
 /// One search, belonging to the tab that made it.
@@ -81,6 +82,8 @@ pub struct Tab {
     /// The current page finished loading.
     settled: bool,
     entered: Instant,
+    /// The WebView has been at the current address, rather than sent on by the server before.
+    reached: bool,
     /// The address the WebView last reported.
     seen: String,
 }
@@ -109,6 +112,7 @@ impl Tab {
             position: 0,
             settled: false,
             entered: Instant::now(),
+            reached: false,
             seen: String::new(),
         }
     }
@@ -239,10 +243,15 @@ impl Tab {
         }
         self.seen = url.to_string();
         // Until it has opened what it was told to, the WebView is still on the previous page.
-        if !self.is_website() || self.needs_load || self.html.is_some() || self.url() == url {
+        if !self.is_website() || self.needs_load || self.html.is_some() {
             return false;
         }
-        let redirected = !self.settled && self.entered.elapsed() < REDIRECT_WINDOW;
+        if self.url() == url {
+            self.reached = true;
+            return false;
+        }
+        let redirected = !self.settled && (!self.reached || self.entered.elapsed() < REDIRECT_WINDOW);
+        self.reached = true;
         let title = host_of(url).unwrap_or_else(|| url.to_string());
         if redirected {
             self.entries[self.position] = Entry { url: url.to_string(), title };
@@ -259,6 +268,7 @@ impl Tab {
     /// Forgets the address the WebView was at, because it has been replaced or sent elsewhere.
     pub fn webview_sent(&mut self) {
         self.needs_load = false;
+        self.reached = false;
         self.entered = Instant::now();
     }
 
@@ -387,6 +397,21 @@ mod tests {
         assert!(tab.webview_at("https://www.a.example/"));
         assert!(tab.step(false));
         assert_eq!(tab.url(), HOME, "Back must not land on the redirect");
+    }
+
+    #[test]
+    fn a_slow_redirect_is_still_one() {
+        let mut tab = Tab::new(1, Route::Direct, HOME, "New tab");
+        tab.go("https://www.a.example/", "a");
+        tab.webview_sent();
+        tab.entered = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
+        assert!(tab.webview_at("https://a.example/"));
+        tab.page_finished();
+        assert!(tab.webview_at("https://a.example/link"));
+        tab.step(false);
+        assert_eq!(tab.url(), "https://a.example/");
+        tab.step(false);
+        assert_eq!(tab.url(), HOME);
     }
 
     #[test]

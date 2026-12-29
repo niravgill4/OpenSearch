@@ -1,0 +1,18 @@
+[package]
+name = "opensearch-mixnet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+opensearch-vault = { path = "../opensearch-vault" }
+blake3.workspace = true
+chacha20poly1305.workspace = true
+data-encoding = "2"
+ed25519-dalek = "3"
+rand.workspace = true
+rand_chacha = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

@@ -37,6 +37,8 @@ pub enum Route {
     Tor,
     /// The user's own VPN, through its proxy.
     Vpn,
+    /// Relays that also hide when something is sent.
+    Mixnet,
     Offline,
 }
 
@@ -296,7 +298,7 @@ pub fn render_index_html(
 /// The new tab page (`opensearch://home`).
 pub fn render_home_html(view: &HomeView) -> String {
     let (photo, look, title, effect, command, action) = match view.route {
-        Route::Direct | Route::Vpn => {
+        Route::Direct | Route::Vpn | Route::Mixnet => {
             (STARS, "stars", "Go through Tor", "Sites see a Tor address instead of yours.", "new_tab:tor", "New Tor tab")
         }
         Route::Tor => {

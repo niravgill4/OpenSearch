@@ -10,12 +10,17 @@ pub mod checks;
 pub mod devices;
 pub mod erased;
 pub mod help;
+pub mod maps;
 pub mod memory;
 pub mod offline;
 pub mod organise;
 pub mod preferences;
 pub mod problem;
 pub mod proof;
+pub mod age;
+pub mod masked;
+pub mod mixnet;
+pub mod voice;
 
 use crate::search_page::escape_html;
 
@@ -102,6 +107,12 @@ fn date(time: u64) -> String {
         "January", "February", "March", "April", "May", "June", "July", "August", "September",
         "October", "November", "December",
     ];
+    let (day, month, year) = day_month_year(time);
+    format!("{day} {} {year}", MONTHS[month as usize - 1])
+}
+
+/// The date in UTC, with January as 1.
+pub(crate) fn day_month_year(time: u64) -> (u64, u64, u64) {
     // Days are counted from 1 March 0000, so that a leap day ends its year.
     let days = time / 86_400 + 719_468;
     let era = days / 146_097;
@@ -111,11 +122,11 @@ fn date(time: u64) -> String {
     let month = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * month + 2) / 5 + 1;
     let year = era * 400 + year_of_era + u64::from(month >= 10);
-    format!("{day} {} {year}", MONTHS[(month as usize + 2) % 12])
+    (day, (month + 2) % 12 + 1, year)
 }
 
 /// `412 bytes`, `3.4 MB`.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     match bytes {
         0..1000 => format!("{bytes} bytes"),
         1000..1_000_000 => format!("{} KB", bytes / 1000),

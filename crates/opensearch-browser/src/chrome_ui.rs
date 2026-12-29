@@ -5,7 +5,7 @@
 //!
 //! The window has no system frame: it draws its own buttons, and is moved by the space beside
 //! the tabs. Everything lies on one lavender ground, the same as the browser's own pages. The
-//! current tab says which connection it uses: black direct, violet Tor, mint VPN, grey offline.
+//! current tab says which connection it uses: black direct, violet Tor, mint VPN, yellow mixnet, grey offline.
 
 use eframe::egui::{
     self, text::LayoutJob, viewport::ResizeDirection, Align, Align2, Color32, CursorIcon, FontData,
@@ -50,6 +50,8 @@ pub struct ChromeView {
     pub bookmarked: bool,
     /// A VPN proxy is set up, so it can be chosen.
     pub vpn: bool,
+    /// A mix network is set up, so it can be chosen.
+    pub mixnet: bool,
     pub status: String,
 }
 
@@ -134,6 +136,7 @@ fn route_colors(route: Route, p: &Palette) -> (Color32, Color32) {
         Route::Direct => (p.ink, p.tile),
         Route::Tor => (VIOLET, Color32::WHITE),
         Route::Vpn => (MINT, BLACK),
+        Route::Mixnet => (YELLOW, BLACK),
         Route::Offline => (GREY, Color32::WHITE),
     }
 }
@@ -152,6 +155,7 @@ mod icon {
     pub const DIRECT: &str = "\u{e28e}";
     pub const TOR: &str = "\u{e58e}";
     pub const VPN: &str = "\u{e40c}";
+    pub const MIXNET: &str = "\u{e422}";
     pub const OFFLINE: &str = "\u{e53c}";
     pub const CHECK: &str = "\u{e182}";
     pub const DOWN: &str = "\u{e136}";
@@ -162,6 +166,7 @@ fn route_icon(route: Route) -> &'static str {
         Route::Direct => icon::DIRECT,
         Route::Tor => icon::TOR,
         Route::Vpn => icon::VPN,
+        Route::Mixnet => icon::MIXNET,
         Route::Offline => icon::OFFLINE,
     }
 }
@@ -305,6 +310,7 @@ fn shortcuts(ctx: &egui::Context, view: &ChromeView, out: &mut Vec<String>) {
     };
     key(Modifiers::COMMAND, Key::T, "new_tab".into());
     key(Modifiers::COMMAND, Key::R, "reload".into());
+    key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S, "voice".into());
     key(Modifiers::ALT, Key::ArrowLeft, "back".into());
     key(Modifiers::ALT, Key::ArrowRight, "forward".into());
     if let Some(tab) = view.tabs.get(view.active) {
@@ -386,7 +392,7 @@ fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, most: f
     let (fill, on_fill) = route_colors(route, p);
     let color = if active { on_fill } else { p.ink };
     // The connection is also a picture, for people who do not see the colours apart.
-    let marked = matches!(route, Route::Tor | Route::Vpn);
+    let marked = matches!(route, Route::Tor | Route::Vpn | Route::Mixnet);
     let left = if marked { 38.0 } else { 17.0 };
     let closable = view.tabs.len() > 1;
     let right = if closable { 34.0 } else { 17.0 };
@@ -412,6 +418,7 @@ fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, most: f
         Route::Direct => "direct connection",
         Route::Tor => "through Tor",
         Route::Vpn => "through your VPN’s proxy",
+        Route::Mixnet => "through the mixnet",
         Route::Offline => "offline",
     };
     let name = format!("{}, {via}", tab.title);
@@ -495,6 +502,7 @@ fn address_bar(ui: &mut Ui, view: &ChromeView, p: &Palette, hint: Option<String>
         Route::Direct => "Direct",
         Route::Tor => "Tor",
         Route::Vpn => "VPN",
+        Route::Mixnet => "Mixnet",
         Route::Offline => "Offline",
     };
     let (fill, ink) = if route == Route::Direct { (p.ground, p.ink) } else { route_colors(route, p) };
@@ -603,12 +611,25 @@ fn message(ctx: &egui::Context, id: &str, text: &str, choices: &[(&str, &str)], 
         .outer_margin(Margin { left: SIDE, right: SIDE, top: 0.0, bottom: 12.0 })
         .inner_margin(Margin { left: 24.0, right: 10.0, top: 9.0, bottom: 9.0 });
     egui::TopBottomPanel::top(id.to_string()).frame(frame).show_separator_line(false).show(ctx, |ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for (i, (label, command)) in choices.iter().enumerate().rev() {
+        // The bar is as high as its text, which gets the space the choices leave.
+        let labels: Vec<_> = choices
+            .iter()
+            .enumerate()
+            .map(|(i, (label, _))| {
                 // The first choice stands out; the rest are plain.
                 let (back, ink) = if i == 0 { (BLACK, Color32::WHITE) } else { (Color32::from_white_alpha(120), BLACK) };
                 let galley = ui.painter().layout_no_wrap(label.to_string(), semibold(14.0), ink);
-                let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(32.0, 17.0), Sense::click());
+                (galley.size() + Vec2::new(32.0, 17.0), back, galley, ink)
+            })
+            .collect();
+        let taken: f32 = labels.iter().map(|(size, ..)| size.x + ui.spacing().item_spacing.x).sum();
+        let room = (ui.available_width() - taken - 8.0).max(120.0);
+        let text = ui.painter().layout(text.to_string(), medium(14.5), BLACK, room);
+        let height = labels.iter().map(|(size, ..)| size.y).fold(text.size().y, f32::max);
+        let size = Vec2::new(ui.available_width(), height);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            for ((label, command), (size, back, galley, ink)) in choices.iter().zip(labels).rev() {
+                let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                 let back = if resp.hovered() { back.gamma_multiply(0.85) } else { back };
                 ui.painter().rect_filled(rect, rect.height() / 2.0, back);
                 ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
@@ -618,9 +639,7 @@ fn message(ctx: &egui::Context, id: &str, text: &str, choices: &[(&str, &str)], 
                     out.push(command.to_string());
                 }
             }
-            ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
-                ui.label(RichText::new(text).font(medium(14.5)).color(BLACK));
-            });
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(text));
         });
     });
 }
@@ -656,7 +675,7 @@ fn page_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, mem: &mut Mem
                 ("Compare open tabs", "compare_tabs"),
             ],
         ),
-        ("Check", &[("What this site tried to collect", "report")]),
+        ("Check", &[("What this site tried to collect", "report"), ("Open in a masked window", "masked_open")]),
     ];
     links(ctx, &groups, p, mem, out);
 }
@@ -673,6 +692,7 @@ fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<
                 ("Saved for offline", "go:opensearch://offline"),
                 ("Ask your library", "go:opensearch://ask"),
                 ("Assistant", "go:opensearch://assistant"),
+                ("Spoken commands", "go:opensearch://voice"),
             ],
         ),
         (
@@ -683,6 +703,9 @@ fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<
                 ("Personas", "go:opensearch://personas"),
                 ("Connections made", "go:opensearch://receipt"),
                 ("Leak check", "go:opensearch://leaks"),
+                ("Proof of age", "go:opensearch://age"),
+                ("Mixnet", "go:opensearch://mixnet"),
+                ("Masked windows", "go:opensearch://masked"),
             ],
         ),
         (
@@ -727,15 +750,17 @@ fn connection_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, out: &m
                 Route::Direct => "direct",
                 Route::Tor => "tor",
                 Route::Vpn => "vpn",
+                Route::Mixnet => "mixnet",
                 Route::Offline => "offline",
             };
             for (value, name, effect) in [
                 ("direct", "Direct", "Fastest. Your provider sees which sites you visit, and sites see your IP address."),
                 ("tor", "Tor", "Slower. Sites see a Tor address instead of yours."),
                 ("vpn", "VPN", "Through your VPN’s proxy. Sites see its address instead of yours."),
+                ("mixnet", "Mixnet", "Slowest. Also hides from someone who watches your line when you send something."),
                 ("offline", "Offline", "Nothing is sent, from any tab."),
             ] {
-                if value == "vpn" && !view.vpn {
+                if (value == "vpn" && !view.vpn) || (value == "mixnet" && !view.mixnet) {
                     continue;
                 }
                 if option(ui, Kind::Radio, value == route, name, effect, p) {

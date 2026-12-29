@@ -30,6 +30,8 @@ Set-Content (Join-Path $notes 'tides.md') 'High water at Dover is at four in the
 Set-Content (Join-Path $data '.opensearch.onboarded') '1'
 $env:OPENSEARCH_DATA = $data
 $env:RUST_BACKTRACE = '1'
+# Lets this script look into pages, which only a build for testing allows.
+$env:OPENSEARCH_LOOK_INSIDE = '1'
 
 $script:n = 0
 function Shot([string]$name) {
@@ -68,6 +70,31 @@ function Expect([string]$pattern, [string]$what) {
 $script:failures = @()
 $script:passed = @()
 function Pass([string]$what) { $script:passed += $what; Write-Host "ok   $what" }
+
+# What `$script` comes to in the page whose title or address has `$page` in it.
+function Ask([string]$page, [string]$script) {
+  $views = @(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Id
+  $ports = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $views -contains $_.OwningProcess } | ForEach-Object LocalPort | Sort-Object -Unique)
+  $answer = (node .github/page.mjs ($ports -join ',') $page $script 2>&1 | Out-String).Trim()
+  Write-Host "     $page says: $($answer.Substring(0, [math]::Min(300, $answer.Length)))"
+  $answer
+}
+function Until([string]$page, [string]$script, [string]$pattern, [string]$what, [int]$tries = 15) {
+  for ($i = 0; $i -lt $tries; $i++) { $answer = Ask $page $script; if ($answer -match $pattern) { return Pass $what }; Start-Sleep 3 }
+  $script:failures += "$what (it says '$answer')"; Write-Host "FAIL $what"
+}
+# Clicks the first answer to the question above the page, which is the only black one.
+function Agree([string]$what) {
+  $b = New-Object System.Drawing.Bitmap 1000, 300
+  $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $g.Dispose()
+  for ($y = 70; $y -lt 260; $y += 4) { for ($x = 40; $x -lt 960; $x += 3) {
+    $before = $b.GetPixel($x - 14, $y)
+    if ($before.R -gt 200 -and $before.G -gt 90 -and $before.B -lt 120 -and -not (0, 4, 8 | Where-Object { $p = $b.GetPixel($x + $_, $y); $p.R -gt 40 -or $p.G -gt 40 -or $p.B -gt 45 })) {
+      [Win]::Click($x + 12, $y + 6); Start-Sleep 3; return
+    }
+  } }
+  $script:failures += "$what (there was no question)"; Write-Host "FAIL $what : no question"
+}
 
 # Connections of the browser and everything it started, other than those within this computer.
 function Outside {
@@ -112,7 +139,36 @@ Go 'weather in dover' 8; Shot 'search'; Expect 'dover' 'a search opens'
 Send '^{TAB}' 3; Shot 'other-tab'; Expect 'Example Domain' 'Ctrl+Tab returns to the first tab'
 Go 'opensearch://vault' 3; Shot 'vault'; Expect 'Vault' 'the vault page opens'
 
-foreach ($page in 'settings', 'passwords', 'memory', 'receipt', 'leaks', 'offline', 'import', 'nearby', 'personas', 'ask', 'assistant', 'model', 'addons') { Go "opensearch://$page" 1.5; Shot $page }
+foreach ($page in 'settings', 'passwords', 'memory', 'receipt', 'leaks', 'offline', 'import', 'nearby', 'personas', 'ask', 'assistant', 'model', 'addons', 'voice', 'age', 'mixnet') { Go "opensearch://$page" 1.5; Shot $page }
+
+# A vault, a passkey for a website that tests them, and a map.
+Go 'opensearch://vault' 3
+Ask 'Vault' "document.getElementById('pass').value = 'a passphrase for this check'; document.querySelector('form').requestSubmit()" | Out-Null
+Start-Sleep 12; Shot 'vault-made'
+Go 'https://webauthn.io/' 10
+$press = "(name) => [...document.querySelectorAll('button')].find(b => b.textContent.trim().toLowerCase().startsWith(name)).click()"
+$name = "check$(Get-Random)"
+Ask 'webauthn.io' "(() => { const i = document.querySelector('input[type=text], input:not([type])'); i.value = '$name'; i.dispatchEvent(new Event('input', { bubbles: true })); ($press)('register') })()" | Out-Null
+Start-Sleep 4; Shot 'passkey-new'; Agree 'a website can make a passkey'; Shot 'passkey-made'
+Until 'webauthn.io' 'document.body.innerText' 'Success' 'a website accepts a passkey from the vault' 5
+Ask 'webauthn.io' "($press)('authenticate')" | Out-Null
+Start-Sleep 4; Shot 'passkey-asked'; Agree 'a website can ask for a passkey'; Start-Sleep 5; Shot 'passkey-used'
+Until 'webauthn.io' 'location.pathname + document.body.innerText' '/profile|logged in|authenticated' 'the passkey signs in' 5
+
+Go 'opensearch://offline' 3
+Ask 'offline' "(() => { const f = document.querySelector('form[data-send-all^=map_save]'); f.place.value = 'Lisbon'; f.size.value = 'town'; f.requestSubmit() })()" | Out-Null
+Until 'offline' 'document.body.innerText' 'Saved the map of Lisbon' 'a map is saved' 40
+Ask 'offline' "[...document.querySelectorAll('a')].find(a => /Lisbon/.test(a.textContent)).click()" | Out-Null
+Start-Sleep 6; Shot 'map'
+
+# A window of Firefox's engine.
+Go 'opensearch://masked' 3; Shot 'masked'
+Ask 'masked' "(() => { document.getElementById('masked_open').value = 'example.com'; document.querySelector('form').requestSubmit() })()" | Out-Null
+Start-Sleep 25; Shot 'masked-window'
+$fox = @(Get-Process firefox -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Example Domain' })
+if ($fox) { Pass 'a masked window opens a website' } else { $failures += "a masked window opens a website (windows: $((Get-Process firefox -ErrorAction SilentlyContinue).MainWindowTitle -join ', '))" }
+$direct = @(Outside | Where-Object { $_ -match 'firefox' })
+if ($direct) { $failures += "the masked window went round the proxy to $($direct -join ', ')" } else { Pass 'the masked window connects only through the proxy' }
 
 $sessions = Join-Path $env:TEMP 'opensearch_session_*'
 if (-not (Test-Path $sessions)) { $failures += 'no session folder was found while running' }
@@ -120,6 +176,7 @@ $app.CloseMainWindow() | Out-Null
 if (-not $app.WaitForExit(30000)) { $failures += 'the browser did not close'; $app.Kill() }
 else { Write-Host "closed with $($app.ExitCode)" }
 Start-Sleep 3
+if (Get-Process firefox -ErrorAction SilentlyContinue) { $failures += 'a masked window was left open' } else { Pass 'masked windows close with the browser' }
 if (Test-Path $sessions) { $failures += 'website data was left behind after closing' } else { Pass 'website data is deleted when the browser closes' }
 Get-Content screenshots/errors-*.txt | Select-Object -First 60
 # A small sheet of every picture, in the log for readers who cannot download the pictures.
