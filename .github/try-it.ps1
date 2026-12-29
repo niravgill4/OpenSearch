@@ -10,6 +10,12 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int v, bool r);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, int[] r);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(long p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder b, int n);
+  public static string About(IntPtr h) { var b = new StringBuilder(200); GetClassName(h, b, 200); return h + " " + b; }
+  public static string At(int x, int y) { var h = WindowFromPoint(((long)y << 32) | (uint)x); return "at " + x + "," + y + ": " + About(h) + " in " + About(GetAncestor(h, 2)) + "; in front: " + About(GetForegroundWindow()); }
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
   public static void Drag(int x, int y, int dx, int dy) {
@@ -36,6 +42,14 @@ function Shot([string]$name) {
   $b = New-Object System.Drawing.Bitmap 1024, 768
   $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
   $b.Save((Join-Path (Get-Location) ("screenshots/{0:d2}-{1}.png" -f $script:n, $name))); $g.Dispose(); $b.Dispose()
+}
+# TEMPORARY: the picture in the log, where it can be read without the artifact.
+function Show([string]$name) {
+  $b = New-Object System.Drawing.Bitmap 1024, 768
+  $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
+  $m = New-Object System.IO.MemoryStream; $b.Save($m, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+  $t = [Convert]::ToBase64String($m.ToArray())
+  for ($i = 0; $i -lt $t.Length; $i += 4000) { Write-Host "PIC $name $($t.Substring($i, [Math]::Min(4000, $t.Length - $i)))" }
 }
 function Start-Browser {
   $script:app = Start-Process $Browser -PassThru -RedirectStandardError "screenshots/errors-$([guid]::NewGuid().ToString('N').Substring(0,4)).txt"
@@ -85,11 +99,12 @@ function Check([bool]$good, [string]$what) {
   if ($good) { Write-Host "ok   $what : $(Place)" } else { $script:failures += "$what (the window is at $(Place))"; Write-Host "FAIL $what : $(Place)" }
 }
 $window = $app.MainWindowHandle
-[Win]::Drag(600, 25, 15, 20); Check ((Place) -eq '15,20 1000x740') 'the space beside the tabs moves the window'
+Write-Host "browser $window; $([Win]::At(600, 25)); $([Win]::At(500, 400))"; Show 'home'
+[Win]::Drag(600, 25, 15, 20); Write-Host ([Win]::At(600, 25)); Show 'dragged'; Check ((Place) -eq '15,20 1000x740') 'the space beside the tabs moves the window'
 [Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
 [Win]::Drag(997, 400, -100, 0); Check ((Place) -match '^0,0 (89\d|90\d)x740$') 'the right edge resizes the window'
 [Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
-[Win]::Click(600, 25); Start-Sleep -Milliseconds 80; [Win]::Click(600, 25); Start-Sleep 2; Shot 'maximised'
+[Win]::Click(600, 25); Start-Sleep -Milliseconds 80; [Win]::Click(600, 25); Start-Sleep 2; Shot 'maximised'; Show 'maximised'
 $free = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 Write-Host "     the screen leaves $($free.X),$($free.Y) $($free.Width)x$($free.Height)"
 Check ([Win]::IsZoomed($window)) 'two clicks beside the tabs maximise the window'
@@ -97,7 +112,7 @@ Check ([Win]::IsZoomed($window)) 'two clicks beside the tabs maximise the window
 Check (-not [Win]::IsZoomed($window)) 'two more restore it'
 [Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
 
-Go 'https://example.com/'; Shot 'website'; Expect 'Example Domain' 'a website opens'
+Go 'https://example.com/'; Shot 'website'; Show 'website'; Expect 'Example Domain' 'a website opens'
 Go 'https://www.rust-lang.org/' 10; Shot 'second-website'; Expect 'Rust' 'a second website opens'
 Send '%{LEFT}' 5; Shot 'back'; Expect 'Example Domain' 'Alt+Left goes back while a page has the keyboard'
 $direct = @(Outside | Where-Object { $_ -match 'msedgewebview2' })
