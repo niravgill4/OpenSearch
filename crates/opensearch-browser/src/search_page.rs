@@ -335,7 +335,7 @@ pub fn render_home_html(view: &HomeView) -> String {
     let (lock, vault, vault_action) = match view.vault {
         VaultState::Open => (icon::UNLOCKED, "Vault", "Open"),
         VaultState::Locked => (icon::LOCKED, "Vault", "Unlock to search it"),
-        VaultState::Missing => (icon::UNLOCKED, "No vault yet", "Create one to keep your library"),
+        VaultState::Missing => (icon::UNLOCKED, "No vault", "Create one"),
     };
     let web = if view.route == Route::Offline {
         r#"<div class="tile mint web"><h2>Web search</h2><p class="end">Not while you are offline.</p></div>"#.to_string()

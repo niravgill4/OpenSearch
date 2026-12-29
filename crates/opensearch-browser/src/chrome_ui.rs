@@ -338,6 +338,8 @@ fn tab_strip(ctx: &egui::Context, view: &ChromeView, p: &Palette, mem: &mut Memo
         if free.double_clicked() {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximised(ctx)));
         } else if free.drag_started_by(egui::PointerButton::Primary) {
+            // Only a window that has the keyboard may be moved, and the page may have it.
+            out.push("focus_chrome".into());
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         ui.horizontal_centered(|ui| {

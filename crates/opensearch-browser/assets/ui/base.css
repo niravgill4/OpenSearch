@@ -307,13 +307,15 @@ button.tile.library-photo { min-height: 15rem; }
 @media (max-height: 43rem) {
   .saved li:nth-child(n + 5) { display: none; }
   .number { font-size: 3.4rem; }
+  .vault .big { font-size: 2.5rem; }
 }
-@media (max-width: 62rem) {
+@media (max-width: 54rem) {
   .home { height: auto; grid-template-rows: none; }
   .home > .tile { grid-area: auto; grid-column: span 6; min-height: 13rem; }
   .home > .find { grid-column: 1 / -1; min-height: 12rem; }
+}
+@media (max-width: 62rem) {
   .results > .found, .results > .quotes { grid-column: 1 / -1; }
-  .results > .quotes { grid-row: 2; }
   .setup > .tile { flex-direction: column; align-items: flex-start; gap: 1.5rem; }
 }
 @media (max-width: 44rem) {
