@@ -68,7 +68,7 @@ function Outside {
     ForEach-Object { "$($_.RemoteAddress):$($_.RemotePort) by $((Get-Process -Id $_.OwningProcess).ProcessName)" }
 }
 
-Start-Browser; Shot 'home'
+Start-Browser; Shot 'home'; Start-Sleep 10; Shot 'home-later'
 $early = @(Outside)
 if ($early) { $failures += "it contacted $($early -join ', ') before anything was opened" } else { Pass 'nothing is contacted before the user asks' }
 Go 'https://example.com/'; Shot 'website'; Expect 'Example Domain' 'a website opens'
