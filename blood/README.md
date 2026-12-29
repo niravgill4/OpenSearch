@@ -1,6 +1,6 @@
 # OpenSearch in Blood
 
-A port of OpenSearch to [Blood](https://github.com/anomalyco/blood). The Rust version in `../crates` is unchanged and still the one to use: Blood is pre-alpha, its Windows support is experimental, and neither this code nor Blood's cryptography has been audited.
+A port of OpenSearch to [Blood](https://github.com/anomalyco/blood). The Rust version in `../crates` is still the one to use: Blood is pre-alpha, its Windows support is experimental, and neither this code nor Blood's cryptography has been audited.
 
 ## Build and run
 
