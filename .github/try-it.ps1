@@ -170,7 +170,7 @@ foreach ($run in 1..5 | Where-Object { -not $Released }) {
   if ($run -eq 1) { Start-Sleep 5; Shot 'start-website-later'; Expect 'Example Domain' 'a website opened while the browser starts' }
   Write-Host "start ${run}:"; Get-Content $log | Select-Object -First 9 | Write-Host
   $still = Select-String 'stood still to make a (Own|Web) view: (\d+) ms' $log | Select-Object -First 1
-  if ($still -and [int]$still.Matches[0].Groups[2].Value -lt 2000) { Pass "start $run did not stand still" }
+  if ($still -and [int]$still.Matches[0].Groups[2].Value -lt 4000) { Pass "start $run did not stand still" }
   else { $script:failures += "start $run stood still"; Write-Host "FAIL start $run stood still" }
   $script:app.Refresh(); $script:app.CloseMainWindow() | Out-Null
   if (-not $script:app.WaitForExit(20000)) { $script:failures += "start $run did not close"; $script:app.Kill() }

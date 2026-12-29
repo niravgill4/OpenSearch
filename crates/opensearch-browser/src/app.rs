@@ -685,6 +685,7 @@ impl OpenSearchApp {
             self.settings.letterbox && on_web,
         );
 
+        let mut made = false;
         let key = self.container_for(self.tab(), pane);
         if self.webviews.is_missing(id, pane, &key, level) {
             // Making the first page takes a while, so draw the window before it.
@@ -718,6 +719,7 @@ impl OpenSearchApp {
                 Ok(()) => {
                     tab.needs_load = true;
                     tab.needs_redraw = true;
+                    made = true;
                 }
                 Err(e) => {
                     // Trying again every frame would make thousands of windows.
@@ -757,7 +759,7 @@ impl OpenSearchApp {
                 return;
             }
             self.starting = None;
-            arrived = self.tab().url() == HOME;
+            arrived = true;
         }
         // Until a website answers, its view is an empty sheet over the window.
         let waiting = on_web && self.tab().loading && self.tab().asked.elapsed() < LONGEST_WAIT;
@@ -777,8 +779,9 @@ impl OpenSearchApp {
         self.prepare(ctx, frame, bounds, level);
         #[cfg(target_os = "linux")]
         self.webviews.keep_hidden();
-        // The home page's search field is ready to type in, unless the user is in the address bar.
-        if (home_drawn || arrived) && ctx.memory(|m| m.focused().is_none()) {
+        // A new page has the keyboard, and the home page's search field is ready to type in, unless
+        // the user is in the address bar.
+        if (home_drawn || arrived || (made && !on_web)) && ctx.memory(|m| m.focused().is_none()) {
             if let Some(webview) = self.webviews.get(id, pane) {
                 let _ = webview.focus();
             }
@@ -808,7 +811,8 @@ impl OpenSearchApp {
     /// it takes long enough to be felt. Nothing is contacted for it.
     fn prepare(&mut self, ctx: &egui::Context, frame: &eframe::Frame, bounds: (f64, f64, f64, f64), level: SecurityLevel) {
         const QUIET: Duration = Duration::from_millis(700);
-        if self.tab().loading || ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving()) {
+        let typing = ctx.memory(|m| m.focused().is_some());
+        if typing || self.tab().loading || ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving()) {
             self.busy_at = Instant::now();
         }
         let route = self.default_route();

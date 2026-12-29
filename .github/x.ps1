@@ -3,7 +3,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $env:OPENSEARCH_LOOK_INSIDE = '1'
 [System.Windows.Forms.SendKeys]::SendWait('+')
 foreach ($n in 1..45) {
-  $log = "x$n.txt"; $type = $n % 3 -eq 1
+  $log = "x$n.txt"; $type = $n % 3 -ne 2
   $a = Start-Process target/debug/opensearch-browser.exe -PassThru -RedirectStandardError $log
   $w = [System.Diagnostics.Stopwatch]::StartNew()
   while ($w.Elapsed.TotalSeconds -lt 30 -and -not (Select-String -Quiet 'window shown' $log)) { Start-Sleep -Milliseconds 30 }

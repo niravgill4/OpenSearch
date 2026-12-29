@@ -572,8 +572,8 @@ impl Maker {
             .with_background_color((r, g, b, a))
             .with_bounds(rect(bounds))
             .with_visible(false)
-            // A new page would take the keyboard from someone typing in the address bar.
-            .with_focused(ctx.memory(|m| m.focused().is_none()))
+            // Someone may be typing in the address bar. Own pages are given the keyboard once shown.
+            .with_focused(matches!(pane, Pane::Web) && ctx.memory(|m| m.focused().is_none()))
             .with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
                 host: "127.0.0.1".to_string(),
                 port: port.to_string(),
