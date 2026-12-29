@@ -1041,6 +1041,8 @@ impl OpenSearchApp {
     // Commands
 
     pub(crate) fn command(&mut self, command: &str) {
+        // A page or tab that was just asked for comes before anything made ahead.
+        self.busy_at = Instant::now();
         let (name, value) = command.split_once(':').unwrap_or((command, ""));
         match name {
             "new_tab" => {
