@@ -8,6 +8,8 @@ mod features;
 mod filters;
 pub mod ipc_guard;
 mod library;
+pub mod menu;
+mod motion;
 pub mod pages;
 mod paths;
 mod private_data;

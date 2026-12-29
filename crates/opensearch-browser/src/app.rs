@@ -49,6 +49,15 @@ pub type Job = Box<dyn FnOnce(&mut OpenSearchApp) + Send>;
 const SAVE_AFTER: Duration = Duration::from_secs(45);
 const WELCOME: &str = "opensearch://welcome";
 
+/// How long the window shows that a website is being opened before it shows the empty page.
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
+
+/// Where the browser's own pages are kept, one place for each tab on Tor.
+fn own_container(route: Route, tab: u64) -> ContainerKey {
+    let name = if route == Route::Tor { format!("#{tab}") } else { String::new() };
+    ContainerKey { route, name }
+}
+
 /// Snaps a website's area to steps of 200 by 100 pixels, centred, so that sites do not learn the
 /// exact size of the window.
 pub fn letterbox_bounds(
@@ -149,6 +158,15 @@ pub struct OpenSearchApp {
     pub(crate) status: String,
     pub(crate) theme_applied: bool,
     window_title: String,
+    /// A tab number whose start page is drawn already, for the next new tab, and its route.
+    ready_tab: Option<(u64, Route)>,
+    /// When the user last did something, or a page was last loading.
+    busy_at: Instant,
+    /// Something could not be made ahead of time, so it is not tried again.
+    ahead_failed: bool,
+    counted_at: Option<Instant>,
+    /// The tab whose page was told whether the window has the keyboard, and what it was told.
+    told_away: Option<(u64, bool)>,
 }
 
 impl Default for OpenSearchApp {
@@ -258,6 +276,11 @@ impl OpenSearchApp {
             status: String::new(),
             theme_applied: false,
             window_title: String::new(),
+            ready_tab: None,
+            busy_at: Instant::now(),
+            ahead_failed: false,
+            counted_at: None,
+            told_away: None,
             settings,
             runtime,
         };
@@ -270,8 +293,17 @@ impl OpenSearchApp {
         if route == Route::Tor {
             self.wake_tor();
         }
-        self.tabs.push(Tab::new(self.next_tab, route, url, page_title(url)));
+        let id = self.tab_number(route);
+        self.tabs.push(Tab::new(id, route, url, page_title(url)));
+    }
+
+    /// The number for a new tab: one whose start page is drawn already, if there is one.
+    fn tab_number(&mut self, route: Route) -> u64 {
+        if let Some((id, _)) = self.ready_tab.take_if(|(_, ready)| *ready == route) {
+            return id;
+        }
         self.next_tab += 1;
+        self.next_tab - 1
     }
 
     // Tabs
@@ -292,8 +324,7 @@ impl OpenSearchApp {
         if route == Route::Tor {
             self.wake_tor();
         }
-        let id = self.next_tab;
-        self.next_tab += 1;
+        let id = self.tab_number(route);
         self.tabs.insert(self.active + 1, Tab::new(id, route, HOME, page_title(HOME)));
         self.active += 1;
         if url != HOME {
@@ -393,6 +424,10 @@ impl OpenSearchApp {
             return;
         }
         self.use_route_for(&url);
+        if let (Route::Direct, Some(proxy)) = (self.tab().route, &self.direct_proxy) {
+            // The page's view will ask for this a moment later.
+            proxy.look_up(&host);
+        }
         self.tab_mut().go(&url, &host);
         self.arrived();
     }
@@ -583,15 +618,13 @@ impl OpenSearchApp {
     /// circuit. A tab that followed a link to another site stays where it is unless sites are
     /// kept strictly apart, because many sign-ins pass through a second site.
     fn container_for(&self, tab: &Tab, pane: Pane) -> ContainerKey {
-        let site = match pane {
-            Pane::Own => String::new(),
-            Pane::Web => tab.container.clone(),
-        };
-        let name = match tab.route {
-            Route::Tor => format!("{site}#{}", tab.id),
-            _ => site,
-        };
-        ContainerKey { route: tab.route, name }
+        match pane {
+            Pane::Own => own_container(tab.route, tab.id),
+            Pane::Web if tab.route == Route::Tor => {
+                ContainerKey { route: tab.route, name: format!("{}#{}", tab.container, tab.id) }
+            }
+            Pane::Web => ContainerKey { route: tab.route, name: tab.container.clone() },
+        }
     }
 
     /// Shows the current page in `area`. Called once per frame.
@@ -616,9 +649,13 @@ impl OpenSearchApp {
                 return;
             }
             let began = Instant::now();
-            let built = self
-                .ensure_container(&key)
-                .and_then(|()| self.webviews.build(ctx, frame, id, pane, &key, level, bounds));
+            let ready = on_web && self.webviews.use_spare(id, &key, level, &source_name(&key));
+            let built = if ready {
+                Ok(())
+            } else {
+                self.ensure_container(&key)
+                    .and_then(|()| self.webviews.build(ctx, frame, id, pane, &key, level, bounds))
+            };
             crate::timing(&format!("window stood still to make a {pane:?} view"), began);
             let tab = self.tab_mut();
             match built {
@@ -645,19 +682,97 @@ impl OpenSearchApp {
             }
             self.tab_mut().webview_sent();
         } else if !on_web && self.tab().needs_redraw {
-            let html = crate::ipc_guard::seal_page(&self.page_html(), &self.ipc_token);
-            if let Some(webview) = self.webviews.get(id, pane) {
-                let _ = webview.load_html(&html);
-            }
+            let html = self.page_html();
+            let (url, position) = (self.tab().url().to_string(), self.tab().position());
+            self.webviews.draw(id, &html, &url, position, &self.ipc_token);
             self.tab_mut().needs_redraw = false;
         }
-        self.webviews.show_only(id, pane, bounds);
+        // Until a website answers, its view is an empty sheet over the window.
+        let waiting = on_web && self.tab().loading && self.tab().asked.elapsed() < LONGEST_WAIT;
+        if waiting && self.webviews.is_blank(id, pane) {
+            self.webviews.hide_all();
+            let tab = self.tab();
+            let host = host_of(tab.url()).unwrap_or_default();
+            crate::chrome_ui::opening(ctx, area, &host, tab.route == Route::Tor, tab.asked.elapsed().as_secs_f32());
+        } else {
+            self.webviews.show_only(id, pane, bounds);
+        }
+        let away = Some((id, !ctx.input(|i| i.focused)));
+        if !on_web && self.told_away != away {
+            self.told_away = away;
+            if let Some(webview) = self.webviews.get(id, pane) {
+                let _ = webview.evaluate_script(&format!("window.osAway && osAway({})", away.is_some_and(|(_, a)| a)));
+            }
+        }
+        self.prepare(ctx, frame, bounds, level);
+        #[cfg(target_os = "linux")]
+        self.webviews.keep_hidden();
         // The home page's search field is ready to type in, unless the user is in the address bar.
         if home_drawn && ctx.memory(|m| m.focused().is_none()) {
             if let Some(webview) = self.webviews.get(id, pane) {
                 let _ = webview.focus();
             }
         }
+    }
+
+    /// Makes what the user is likely to want next while nothing else is going on, because making
+    /// it takes long enough to be felt. Nothing is contacted for it.
+    fn prepare(&mut self, ctx: &egui::Context, frame: &eframe::Frame, bounds: (f64, f64, f64, f64), level: SecurityLevel) {
+        const QUIET: Duration = Duration::from_millis(700);
+        if self.tab().loading || ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving()) {
+            self.busy_at = Instant::now();
+        }
+        let route = self.default_route();
+        let page = self.ready_tab.is_none_or(|(id, ready)| {
+            ready != route || self.webviews.is_missing(id, Pane::Own, &own_container(ready, id), level)
+        });
+        let site = route == Route::Direct && level != SecurityLevel::Safest && !self.webviews.has_spare(level);
+        if self.ahead_failed || !(page || site) {
+            return;
+        }
+        if let Some(wait) = QUIET.checked_sub(self.busy_at.elapsed()) {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        let began = Instant::now();
+        let made = if page {
+            self.draw_next_tab(ctx, frame, bounds, level, route)
+        } else {
+            let key = ContainerKey { route, name: String::new() };
+            self.open_port(&key)
+                .and_then(|port| self.webviews.build_spare(ctx, frame, route, port, level, bounds))
+        };
+        crate::timing(if page { "ahead: a start page" } else { "ahead: a website view" }, began);
+        self.ahead_failed = made.is_err();
+        // One at a time, with room between them for whatever the user does.
+        self.busy_at = Instant::now();
+        ctx.request_repaint_after(QUIET);
+    }
+
+    /// Closes the start page drawn ahead, which names what was saved last.
+    pub(crate) fn drop_ready_tab(&mut self) {
+        if let Some((id, _)) = self.ready_tab.take() {
+            self.webviews.close_tab(id);
+        }
+    }
+
+    fn draw_next_tab(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        bounds: (f64, f64, f64, f64),
+        level: SecurityLevel,
+        route: Route,
+    ) -> Result<(), String> {
+        self.drop_ready_tab();
+        let id = self.tab_number(route);
+        let key = own_container(route, id);
+        self.ensure_container(&key)?;
+        self.webviews.build(ctx, frame, id, Pane::Own, &key, level, bounds)?;
+        let html = self.home_html(route);
+        self.webviews.draw_ahead(id, &html, &self.ipc_token);
+        self.ready_tab = Some((id, route));
+        Ok(())
     }
 
     /// Handles everything that happened since the last frame.
@@ -674,6 +789,7 @@ impl OpenSearchApp {
         }
         while let Ok(job) = self.job_rx.try_recv() {
             job(self);
+            self.counted_at = None;
         }
         // Before the events, so that a new page's title is not given to the page before it.
         self.follow_webview();
@@ -690,8 +806,11 @@ impl OpenSearchApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = title;
         }
-        if let Ok(library) = self.library.try_read() {
-            self.saved = library.len();
+        if self.counted_at.is_none_or(|at| at.elapsed() > Duration::from_millis(500)) {
+            if let Ok(library) = self.library.try_read() {
+                self.saved = library.len();
+                self.counted_at = Some(Instant::now());
+            }
         }
         if matches!(self.tor_proxy.as_ref().map(|t| t.status()), Some(TorStatus::Bootstrapping(_))) {
             ctx.request_repaint_after(Duration::from_millis(300));
@@ -735,18 +854,17 @@ impl OpenSearchApp {
                 }
             }
             WebEvent::Started { tab } => {
+                self.webviews.website_answered(tab);
                 if let Some(tab) = self.tab_by_id(tab).filter(|t| t.is_website()) {
                     crate::timing("website answers", tab.asked);
                     tab.page_started();
                 }
             }
             WebEvent::Finished { tab } => {
-                if let Some(tab) = self.tab_by_id(tab) {
-                    let what = if tab.is_website() { "website finished" } else { "own page" };
-                    crate::timing(&format!("{what} {}", tab.url()), tab.asked);
-                }
+                self.webviews.website_answered(tab);
                 if let Some(state) = self.tab_by_id(tab).filter(|t| t.is_website()) {
                     state.page_finished();
+                    crate::timing(&format!("website finished {}", state.url()), state.asked);
                     self.tidy(tab);
                     self.visited(tab);
                 }
@@ -955,6 +1073,15 @@ impl OpenSearchApp {
                     }
                 }
             }
+            "drawn" => {
+                if let Ok(number) = value.parse() {
+                    self.webviews.is_drawn(number);
+                    let tab = self.tab();
+                    if !tab.is_website() && self.webviews.is_current(tab.id, number) {
+                        crate::timing(&format!("own page {}", tab.url()), tab.asked);
+                    }
+                }
+            }
             "permission" => self.answer_question(value),
             "dismiss" => self.tab_mut().error = None,
             "open_insecure" => self.open_insecure(value),
@@ -1052,9 +1179,7 @@ impl OpenSearchApp {
         }
         if let Some(webview) = self.webviews.get(tab.id, Pane::Own) {
             let count = crate::search_page::grouped(self.filters.stopped(), "", "").0;
-            let _ = webview.evaluate_script(&format!(
-                "{{const n=document.getElementById('stopped');if(n)n.textContent='{count}'}}"
-            ));
+            let _ = webview.evaluate_script(&format!("window.osNumber && osNumber('stopped', '{count}')"));
         }
     }
 
@@ -1077,6 +1202,7 @@ impl OpenSearchApp {
         self.downloads.clear();
         self.insecure_hosts.lock().unwrap().clear();
         self.masked.clear();
+        self.ready_tab = None;
         self.webviews.clear()
     }
 }

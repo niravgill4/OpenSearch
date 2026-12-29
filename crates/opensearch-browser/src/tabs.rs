@@ -84,6 +84,8 @@ pub struct Tab {
     entered: Instant,
     /// When the user asked for the current page.
     pub asked: Instant,
+    /// The website asked for has begun to answer.
+    pub answered: bool,
     /// The WebView has been at the current address, rather than sent on by the server before.
     reached: bool,
     /// The address the WebView last reported.
@@ -115,6 +117,7 @@ impl Tab {
             settled: false,
             entered: Instant::now(),
             asked: Instant::now(),
+            answered: false,
             reached: false,
             seen: String::new(),
         }
@@ -139,6 +142,11 @@ impl Tab {
             (None, HOME) => String::new(),
             (None, url) => url.to_string(),
         }
+    }
+
+    /// How many pages back the first one is.
+    pub fn position(&self) -> usize {
+        self.position
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -175,6 +183,7 @@ impl Tab {
     pub fn arrive(&mut self) {
         self.visit += 1;
         self.asked = Instant::now();
+        self.answered = false;
         self.loading = self.is_website();
         self.leave_page();
         self.html = None;
@@ -208,6 +217,7 @@ impl Tab {
 
     pub fn page_started(&mut self) {
         self.loading = true;
+        self.answered = true;
     }
 
     pub fn page_finished(&mut self) {

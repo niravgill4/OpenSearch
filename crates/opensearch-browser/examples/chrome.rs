@@ -20,7 +20,14 @@ impl eframe::App for Demo {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| args.iter().any(|a| a == name);
-    let tab = |id, title: &str, route| TabView { id, title: title.into(), route, loading: false };
+    let tab = |id, title: &str, route| TabView {
+        id,
+        title: title.into(),
+        route,
+        loading: id == 2 || has("loading"),
+        asked: std::time::Instant::now(),
+        answered: false,
+    };
     let mut tabs = vec![
         tab(1, "Tide table", if has("vpn") { Route::Vpn } else { Route::Direct }),
         tab(2, "harbour-interviews.md", Route::Direct),

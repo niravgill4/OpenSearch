@@ -29,7 +29,12 @@ fn main() -> std::io::Result<()> {
     ]
     .map(|(t, u)| SavedPage { title: t.into(), url: u.into() })
     .to_vec();
-    let home = |saved, route, vault, recent| render_home_html(&HomeView { saved, words: &words, route, vault, recent, stopped: if saved == 0 { 0 } else { 1318 }, web_search: saved != 5 });
+    let recent_places: Vec<SavedPage> = ["Harbour office", "en.wikipedia.org", "sailing.example.org", "Ferry times and prices for the whole year", "commons.wikimedia.org"]
+        .map(|t| SavedPage { title: t.into(), url: "https://example.com/".into() })
+        .to_vec();
+    let most_stopped = [("doubleclick.net", 512), ("google-analytics.com", 344), ("scorecardresearch.com", 120), ("adnxs.com", 77), ("criteo.com", 12)]
+        .map(|(h, n)| (h.to_string(), n));
+    let home = |saved, route, vault, recent| render_home_html(&HomeView { saved, words: &words, route, vault, recent, places: if saved > 5 { &recent_places } else { &[] }, stopped: if saved == 0 { 0 } else { 1318 }, most_stopped: if saved == 0 { &[] } else { &most_stopped }, web_search: saved != 5 });
     write("home", home(1204, Route::Direct, VaultState::Open, &recent))?;
     write("home-empty", home(0, Route::Direct, VaultState::Missing, &[]))?;
     write("home-offline", home(5, Route::Offline, VaultState::Missing, &recent))?;
@@ -97,13 +102,18 @@ fn main() -> std::io::Result<()> {
     write("vault-new", render_vault_html(false, false, true, 12, None))?;
     write("vault-locked", render_vault_html(true, false, true, 0, Some("That passphrase did not open the vault.")))?;
     write("vault-open", render_vault_html(true, true, true, 1204, Some("Vault unlocked.")))?;
-    write("library", render_index_html(1204, "", "/home/sam/notes", Some("Added 12 files.")))?;
+    write("library", render_index_html(1204, "", "/home/sam/notes", &recent, Some("Added 12 files.")))?;
     write("file", render_local_file_html("file:///home/sam/notes/harbour-interviews.md", "# Harbour interviews\n\nHe kept the tide table pinned inside the wheelhouse door\nand wrote the ferry times over it in pencil.\n"))?;
     write("reader", render_scriptless_page_html(
         "https://en.wikipedia.org/wiki/Tide_table",
         &RenderTree::from_html("https://en.wikipedia.org/wiki/Tide_table", "<title>Tide table</title><body><h1>Tide table</h1><p>Tide tables, sometimes called tide charts, are used for tidal prediction and show the daily times and levels of high and low tides, usually for a particular location.</p><h2>Publication and scope</h2><p>Tide tables are published in various forms, such as paper-based tables and tables available on the Internet.</p><ul><li>Standard ports</li><li>Secondary ports</li></ul><a href='https://en.wikipedia.org/wiki/Tide'>Tide</a><pre>high 04:12  5.1 m</pre></body>"),
     ))?;
     let offer = Offer::from_json(r#"{"credential_issuer":"https://id.example","credential_configuration_ids":["proof_of_age"],"grants":{"urn:ietf:params:oauth:grant-type:pre-authorized_code":{"pre-authorized_code":"x","tx_code":{}}}}"#).ok();
+    write("library-empty", render_index_html(0, "", "", &[], None))?;
+    write("bookmarks", pages::organise::bookmarks(&[], "", None))?;
+    write("projects", pages::organise::projects(&[], None))?;
+    write("leaks", pages::checks::leaks(&[], None))?;
+    write("passwords", pages::accounts::needs_vault("Passwords", "keeps your passwords"))?;
     write("voice", pages::voice::voice(None))?;
     write("age", pages::age::age(None, true, &AgeStore::default(), offer.as_ref(), 0))?;
     write("mixnet", pages::mixnet::mixnet(Some("The list of relays could not be fetched."), None))?;

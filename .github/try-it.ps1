@@ -109,7 +109,9 @@ function Outside {
 }
 
 Start-Browser; Shot 'home'; Start-Sleep 10; Shot 'home-later'
-$early = @(Outside)
+# vctip reports how the Visual Studio compiler of this build machine is used. The build starts it, and
+# Windows can have given its parent's number to a program of the browser since.
+$early = @(Outside | Where-Object { $_ -notmatch ' by vctip$' })
 if ($early) { $failures += "it contacted $($early -join ', ') before anything was opened" } else { Pass 'nothing is contacted before the user asks' }
 
 # The window has no system frame, so it moves, resizes and fills the screen by itself.

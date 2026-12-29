@@ -4,7 +4,7 @@ use std::time::Duration;
 use opensearch_browser::search_page::{
     normalize_snippet, render_home_html, render_index_html, render_scriptless_page_html,
     render_serp_html, render_vault_html, render_welcome_html, HomeView, ImageResult, ResultsView,
-    Route, VaultState,
+    Route, SavedPage, VaultState,
 };
 use opensearch_browser::chrome::letterbox_bounds;
 use opensearch_browser::{BrowserBroker, JobSandbox, RenderNode, RenderTree, SandboxConfig};
@@ -22,7 +22,9 @@ fn home(saved: usize, words: &[String]) -> String {
         route: Route::Direct,
         vault: VaultState::Open,
         recent: &[],
+        places: &[SavedPage { title: "Tide <b>table".into(), url: "https://site.com/".into() }],
         stopped: 7,
+        most_stopped: &[("ads.site.com".into(), 5)],
         web_search: true,
     })
 }
@@ -149,6 +151,8 @@ fn test_google_html_templates_and_snippet_normalization() {
     let home = home(42, &["cookies".to_string()]);
     assert!(home.contains(r#"<p class="number">42</p>"#));
     assert!(home.contains("pages in your library"));
+    assert!(home.contains(r#"<a href="https://site.com/" title="https://site.com/" data-nav>"#));
+    assert!(home.contains("Tide &lt;b&gt;table") && home.contains("ads.site.com"));
 
     let images = vec![ImageResult {
         title: "Cookie Photo".to_string(),
@@ -204,7 +208,7 @@ fn test_google_html_templates_and_snippet_normalization() {
     // A passphrase is sent as typed, spaces included, whether or not it is shown.
     assert!(vault_page.contains(r#"data-send="vault_submit:" data-exact"#));
 
-    let index_page = render_index_html(12, "https://example.com", "C:\\docs", None);
+    let index_page = render_index_html(12, "https://example.com", "C:\\docs", &[], None);
     assert!(index_page.contains("index_folder:"));
 }
 
@@ -246,7 +250,7 @@ fn test_pages_send_commands_only_through_the_sealed_channel_and_wipe_asks_first(
         vault,
         home(1, &[]),
         render_welcome_html(false, "Safer", false),
-        render_index_html(1, "u", "f", None),
+        render_index_html(1, "u", "f", &[], None),
     ] {
         assert!(page.contains("osSend("));
         assert!(!page.contains("window.ipc"));
