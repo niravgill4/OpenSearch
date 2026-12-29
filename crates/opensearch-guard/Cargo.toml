@@ -7,7 +7,7 @@ description = "Privacy decisions: ad blocking, privacy receipts, site reports, s
 
 [dependencies]
 # `single-thread` (on by default) is left off so the engine is Send + Sync.
-adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+adblock = { version = "0.14", default-features = false, features = ["css-validation", "embedded-domain-resolver", "full-regex-handling"] }
 idna = "1"
 psl = "2.1"
 regex = "1"
