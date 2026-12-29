@@ -6,7 +6,8 @@ use eframe::egui::{Color32, Context, Id, Rgba};
 /// Whether the system asks programs not to move things. Read once, when the browser starts.
 fn is_still() -> bool {
     static STILL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *STILL.get_or_init(system_wants_stillness)
+    // The tests are about the motion itself, also on a computer that asks for none.
+    !cfg!(test) && *STILL.get_or_init(system_wants_stillness)
 }
 
 #[cfg(windows)]
