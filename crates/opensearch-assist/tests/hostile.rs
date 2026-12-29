@@ -6,8 +6,8 @@ use opensearch_assist::addons::{Addon, Manifest};
 use opensearch_assist::agent::{parse_action, script_for, Action, Decision, Observation, Policy};
 use opensearch_assist::model::OllamaClient;
 use opensearch_assist::tasks::{
-    check_answer, check_comparison, compare_facts, extractive_answer, extractive_summary,
-    prompt, Source, Task,
+    check_answer, check_comparison, compare_facts, extractive_answer, extractive_summary, prompt,
+    Source, Task,
 };
 use opensearch_assist::voice::{parse, speakable};
 use opensearch_assist::words::StaticEmbedder;

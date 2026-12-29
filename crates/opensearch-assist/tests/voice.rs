@@ -10,7 +10,10 @@ fn commands_are_understood() {
     for (spoken, command) in [
         ("Search for Glass Kettles.", search("Glass Kettles")),
         ("please search the web for rain, please", search("rain")),
-        ("look up the French Revolution", search("the French Revolution")),
+        (
+            "look up the French Revolution",
+            search("the French Revolution"),
+        ),
         ("Can you google otters?", search("otters")),
         ("open Wikipedia", open("Wikipedia")),
         ("go to example dot com", open("example.com")),

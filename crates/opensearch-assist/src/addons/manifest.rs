@@ -57,13 +57,10 @@ fn site_pattern(pattern: &str) -> Option<String> {
     let well_formed = host.len() <= 253
         && host.contains('.')
         && host.split('.').all(|label| {
-            !label.is_empty()
-                && label
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         });
-    let is_suffix =
-        psl::suffix(host.as_bytes()).is_some_and(|s| s.is_known() && s.as_bytes() == host.as_bytes());
+    let is_suffix = psl::suffix(host.as_bytes())
+        .is_some_and(|s| s.is_known() && s.as_bytes() == host.as_bytes());
     (well_formed && !is_suffix).then_some(host)
 }
 
@@ -84,10 +81,14 @@ impl Manifest {
             return Err(bad("it has no name"));
         }
         if !plain_name(&manifest.module, 100) || !manifest.module.ends_with(".wasm") {
-            return Err(bad("its module is not a .wasm file name"));
+            return Err(bad(
+                "the program it names is not a .wasm file in the add-on",
+            ));
         }
         if manifest.sha256.len() != 64 || !manifest.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(bad("its sha256 is not 64 hexadecimal digits"));
+            return Err(bad(
+                "the fingerprint of its program (sha256) is not written correctly",
+            ));
         }
         manifest.sha256.make_ascii_lowercase();
         let mut permissions = Vec::new();

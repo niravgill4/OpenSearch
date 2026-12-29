@@ -14,8 +14,8 @@ pub use check::{
 };
 pub use facts::{compare_facts, FactKind};
 pub use offline::{extractive_answer, extractive_summary, Quote};
-pub use prompts::{prompt, Prompt};
 pub(crate) use prompts::{fence, marker};
+pub use prompts::{prompt, Prompt};
 
 use serde::{Deserialize, Serialize};
 

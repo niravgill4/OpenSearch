@@ -29,8 +29,17 @@ const MAX_PIECES: usize = 5000;
 const MAX_READ: usize = 400_000;
 
 const BEFORE: &[&str] = &[
-    "please", "can you", "could you", "would you", "will you", "hey", "ok", "okay", "computer",
-    "browser", "now",
+    "please",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+    "hey",
+    "ok",
+    "okay",
+    "computer",
+    "browser",
+    "now",
 ];
 const AFTER: &[&str] = &["please", "thanks", "thank you", "for me", "now"];
 
@@ -48,8 +57,14 @@ fn fixed(phrase: &str) -> Option<Command> {
         "bottom" | "scroll to bottom" | "scroll to the bottom" | "go to the bottom" => {
             Command::Scroll(Direction::Bottom)
         }
-        "read" | "read this" | "read this page" | "read the page" | "read aloud"
-        | "read this page aloud" | "read it to me" | "read this to me"
+        "read"
+        | "read this"
+        | "read this page"
+        | "read the page"
+        | "read aloud"
+        | "read this page aloud"
+        | "read it to me"
+        | "read this to me"
         | "read the page to me" => Command::ReadPage,
         "stop" | "stop it" | "stop reading" | "cancel" | "be quiet" | "quiet" => Command::Stop,
         "save" | "save this" | "save page" | "save this page" | "save the page" => {

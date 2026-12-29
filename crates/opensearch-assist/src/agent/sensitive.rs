@@ -95,7 +95,9 @@ pub(crate) fn secret_field(autocomplete: &str, name: &str, label: &str) -> Optio
         || PASSWORD_ANYWHERE.iter().any(|p| words.contains(p))
     {
         Some(ElementKind::PasswordField)
-    } else if autocomplete.split_whitespace().any(|a| a.starts_with("cc-"))
+    } else if autocomplete
+        .split_whitespace()
+        .any(|a| a.starts_with("cc-"))
         || mentions(&words, PAYMENT)
     {
         Some(ElementKind::CardField)
@@ -105,7 +107,12 @@ pub(crate) fn secret_field(autocomplete: &str, name: &str, label: &str) -> Optio
 }
 
 /// Whether a field is one that asks who or where the person is.
-pub(crate) fn personal_field(input_type: &str, autocomplete: &str, name: &str, label: &str) -> bool {
+pub(crate) fn personal_field(
+    input_type: &str,
+    autocomplete: &str,
+    name: &str,
+    label: &str,
+) -> bool {
     const AUTOCOMPLETE: &[&str] = &[
         "name",
         "email",
@@ -176,7 +183,7 @@ pub(crate) fn has_card_number(text: &str) -> bool {
                     }
                 })
                 .sum();
-            sum % 10 == 0
+            sum.is_multiple_of(10)
         }
     })
 }
@@ -245,13 +252,29 @@ pub(crate) fn personal(text: &str) -> Option<&'static str> {
         w.chars().any(|c| c.is_ascii_digit())
             && parts.iter().skip(i + 1).take(4).any(|s| {
                 [
-                    "street", "st", "road", "rd", "avenue", "ave", "lane", "drive", "close",
-                    "court", "boulevard", "blvd", "terrace", "crescent",
+                    "street",
+                    "st",
+                    "road",
+                    "rd",
+                    "avenue",
+                    "ave",
+                    "lane",
+                    "drive",
+                    "close",
+                    "court",
+                    "boulevard",
+                    "blvd",
+                    "terrace",
+                    "crescent",
                 ]
                 .contains(s)
             })
     });
-    if street || words.windows(2).any(|pair| is_uk_postcode(pair[0], pair[1])) {
+    if street
+        || words
+            .windows(2)
+            .any(|pair| is_uk_postcode(pair[0], pair[1]))
+    {
         return Some("a postal address");
     }
     let iban = words.iter().any(|w| {
@@ -269,7 +292,8 @@ pub(crate) fn personal(text: &str) -> Option<&'static str> {
             && !w.contains("://")
             && w.chars().any(|c| c.is_ascii_digit())
             && w.chars().any(|c| c.is_ascii_alphabetic())
-            && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_+=/.".contains(c))
+            && w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_+=/.".contains(c))
     });
     if key {
         return Some("what looks like a secret key or code");

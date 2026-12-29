@@ -212,7 +212,10 @@ fn styles_that_could_load_or_hide_loading_are_refused() {
     ] {
         let out = serde_json::json!({ "style": css }).to_string();
         let got = addon(returns(&out)).run(&EVERY, &input());
-        assert!(matches!(got, Err(AddonError::BadStyle(_))), "{css}: {got:?}");
+        assert!(
+            matches!(got, Err(AddonError::BadStyle(_))),
+            "{css}: {got:?}"
+        );
     }
     for css in [
         "@media (max-width: 600px) { a { transform: translateX(4px) } }",
@@ -232,9 +235,7 @@ fn runaway_modules_are_stopped() {
         addon(spin).run(&EVERY, &input()),
         Err(AddonError::TooMuchWork)
     ));
-    let spin_at_start = module(
-        r#"(func $s (loop $l (br $l))) (start $s) (func (export "run"))"#,
-    );
+    let spin_at_start = module(r#"(func $s (loop $l (br $l))) (start $s) (func (export "run"))"#);
     assert!(matches!(
         addon(spin_at_start).run(&EVERY, &input()),
         Err(AddonError::TooMuchWork)
@@ -261,10 +262,8 @@ fn memory_and_output_are_limited() {
                (then unreachable)))"#,
     );
     assert!(addon(greedy).run(&EVERY, &input()).is_ok());
-    let huge = wat::parse_str(
-        r#"(module (memory (export "memory") 1000) (func (export "run")))"#,
-    )
-    .unwrap();
+    let huge = wat::parse_str(r#"(module (memory (export "memory") 1000) (func (export "run")))"#)
+        .unwrap();
     assert!(matches!(
         addon(huge).run(&EVERY, &input()),
         Err(AddonError::Crashed)

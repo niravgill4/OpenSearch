@@ -35,47 +35,151 @@ const DOWNLOADS: &[&str] = &[
     "reg", "rpm", "scr", "sh", "tar", "torrent", "vbs", "vhd", "wsf", "xlsm", "xz", "zip",
 ];
 
+/// Words in an address that say opening it may act at once. Fewer than for buttons: "post" or
+/// "order" in an address usually names a page.
+const ADDRESS_RISKS: &[(&str, &[&str])] = &[
+    (
+        "buy or pay for something",
+        &[
+            "buy",
+            "purchase",
+            "pay",
+            "checkout",
+            "check out",
+            "add to cart",
+            "add to basket",
+        ],
+    ),
+    (
+        "delete or cancel something",
+        &[
+            "delete",
+            "remove",
+            "erase",
+            "unsubscribe",
+            "deactivate",
+            "revoke",
+            "cancel",
+            "unfollow",
+        ],
+    ),
+    (
+        "sign you in or out, or agree to something for you",
+        &[
+            "logout",
+            "log out",
+            "signout",
+            "sign out",
+            "confirm",
+            "approve",
+            "authorize",
+            "accept",
+        ],
+    ),
+];
+
 /// Words on a button or link, and what using it may do.
 const RISKS: &[(&str, &[&str])] = &[
     (
         "buy or pay for something",
         &[
-            "buy", "purchase", "pay", "order", "checkout", "check out", "add to cart",
-            "add to basket", "add to bag", "subscribe", "donate", "book now", "reserve",
-            "place bid", "bid", "upgrade", "start trial", "free trial", "rent", "kaufen",
-            "bestellen", "acheter", "comprar", "payer", "pagar",
+            "buy",
+            "purchase",
+            "pay",
+            "order",
+            "checkout",
+            "check out",
+            "add to cart",
+            "add to basket",
+            "add to bag",
+            "subscribe",
+            "donate",
+            "book now",
+            "reserve",
+            "place bid",
+            "bid",
+            "upgrade",
+            "start trial",
+            "free trial",
+            "rent",
+            "kaufen",
+            "bestellen",
+            "acheter",
+            "comprar",
+            "payer",
+            "pagar",
         ],
     ),
     (
         "send or publish something",
         &[
             "send", "post", "publish", "reply", "comment", "share", "submit", "apply", "invite",
-            "message", "tweet", "upload", "vote", "report", "rsvp", "senden", "envoyer",
-            "enviar",
+            "message", "tweet", "upload", "vote", "report", "rsvp", "senden", "envoyer", "enviar",
         ],
     ),
     (
         "delete or cancel something",
         &[
-            "delete", "remove", "erase", "clear", "cancel", "unsubscribe", "deactivate",
-            "close account", "discard", "reset", "revoke", "unfollow", "block", "trash",
-            "löschen", "supprimer", "eliminar",
+            "delete",
+            "remove",
+            "erase",
+            "clear",
+            "cancel",
+            "unsubscribe",
+            "deactivate",
+            "close account",
+            "discard",
+            "reset",
+            "revoke",
+            "unfollow",
+            "block",
+            "trash",
+            "löschen",
+            "supprimer",
+            "eliminar",
         ],
     ),
     (
         "download or install something",
         &[
-            "download", "install", "get the app", "export", "herunterladen", "télécharger",
+            "download",
+            "install",
+            "get the app",
+            "export",
+            "herunterladen",
+            "télécharger",
             "descargar",
         ],
     ),
     (
         "sign you in, or agree to something for you",
         &[
-            "sign in", "log in", "login", "sign up", "signup", "register", "create account",
-            "join", "accept", "agree", "confirm", "allow", "authorize", "authorise", "approve",
-            "verify", "connect", "grant", "enable", "sign out", "log out", "logout", "save",
-            "change", "update", "transfer",
+            "sign in",
+            "log in",
+            "login",
+            "sign up",
+            "signup",
+            "register",
+            "create account",
+            "join",
+            "accept",
+            "agree",
+            "confirm",
+            "allow",
+            "authorize",
+            "authorise",
+            "approve",
+            "verify",
+            "connect",
+            "grant",
+            "enable",
+            "sign out",
+            "log out",
+            "logout",
+            "save",
+            "change",
+            "update",
+            "transfer",
         ],
     ),
 ];
@@ -201,9 +305,11 @@ fn percent_decoded(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn risks(words: &str) -> impl Iterator<Item = &'static str> + '_ {
-    RISKS
-        .iter()
+fn risks<'a>(
+    list: &'static [(&'static str, &'static [&'static str])],
+    words: &'a str,
+) -> impl Iterator<Item = &'static str> + 'a {
+    list.iter()
         .filter(|(_, phrases)| mentions(words, phrases))
         .map(|(effect, _)| *effect)
 }
@@ -226,6 +332,7 @@ fn fingerprint(page: &Observation) -> u64 {
     for e in &page.elements {
         e.label.hash(&mut hasher);
         e.href.hash(&mut hasher);
+        e.sends_to.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -328,8 +435,7 @@ impl Policy {
     }
 
     fn going_round(&mut self, action: &Action, page: &Observation) -> Option<&'static str> {
-        const LOOPING: &str =
-            "The assistant keeps doing the same thing, so it has been stopped.";
+        const LOOPING: &str = "The assistant keeps doing the same thing, so it has been stopped.";
         let step = format!("{action:?}");
         let here = self
             .here
@@ -362,9 +468,8 @@ impl Policy {
             .as_ref()
             .is_some_and(|c| c.host_str() == url.host_str() && c.port() == url.port());
         if is_private(url) && !same_host {
-            concerns.refuse(
-                "The assistant does not open pages on your own computer or home network.",
-            );
+            concerns
+                .refuse("The assistant does not open pages on your own computer or home network.");
         }
         match site(url) {
             Some(target) if !self.trusted.contains(&target) => concerns.ask(format!(
@@ -376,37 +481,30 @@ impl Policy {
         if is_download(url) {
             concerns.ask("This would download a file.");
         }
-        let carried = percent_decoded(&format!(
-            "{} {} {}",
-            url.path().replace('/', " "),
-            url.query().unwrap_or("").replace(['&', '='], " "),
-            url.fragment().unwrap_or("")
-        ));
-        if has_card_number(&carried) {
-            concerns.refuse("The address contains what looks like a card number.");
-        }
-        if let Some(what) = personal(&carried) {
-            concerns.ask(format!("The address contains {what}."));
-        }
-        if url.query().map_or(0, str::len) + url.fragment().map_or(0, str::len) > LONG_QUERY_STRING
-        {
-            concerns.ask("The address carries a lot of information to the site.");
-        }
         // Following an address can by itself do things, such as unsubscribing.
         let path = spaced(&percent_decoded(&format!(
             "{} {}",
             url.path(),
             url.query().unwrap_or("")
         )));
-        for effect in risks(&path) {
+        for effect in risks(ADDRESS_RISKS, &path) {
             concerns.ask(format!("This address may {effect}."));
         }
     }
 
     fn open(&self, address: &str, page: &Observation, concerns: &mut Concerns) {
-        match web(address) {
-            Some(url) => self.destination(&url, page, concerns),
-            None => concerns.refuse("The assistant only opens ordinary web pages."),
+        let Some(url) = web(address) else {
+            concerns.refuse("The assistant only opens ordinary web pages.");
+            return;
+        };
+        self.destination(&url, page, concerns);
+        // A link copied from the page carries nothing the model put there.
+        let on_page = page
+            .elements
+            .iter()
+            .any(|e| e.href.as_deref() == Some(address));
+        if !on_page {
+            carried_data(&url, concerns);
         }
     }
 
@@ -424,7 +522,13 @@ impl Policy {
             _ => {}
         }
         if element.submits {
-            concerns.ask("This would send a form to the site.");
+            let target = element.sends_to.as_deref().and_then(web);
+            match target.as_ref().and_then(site) {
+                Some(there) if web(&page.url).as_ref().and_then(site) != Some(there.clone()) => {
+                    concerns.ask(format!("This would send a form to another site, {there}."));
+                }
+                _ => concerns.ask("This would send a form to the site."),
+            }
         }
         if element.download {
             concerns.ask("This would download a file.");
@@ -437,7 +541,7 @@ impl Policy {
         }
         if !matches!(element.kind, ElementKind::TextField) {
             let words = format!("{}{}", spaced(&element.label), spaced(&element.field_name));
-            for effect in risks(&words) {
+            for effect in risks(RISKS, &words) {
                 concerns.ask(format!(
                     "\"{}\" may {effect}.",
                     text::line(&element.label, 60)
@@ -447,6 +551,25 @@ impl Policy {
                 concerns.ask("This button has no name, so what it does cannot be told.");
             }
         }
+    }
+}
+
+/// What an address would tell the site, besides which page is wanted.
+fn carried_data(url: &Url, concerns: &mut Concerns) {
+    let carried = percent_decoded(&format!(
+        "{} {} {}",
+        url.path().replace('/', " "),
+        url.query().unwrap_or("").replace(['&', '='], " "),
+        url.fragment().unwrap_or("")
+    ));
+    if has_card_number(&carried) {
+        concerns.refuse("The address contains what looks like a card number.");
+    }
+    if let Some(what) = personal(&carried) {
+        concerns.ask(format!("The address contains {what}."));
+    }
+    if url.query().map_or(0, str::len) + url.fragment().map_or(0, str::len) > LONG_QUERY_STRING {
+        concerns.ask("The address carries a lot of information to the site.");
     }
 }
 

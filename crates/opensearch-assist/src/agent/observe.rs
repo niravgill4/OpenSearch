@@ -17,7 +17,7 @@ const MAX_LABEL: usize = 100;
 const MAX_TEXT: usize = 6000;
 
 /// Numbers the visible things that can be used on a page and returns them, with the page's
-/// title and text, as a JSON string. Contents of fields are not read.
+/// title and text, as a JSON string. The values of input boxes are not read.
 pub const OBSERVE_SCRIPT: &str = include_str!("observe.js");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,8 @@ pub struct Element {
     pub field_name: String,
     /// Using it would send a form.
     pub submits: bool,
+    /// Where that form goes.
+    pub sends_to: Option<String>,
     /// The page marks it as a download.
     pub download: bool,
 }
@@ -101,6 +103,7 @@ struct RawElement {
     autocomplete: String,
     name: String,
     form: bool,
+    action: Option<String>,
     download: bool,
 }
 
@@ -206,6 +209,10 @@ fn element(raw: RawElement) -> Element {
         autocomplete,
         field_name,
         submits,
+        sends_to: raw
+            .action
+            .filter(|a| submits && !a.is_empty())
+            .map(|a| text::line(&a, 2048)),
         download: raw.download,
     }
 }
@@ -238,9 +245,7 @@ pub fn script_for(action: &Action) -> Option<String> {
                 Direction::Up => "window.scrollBy(0, -0.8 * window.innerHeight)",
                 Direction::Down => "window.scrollBy(0, 0.8 * window.innerHeight)",
                 Direction::Top => "window.scrollTo(0, 0)",
-                Direction::Bottom => {
-                    "window.scrollTo(0, document.documentElement.scrollHeight)"
-                }
+                Direction::Bottom => "window.scrollTo(0, document.documentElement.scrollHeight)",
             };
             return Some(format!("(function () {{ {call}; return \"ok\"; }})()"));
         }

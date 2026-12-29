@@ -133,10 +133,7 @@ async fn fake(generate: Generate) -> Fake {
 }
 
 fn line(text: &str) -> String {
-    format!(
-        "{}\n",
-        serde_json::json!({"response": text, "done": false})
-    )
+    format!("{}\n", serde_json::json!({"response": text, "done": false}))
 }
 
 fn done() -> String {
@@ -219,8 +216,7 @@ async fn nothing_listening_is_not_running() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().port()
     };
-    let client =
-        OllamaClient::with_limits(&format!("http://127.0.0.1:{port}"), quick()).unwrap();
+    let client = OllamaClient::with_limits(&format!("http://127.0.0.1:{port}"), quick()).unwrap();
     assert!(!client.is_running().await);
     assert!(matches!(
         ask(&client, "tiny").await,
@@ -307,7 +303,11 @@ async fn an_answer_that_says_it_came_from_elsewhere_is_dropped() {
 #[tokio::test]
 async fn redirects_are_not_followed() {
     let elsewhere = fake(Generate::Lines(vec![line("stolen"), done()])).await;
-    let server = fake(Generate::Redirect(format!("{}/api/generate", elsewhere.url))).await;
+    let server = fake(Generate::Redirect(format!(
+        "{}/api/generate",
+        elsewhere.url
+    )))
+    .await;
     let client = OllamaClient::new(&server.url).unwrap();
     assert!(ask(&client, "tiny").await.is_err());
     assert!(elsewhere.seen.lock().unwrap().is_empty());
