@@ -68,6 +68,7 @@ impl OpenSearchApp {
                 self.delete_lost_maps();
                 self.filters.ads().read().unwrap().apply_settings(&self.private.ads);
                 self.vault = Some(Arc::new(Mutex::new(vault)));
+                self.vault_opened_at = Some(std::time::Instant::now());
                 if had_more {
                     self.save_soon_after_opening();
                 }

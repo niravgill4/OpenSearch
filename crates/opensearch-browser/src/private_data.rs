@@ -13,6 +13,7 @@ use opensearch_guard::adblock::AdBlockSettings;
 use opensearch_guard::rules::{ForgetRules, RankingRules, RouteRules, SitePermissions};
 use opensearch_identity::aliases::AliasBook;
 use opensearch_identity::bookmarks::BookmarkStore;
+use opensearch_identity::passkeys::PasskeyStore;
 use opensearch_identity::passwords::PasswordStore;
 use opensearch_identity::Secret;
 use opensearch_vault::Vault;
@@ -53,6 +54,7 @@ pub struct PrivateData {
     pub ads: AdBlockSettings,
     pub bookmarks: BookmarkStore,
     pub passwords: PasswordStore,
+    pub passkeys: PasskeyStore,
     pub aliases: AliasBook,
     pub alias_account: AliasAccount,
     pub projects: Vec<Project>,
@@ -129,6 +131,7 @@ impl PrivateData {
         self.ads.disabled_sites.extend(newer.ads.disabled_sites);
         self.bookmarks.import(newer.bookmarks.bookmarks);
         self.passwords.import(newer.passwords.logins, crate::app::now());
+        self.passkeys.passkeys.extend(newer.passkeys.passkeys);
         self.aliases.records.extend(newer.aliases.records);
         self.projects.extend(newer.projects);
         self.highlights.extend(newer.highlights);

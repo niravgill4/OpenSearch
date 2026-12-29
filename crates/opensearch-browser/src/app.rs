@@ -19,6 +19,7 @@ use opensearch_docs::maps::KeptMap;
 use opensearch_guard::receipt::ReceiptLog;
 use opensearch_guard::report::signal_script;
 use opensearch_guard::rules::{Access, Permission, Setting, SitePermissions};
+use opensearch_identity::passkeys::page_script;
 use opensearch_net::{
     ConnectionEvent, Outcome, Dial, DohResolver, EmbeddedTorProxy, Gate, IsolationPartition, RoutingPolicy, SecurityLevel,
     ShieldedClient, ShieldedSocksProxy, TorStatus,
@@ -31,7 +32,7 @@ use crate::library::Library;
 use crate::pages;
 use crate::paths::{new_session_folder, Paths};
 use crate::features::{
-    load_addons, record_connection, source_name, Assistant, Check, Download, Installed, Models, Records, RECORDS_KEPT,
+    load_addons, record_connection, source_name, Assistant, Check, Download, Installed, Models, PasskeyAsk, Records, RECORDS_KEPT,
 };
 use crate::private_data::PrivateData;
 use crate::settings::Settings;
@@ -102,6 +103,11 @@ pub struct OpenSearchApp {
     pub(crate) records: Records,
     /// What the site report's counter is called inside websites, different in every run.
     pub(crate) signals_name: String,
+    /// What answers to requests for passkeys are called inside websites.
+    pub(crate) passkeys_name: String,
+    pub(crate) passkey_asks: Vec<PasskeyAsk>,
+    /// When the vault was last opened with its passphrase.
+    pub(crate) vault_opened_at: Option<Instant>,
     clients: HashMap<String, ShieldedClient>,
 
     pub(crate) library: Arc<RwLock<Library>>,
@@ -177,8 +183,9 @@ impl OpenSearchApp {
         let insecure_hosts = Arc::default();
         let (event_tx, web_events) = mpsc::channel();
         let signals_name = format!("s{}", new_token());
+        let passkeys_name = format!("p{}", new_token());
         let webviews = WebViews::new(
-            signal_script(&signals_name).unwrap_or_default(),
+            vec![signal_script(&signals_name).unwrap_or_default(), page_script(&passkeys_name)],
             session_folder.clone(),
             event_tx,
             NavigationRules {
@@ -213,6 +220,9 @@ impl OpenSearchApp {
             filters,
             records,
             signals_name,
+            passkeys_name,
+            passkey_asks: Vec::new(),
+            vault_opened_at: None,
             clients: HashMap::new(),
             library: Arc::new(RwLock::new(Library::new(embedder()))),
             saved: 0,
@@ -727,6 +737,7 @@ impl OpenSearchApp {
             WebEvent::Permission { tab, url, permission, answer } => {
                 self.permission_asked(tab, &url, permission, answer);
             }
+            WebEvent::Passkey { tab, url, message } => self.passkey_asked(tab, &url, &message),
             WebEvent::Stopped { tab, url, reason } => self.stopped(tab, &url, reason),
         }
     }
@@ -805,6 +816,8 @@ impl OpenSearchApp {
         for question in old {
             (question.answer)(false);
         }
+        // The pages that asked these are gone, so nothing waits for an answer.
+        self.passkey_asks.retain(|a| open.contains(&(a.tab, a.visit)));
     }
 
     fn stopped(&mut self, id: u64, url: &str, reason: Stop) {

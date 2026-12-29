@@ -204,6 +204,7 @@ const FEATURES: &str = concat!(
     include_str!("features/mod.rs"),
     include_str!("features/offline.rs"),
     include_str!("features/organise.rs"),
+    include_str!("features/passkeys.rs"),
     include_str!("features/preferences.rs"),
     include_str!("features/proof.rs"),
     include_str!("features/reading.rs"),
@@ -231,6 +232,46 @@ fn spoken_commands_are_done() {
     assert!(app.status.contains("not a command"));
     app.heard("close tab");
     assert_eq!(app.tabs.len(), tabs);
+}
+
+#[test]
+fn a_passkey_is_kept_in_the_vault_and_offered_only_where_it_belongs() {
+    let home = Home::new("passkeys");
+    let mut app = home.start();
+    app.command("vault_submit:a long enough passphrase");
+    until(&mut app, "the vault", |app| app.vault.is_some());
+    app.open("https://example.com/");
+    let id = app.tab().id;
+    let new = r#"{"kind":"create","number":1,"challenge":"AAEC","userId":"dXNlcg","userName":"dana","verification":"required"}"#;
+    app.passkey_asked(id, "https://evil.example/", &new.replace(r#""number""#, r#""rpId":"example.com","number""#));
+    assert!(app.passkey_prompt().is_none(), "another site's name");
+    app.passkey_asked(id, "https://example.com/", new);
+    assert!(app.passkey_prompt().unwrap().text.contains("dana at example.com"));
+    // Windows Hello would ask on Windows, and nobody is there to answer.
+    if cfg!(windows) {
+        return;
+    }
+    app.command("passkey_save");
+    assert!(app.passkey_prompt().is_none());
+    assert_eq!(app.private.passkeys.passkeys.len(), 1);
+
+    let sign_in = r#"{"kind":"get","number":2,"challenge":"AAAA","quiet":true}"#;
+    app.passkey_asked(id, "https://other.example/", sign_in);
+    assert!(app.passkey_prompt().is_none(), "a site that has none");
+    app.passkey_asked(id, "https://example.com/", sign_in);
+    let choice = app.passkey_prompt().unwrap().choices.remove(0);
+    assert_eq!(choice.0, "Sign in as dana");
+    app.command("passkey_use:AAAA");
+    assert_eq!(app.private.passkeys.passkeys[0].last_used, 0, "an unknown passkey");
+    app.passkey_asked(id, "https://example.com/", sign_in);
+    app.command(&choice.1);
+    assert!(app.private.passkeys.passkeys[0].last_used > 0 && app.passkey_prompt().is_none());
+
+    // Leaving the page takes its question away.
+    app.passkey_asked(id, "https://example.com/", sign_in);
+    app.open("https://other.example/");
+    app.tick(&egui::Context::default());
+    assert!(app.passkey_asks.is_empty());
 }
 
 #[test]

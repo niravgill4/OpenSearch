@@ -76,6 +76,9 @@ impl OpenSearchApp {
             };
             return Some(Prompt { text, choices: choices.iter().copied().map(owned).collect() });
         }
+        if let Some(prompt) = self.passkey_prompt() {
+            return Some(prompt);
+        }
         let offer = &self.tab().offer;
         let mut choices: Vec<(String, String)> = offer
             .iter()

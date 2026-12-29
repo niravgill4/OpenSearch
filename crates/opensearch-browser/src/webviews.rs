@@ -34,6 +34,8 @@ pub enum WebEvent {
     Shortcut(&'static str),
     /// A website asks to use something, and waits for the answer.
     Permission { tab: u64, url: String, permission: Permission, answer: Answer },
+    /// The page at `url` asks for a passkey. The message is the page's own and not to be trusted.
+    Passkey { tab: u64, url: String, message: String },
 }
 
 pub type Answer = Box<dyn FnOnce(bool)>;
@@ -136,7 +138,7 @@ impl NavigationRules {
 pub struct WebViews {
     panes: HashMap<(u64, Pane), Pagelet>,
     containers: HashMap<ContainerKey, Container>,
-    counter: String,
+    scripts: Vec<String>,
     session: PathBuf,
     folders_made: u64,
     events: Sender<WebEvent>,
@@ -144,9 +146,9 @@ pub struct WebViews {
 }
 
 impl WebViews {
-    /// `counter` is the script that lets the site report see what a website does.
-    pub fn new(counter: String, session: PathBuf, events: Sender<WebEvent>, rules: NavigationRules) -> Self {
-        Self { panes: HashMap::new(), containers: HashMap::new(), counter, session, folders_made: 0, events, rules }
+    /// `scripts` run in every website before its own.
+    pub fn new(scripts: Vec<String>, session: PathBuf, events: Sender<WebEvent>, rules: NavigationRules) -> Self {
+        Self { panes: HashMap::new(), containers: HashMap::new(), scripts, session, folders_made: 0, events, rules }
     }
 
     /// Whether the pane must be made, or made again because its container or level changed.
@@ -213,7 +215,9 @@ impl WebViews {
                 builder = builder.with_initialization_script(
                     &FingerprintShield::preload_hardening_js_with_level(seed, level),
                 );
-                builder = builder.with_initialization_script(&self.counter);
+                for script in &self.scripts {
+                    builder = builder.with_initialization_script(script);
+                }
                 website_handlers(builder, tab, key.site().to_string(), self.rules.clone(), send.clone())
             }
         };
@@ -223,17 +227,20 @@ impl WebViews {
             .map_err(|e| format!("The page could not be shown: {e}"))?;
         #[cfg(windows)]
         {
-            use crate::webview_windows::{ask_for_permissions, block_requests, forward_shortcuts};
+            use crate::webview_windows::{ask_for_permissions, block_requests, forward_shortcuts, hear_passkeys};
             let added = forward_shortcuts(&webview, send.clone()).and_then(|()| match pane {
                 Pane::Own => Ok(()),
                 Pane::Web => block_requests(&webview, Arc::clone(&self.rules.filters))
-                    .and_then(|()| ask_for_permissions(&webview, tab, send)),
+                    .and_then(|()| ask_for_permissions(&webview, tab, send.clone()))
+                    .and_then(|()| hear_passkeys(&webview, tab, send)),
             });
             // Without these a website could show ads or use the camera unasked.
             added.map_err(|e| format!("The page could not be protected, so it was not opened: {e}"))?;
         }
-        #[cfg(not(windows))]
-        drop(send);
+        #[cfg(target_os = "linux")]
+        if matches!(pane, Pane::Web) {
+            hear_passkeys(&webview, tab, send);
+        }
         self.panes.insert(
             (tab, pane),
             Pagelet { webview, _context: context, container: key.clone(), level, bounds, shown: false },
@@ -294,6 +301,24 @@ impl WebViews {
             .filter(|folder| !delete_folder(folder))
             .collect()
     }
+}
+
+#[cfg(target_os = "linux")]
+fn hear_passkeys(webview: &WebView, tab: u64, send: impl Fn(WebEvent) + 'static) {
+    use webkit2gtk::{UserContentManagerExt, WebViewExt};
+    use wry::WebViewExtUnix;
+    const NAME: &str = "passkeys";
+    let webview = webview.webview();
+    let Some(manager) = webview.user_content_manager() else { return };
+    // A weak reference, because the WebView owns the manager.
+    let page = gtk::glib::object::ObjectExt::downgrade(&webview);
+    manager.connect_script_message_received(Some(NAME), move |_, said| {
+        let url = page.upgrade().and_then(|w| w.uri());
+        if let (Some(url), Some(message)) = (url, said.js_value()) {
+            send(WebEvent::Passkey { tab, url: url.to_string(), message: message.to_string() });
+        }
+    });
+    manager.register_script_message_handler(NAME);
 }
 
 /// Deletes `folder`, trying again for a moment because Windows frees the files of a process a

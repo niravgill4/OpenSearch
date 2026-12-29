@@ -61,6 +61,8 @@ rfd = { version = "0.15", default-features = false }
 eframe = { workspace = true, features = ["x11"] }
 # WebViews on Linux are GTK widgets, whose events the window loop has to pass on.
 gtk = "0.18"
+# The version wry uses, whose types it hands out.
+webkit2gtk = "2.0"
 
 [dev-dependencies]
 wat = "1"

@@ -116,6 +116,7 @@ impl OpenSearchApp {
             "passwords" if self.vault.is_none() => accounts::needs_vault("Passwords", "keeps your passwords"),
             "passwords" => accounts::passwords(&accounts::PasswordsView {
                 store: &self.private.passwords,
+                passkeys: &self.private.passkeys,
                 find: &self.page_argument("find").unwrap_or_default(),
                 shown: self.page_argument("show").and_then(|id| self.private.passwords.get(&id)),
                 site: self.last_website().unwrap_or_default(),

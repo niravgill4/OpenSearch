@@ -6,7 +6,7 @@ use std::sync::Arc;
 use opensearch_guard::rules::Permission;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, PermissionRequestedEventHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler, PermissionRequestedEventHandler, WebMessageReceivedEventHandler,
     WebResourceRequestedEventHandler,
 };
 use windows::core::{Interface, Result, HSTRING, PWSTR};
@@ -105,6 +105,23 @@ pub fn block_requests(webview: &WebView, filters: Arc<Filters>) -> Result<()> {
         core.AddWebResourceRequestedFilter(&HSTRING::from("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         core.add_WebResourceRequested(&handler, &mut token)
     }
+}
+
+/// Passes on what websites ask of the browser's passkeys. wry has a handler for messages too, but
+/// it stops the program when a page's address is one it cannot read.
+pub fn hear_passkeys(webview: &WebView, tab: u64, send: impl Fn(WebEvent) + 'static) -> Result<()> {
+    let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let (mut url, mut message) = (PWSTR::null(), PWSTR::null());
+        // Anything but text is not ours.
+        if unsafe { args.TryGetWebMessageAsString(&mut message) }.is_ok() {
+            unsafe { args.Source(&mut url)? };
+            send(WebEvent::Passkey { tab, url: take_pwstr(url), message: take_pwstr(message) });
+        }
+        Ok(())
+    }));
+    let mut token = EventRegistrationToken::default();
+    unsafe { webview.controller().CoreWebView2()?.add_WebMessageReceived(&handler, &mut token) }
 }
 
 /// Turns a website's request for the camera and the like into a question for the user. Kinds

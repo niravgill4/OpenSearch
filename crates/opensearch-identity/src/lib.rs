@@ -13,6 +13,7 @@ mod codec;
 mod error;
 pub mod import;
 pub mod nearby;
+pub mod passkeys;
 pub mod passwords;
 pub mod recovery;
 pub mod sealed;

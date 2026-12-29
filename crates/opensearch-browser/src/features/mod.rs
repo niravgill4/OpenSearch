@@ -11,6 +11,7 @@ mod help;
 mod maps;
 mod offline;
 mod organise;
+mod passkeys;
 mod preferences;
 mod proof;
 mod reading;
@@ -25,6 +26,7 @@ pub(crate) use assistant::Assistant;
 pub(crate) use checks::{Check, Download};
 pub(crate) use devices::Syncing;
 pub(crate) use help::{Found, Help, Kind, Models};
+pub(crate) use passkeys::PasskeyAsk;
 pub(crate) use preferences::{source_address, SOURCES};
 pub(crate) use proof::{record_connection, source_name, Records, RECORDS_KEPT};
 
@@ -45,6 +47,7 @@ impl OpenSearchApp {
             || self.addons_command(name, value)
             || self.voice_command(name, value)
             || self.maps_command(name, value)
+            || self.passkeys_command(name, value)
             || self.choose_file(name, value)
     }
 

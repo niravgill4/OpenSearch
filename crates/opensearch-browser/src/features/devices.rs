@@ -424,6 +424,7 @@ fn synced_items(private: &PrivateData) -> Vec<(&'static str, String, Value)> {
     let mut items = Vec::new();
     items.extend(private.bookmarks.bookmarks.iter().map(|b| ("bookmark", b.id.clone(), value(b))));
     items.extend(private.passwords.logins.iter().map(|l| ("login", l.id.clone(), value(l))));
+    items.extend(private.passkeys.passkeys.iter().map(|p| ("passkey", p.id.clone(), value(p))));
     items.extend(private.aliases.records.iter().map(|a| ("alias", a.alias.clone(), value(a))));
     items.extend(private.projects.iter().map(|p| ("project", p.name.clone(), value(p))));
     items.extend(private.highlights.iter().map(|h| ("highlight", format!("{}#{}", h.url, h.created), value(h))));
@@ -442,7 +443,7 @@ mod erased {
     }
 }
 
-const KINDS: [&str; 5] = ["bookmark", "login", "alias", "project", "highlight"];
+const KINDS: [&str; 6] = ["bookmark", "login", "passkey", "alias", "project", "highlight"];
 
 /// Records what was added, changed or deleted here since last time.
 fn note_changes(private: &mut PrivateData, now_ms: u64) {
@@ -478,6 +479,7 @@ fn apply_state(private: &mut PrivateData) {
     let state = &private.syncing.state;
     private.bookmarks.bookmarks = read(state, "bookmark");
     private.passwords.logins = read(state, "login");
+    private.passkeys.passkeys = read(state, "passkey");
     private.aliases.records = read(state, "alias");
     private.projects = read(state, "project");
     private.highlights = read(state, "highlight");
