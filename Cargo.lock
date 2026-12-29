@@ -4857,7 +4857,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "opensearch-ai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bincode 1.3.3",
  "blake3",
@@ -4871,7 +4871,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-assist"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "opensearch-ai",
@@ -4894,7 +4894,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-bench"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "opensearch-ai",
  "opensearch-browser",
@@ -4909,7 +4909,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-browser"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bincode 1.3.3",
  "eframe",
@@ -4952,7 +4952,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-crawler"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "opensearch-index",
@@ -4966,7 +4966,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-docs"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -4997,14 +4997,14 @@ dependencies = [
 
 [[package]]
 name = "opensearch-gecko"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "opensearch-guard"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "adblock",
  "idna",
@@ -5019,7 +5019,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-identity"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "blahaj",
@@ -5051,7 +5051,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-index"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bincode 1.3.3",
  "fst",
@@ -5065,7 +5065,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-ipc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bincode 1.3.3",
  "serde",
@@ -5075,7 +5075,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-mixnet"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -5092,7 +5092,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-net"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aho-corasick",
  "arti-client",
@@ -5117,7 +5117,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-ranker"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "opensearch-index",
  "opensearch-vault",
@@ -5127,7 +5127,7 @@ dependencies = [
 
 [[package]]
 name = "opensearch-vault"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "argon2",

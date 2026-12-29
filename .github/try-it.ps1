@@ -110,7 +110,8 @@ function Outside {
 
 # The window must not stand still while WebView2 starts, which takes seconds the first time. The
 # first start opens a website meanwhile.
-foreach ($run in 1..5) {
+# The browser says how long things took only when it is not a released one.
+foreach ($run in 1..5 | Where-Object { -not $Released }) {
   $log = "screenshots/errors-start$run.txt"
   $script:app = Start-Process $Browser -PassThru -RedirectStandardError $log
   $wait = [System.Diagnostics.Stopwatch]::StartNew()
