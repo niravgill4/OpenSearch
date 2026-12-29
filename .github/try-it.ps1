@@ -1,6 +1,8 @@
 # Starts the browser, uses it with the keyboard and checks what it leaves behind.
 # Each step saves a picture in `screenshots`.
-param([string]$Browser)
+# A released browser does not let this script look into pages, so -Released leaves out the steps that
+# need it. The check of every change does them.
+param([string]$Browser, [switch]$Released)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
@@ -141,34 +143,41 @@ Go 'opensearch://vault' 3; Shot 'vault'; Expect 'Vault' 'the vault page opens'
 
 foreach ($page in 'settings', 'passwords', 'memory', 'receipt', 'leaks', 'offline', 'import', 'nearby', 'personas', 'ask', 'assistant', 'model', 'addons', 'voice', 'age', 'mixnet') { Go "opensearch://$page" 1.5; Shot $page }
 
-# A vault, a passkey for a website that tests them, and a map.
-Go 'opensearch://vault' 3
-Ask 'Vault' "document.getElementById('pass').value = 'a passphrase for this check'; document.querySelector('form').requestSubmit()" | Out-Null
-Start-Sleep 12; Shot 'vault-made'
-Go 'https://webauthn.io/' 10
-$press = "(name) => [...document.querySelectorAll('button')].find(b => b.textContent.trim().toLowerCase().startsWith(name)).click()"
-$name = "check$(Get-Random)"
-Ask 'webauthn.io' "(() => { const i = document.querySelector('input[type=text], input:not([type])'); i.value = '$name'; i.dispatchEvent(new Event('input', { bubbles: true })); ($press)('register') })()" | Out-Null
-Start-Sleep 4; Shot 'passkey-new'; Agree 'a website can make a passkey'; Shot 'passkey-made'
-Until 'webauthn.io' 'document.body.innerText' 'Success' 'a website accepts a passkey from the vault' 5
-Ask 'webauthn.io' "($press)('authenticate')" | Out-Null
-Start-Sleep 4; Shot 'passkey-asked'; Agree 'a website can ask for a passkey'; Start-Sleep 5; Shot 'passkey-used'
-Until 'webauthn.io' 'location.pathname + document.body.innerText' '/profile|logged in|authenticated' 'the passkey signs in' 5
+if (-not $Released) {
+  # A vault, a passkey for a website that tests them, and a map.
+  Go 'opensearch://vault' 3
+  Ask 'Vault' "document.getElementById('pass').value = 'a passphrase for this check'; document.querySelector('form').requestSubmit()" | Out-Null
+  Start-Sleep 12; Shot 'vault-made'
+  # The website is not ours and sometimes does not answer at once.
+  for ($i = 0; $i -lt 4; $i++) {
+    Go 'https://webauthn.io/' 10
+    if ((Ask 'webauthn.io' "document.querySelector('button') ? 'loaded' : 'not loaded'") -eq 'loaded') { break }
+    Start-Sleep 20
+  }
+  $press = "(name) => [...document.querySelectorAll('button')].find(b => b.textContent.trim().toLowerCase().startsWith(name)).click()"
+  $name = "check$(Get-Random)"
+  Ask 'webauthn.io' "(() => { const i = document.querySelector('input[type=text], input:not([type])'); i.value = '$name'; i.dispatchEvent(new Event('input', { bubbles: true })); ($press)('register') })()" | Out-Null
+  Start-Sleep 4; Shot 'passkey-new'; Agree 'a website can make a passkey'; Shot 'passkey-made'
+  Until 'webauthn.io' 'document.body.innerText' 'Success' 'a website accepts a passkey from the vault' 5
+  Ask 'webauthn.io' "($press)('authenticate')" | Out-Null
+  Start-Sleep 4; Shot 'passkey-asked'; Agree 'a website can ask for a passkey'; Start-Sleep 5; Shot 'passkey-used'
+  Until 'webauthn.io' 'location.pathname + document.body.innerText' '/profile|logged in|authenticated' 'the passkey signs in' 5
 
-Go 'opensearch://offline' 3
-Ask 'offline' "(() => { const f = document.querySelector('form[data-send-all^=map_save]'); f.place.value = 'Lisbon'; f.size.value = 'town'; f.requestSubmit() })()" | Out-Null
-Until 'offline' 'document.body.innerText' 'Saved the map of Lisbon' 'a map is saved' 40
-Ask 'offline' "[...document.querySelectorAll('a')].find(a => /Lisbon/.test(a.textContent)).click()" | Out-Null
-Start-Sleep 6; Shot 'map'
+  Go 'opensearch://offline' 3
+  Ask 'offline' "(() => { const f = document.querySelector('form[data-send-all^=map_save]'); f.place.value = 'Lisbon'; f.size.value = 'town'; f.requestSubmit() })()" | Out-Null
+  Until 'offline' 'document.body.innerText' 'Saved the map of Lisbon' 'a map is saved' 40
+  Ask 'offline' "[...document.querySelectorAll('a')].find(a => /Lisbon/.test(a.textContent)).click()" | Out-Null
+  Start-Sleep 6; Shot 'map'
 
-# A window of Firefox's engine.
-Go 'opensearch://masked' 3; Shot 'masked'
-Ask 'masked' "(() => { document.getElementById('masked_open').value = 'example.com'; document.querySelector('form').requestSubmit() })()" | Out-Null
-Start-Sleep 25; Shot 'masked-window'
-$fox = @(Get-Process firefox -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Example Domain' })
-if ($fox) { Pass 'a masked window opens a website' } else { $failures += "a masked window opens a website (windows: $((Get-Process firefox -ErrorAction SilentlyContinue).MainWindowTitle -join ', '))" }
-$direct = @(Outside | Where-Object { $_ -match 'firefox' })
-if ($direct) { $failures += "the masked window went round the proxy to $($direct -join ', ')" } else { Pass 'the masked window connects only through the proxy' }
+  # A window of Firefox's engine.
+  Go 'opensearch://masked' 3; Shot 'masked'
+  Ask 'masked' "(() => { document.getElementById('masked_open').value = 'example.com'; document.querySelector('form').requestSubmit() })()" | Out-Null
+  Start-Sleep 25; Shot 'masked-window'
+  $fox = @(Get-Process firefox -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Example Domain' })
+  if ($fox) { Pass 'a masked window opens a website' } else { $failures += "a masked window opens a website (windows: $((Get-Process firefox -ErrorAction SilentlyContinue).MainWindowTitle -join ', '))" }
+  $direct = @(Outside | Where-Object { $_ -match 'firefox' })
+  if ($direct) { $failures += "the masked window went round the proxy to $($direct -join ', ')" } else { Pass 'the masked window connects only through the proxy' }
+}
 
 $sessions = Join-Path $env:TEMP 'opensearch_session_*'
 if (-not (Test-Path $sessions)) { $failures += 'no session folder was found while running' }
