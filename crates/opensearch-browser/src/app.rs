@@ -19,6 +19,7 @@ use opensearch_docs::maps::KeptMap;
 use opensearch_guard::receipt::ReceiptLog;
 use opensearch_guard::report::signal_script;
 use opensearch_guard::rules::{Access, Permission, Setting, SitePermissions};
+use opensearch_gecko::MaskedWindow;
 use opensearch_identity::age::Offer;
 use opensearch_mixnet::Mixnet;
 use opensearch_identity::passkeys::page_script;
@@ -89,7 +90,7 @@ pub struct OpenSearchApp {
     ipc_token: String,
 
     pub(crate) paths: Paths,
-    session_folder: PathBuf,
+    pub(crate) session_folder: PathBuf,
     pub(crate) settings: Settings,
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: usize,
@@ -108,6 +109,8 @@ pub struct OpenSearchApp {
     /// What answers to requests for passkeys are called inside websites.
     pub(crate) passkeys_name: String,
     pub(crate) passkey_asks: Vec<PasskeyAsk>,
+    /// Windows of Firefox's engine, each with its own way out.
+    pub(crate) masked: Vec<(MaskedWindow, Port)>,
     pub(crate) mixnet: Option<Arc<Mixnet>>,
     pub(crate) age_asks: Vec<AgeAsk>,
     /// Proofs of age an issuer offers, waiting for the user.
@@ -228,6 +231,7 @@ impl OpenSearchApp {
             signals_name,
             passkeys_name,
             passkey_asks: Vec::new(),
+            masked: Vec::new(),
             mixnet: None,
             age_asks: Vec::new(),
             age_offer: None,
@@ -545,8 +549,15 @@ impl OpenSearchApp {
         if self.webviews.has_container(key) {
             return Ok(());
         }
+        let port = self.open_port(key)?;
+        self.webviews.add_container(key.clone(), port);
+        Ok(())
+    }
+
+    /// Opens a way to the internet for `key`, recorded under its name.
+    pub(crate) fn open_port(&mut self, key: &ContainerKey) -> Result<Port, String> {
         let label = &source_name(key);
-        let port = match key.route {
+        Ok(match key.route {
             Route::Direct | Route::Vpn | Route::Mixnet => {
                 let dial = if key.route == Route::Direct {
                     Dial::Direct
@@ -565,9 +576,7 @@ impl OpenSearchApp {
                 let tor = self.tor_proxy.as_ref().ok_or("Tor could not be started.")?;
                 Port::Tor(tor.listen_isolated(label).map_err(|e| e.to_string())?)
             }
-        };
-        self.webviews.add_container(key.clone(), port);
-        Ok(())
+        })
     }
 
     /// The container for the current page. Tor tabs never share one, so that each has its own
@@ -673,6 +682,7 @@ impl OpenSearchApp {
             self.connection(event);
         }
         self.drop_old_questions();
+        self.drop_closed_masked();
         let title = format!("{} - OpenSearch", self.tab().title());
         if title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -1059,6 +1069,7 @@ impl OpenSearchApp {
         self.records.clear();
         self.downloads.clear();
         self.insecure_hosts.lock().unwrap().clear();
+        self.masked.clear();
         self.webviews.clear()
     }
 }
@@ -1118,6 +1129,7 @@ fn page_title(url: &str) -> &'static str {
         "voice" => "Spoken commands",
         "age" => "Proof of age",
         "mixnet" => "Mixnet",
+        "masked" => "Masked windows",
         "receipt" => "Privacy receipt",
         "versions" => "Earlier versions",
         "index" => "Library",

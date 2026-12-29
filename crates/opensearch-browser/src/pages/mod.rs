@@ -18,6 +18,7 @@ pub mod preferences;
 pub mod problem;
 pub mod proof;
 pub mod age;
+pub mod masked;
 pub mod mixnet;
 pub mod voice;
 

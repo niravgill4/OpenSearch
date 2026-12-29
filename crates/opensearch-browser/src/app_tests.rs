@@ -179,7 +179,7 @@ fn every_page_of_the_browser_exists_and_its_buttons_do_something() {
     let names = [
         "memory", "bookmarks", "projects", "offline", "passwords", "aliases", "receipt", "leaks", "import",
         "personas", "nearby", "settings", "sync", "recovery", "travel", "downloads", "site?site=example.com",
-        "ask", "compare", "model", "assistant", "addons", "voice", "age", "mixnet",
+        "ask", "compare", "model", "assistant", "addons", "voice", "age", "mixnet", "masked",
     ];
     for name in names {
         app.open(&format!("opensearch://{name}"));
@@ -198,6 +198,7 @@ const FEATURES: &str = concat!(
     include_str!("features/accounts.rs"),
     include_str!("features/addons.rs"),
     include_str!("features/age.rs"),
+    include_str!("features/masked.rs"),
     include_str!("features/mixnet.rs"),
     include_str!("features/assistant.rs"),
     include_str!("features/help.rs"),

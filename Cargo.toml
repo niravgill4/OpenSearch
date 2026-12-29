@@ -11,6 +11,7 @@ members = [
     "crates/opensearch-browser",
     "crates/opensearch-ai",
     "crates/opensearch-docs",
+    "crates/opensearch-gecko",
     "crates/opensearch-guard",
     "crates/opensearch-identity",
     "crates/opensearch-assist",

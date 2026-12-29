@@ -2,7 +2,7 @@
 
 use opensearch_identity::age::{AgeStore, Offer};
 
-use super::{button, date, field_form, input, note};
+use super::{date, field_form, input, note};
 use crate::search_page::{escape_html, page_shell};
 use crate::tabs::host_of;
 

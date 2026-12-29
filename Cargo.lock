@@ -4897,6 +4897,7 @@ dependencies = [
  "opensearch-assist",
  "opensearch-crawler",
  "opensearch-docs",
+ "opensearch-gecko",
  "opensearch-guard",
  "opensearch-identity",
  "opensearch-index",
@@ -4971,6 +4972,13 @@ dependencies = [
  "zeroize",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "opensearch-gecko"
+version = "0.2.0"
+dependencies = [
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

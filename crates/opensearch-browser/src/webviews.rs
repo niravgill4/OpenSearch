@@ -78,7 +78,7 @@ pub enum Port {
 }
 
 impl Port {
-    fn number(&self) -> u16 {
+    pub(crate) fn number(&self) -> u16 {
         match self {
             Port::Proxy(port) => port.port(),
             Port::Tor(port) => port.port(),

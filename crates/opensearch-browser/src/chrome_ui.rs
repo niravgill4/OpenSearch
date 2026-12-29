@@ -664,7 +664,7 @@ fn page_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, mem: &mut Mem
                 ("Compare open tabs", "compare_tabs"),
             ],
         ),
-        ("Check", &[("What this site tried to collect", "report")]),
+        ("Check", &[("What this site tried to collect", "report"), ("Open in a masked window", "masked_open")]),
     ];
     links(ctx, &groups, p, mem, out);
 }
@@ -682,8 +682,6 @@ fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<
                 ("Ask your library", "go:opensearch://ask"),
                 ("Assistant", "go:opensearch://assistant"),
                 ("Spoken commands", "go:opensearch://voice"),
-                ("Proof of age", "go:opensearch://age"),
-                ("Mixnet", "go:opensearch://mixnet"),
             ],
         ),
         (
@@ -694,6 +692,9 @@ fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<
                 ("Personas", "go:opensearch://personas"),
                 ("Connections made", "go:opensearch://receipt"),
                 ("Leak check", "go:opensearch://leaks"),
+                ("Proof of age", "go:opensearch://age"),
+                ("Mixnet", "go:opensearch://mixnet"),
+                ("Masked windows", "go:opensearch://masked"),
             ],
         ),
         (
