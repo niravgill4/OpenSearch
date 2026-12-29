@@ -1,9 +1,10 @@
-# A tag such as v0.2.0 builds the browser on GitHub's own computers and drafts a release with
+# Starting this by hand, or pushing a tag such as v0.2.0, builds the browser on GitHub's own computers and drafts a release with
 # its checksum and a signed statement of which source it was built from.
 name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -16,6 +17,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          "VERSION=v$version" | Add-Content $env:GITHUB_ENV
       - run: cargo build -p opensearch-browser --release --locked
         env:
           # Without this, Windows needs the Visual C++ runtime installed first.
@@ -26,7 +31,7 @@ jobs:
       - shell: pwsh
         run: |
           New-Item -ItemType Directory out | Out-Null
-          $name = "OpenSearch-${{ github.ref_name }}-windows-x64.zip"
+          $name = "OpenSearch-$env:VERSION-windows-x64.zip"
           Copy-Item target/release/opensearch-browser.exe out/OpenSearch.exe
           Compress-Archive out/OpenSearch.exe "out/$name"
           $sum = (Get-FileHash "out/$name" -Algorithm SHA256).Hash.ToLower()
@@ -37,4 +42,4 @@ jobs:
       - shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" (Get-Item out/*.zip) out/SHA256SUMS --draft --generate-notes
+        run: gh release create $env:VERSION (Get-Item out/*.zip) out/SHA256SUMS --target ${{ github.sha }} --draft --generate-notes
