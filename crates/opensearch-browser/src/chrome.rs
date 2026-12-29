@@ -68,6 +68,14 @@ impl OpenSearchApp {
             ];
             return Some(Prompt { text: question.text.clone(), choices: choices.map(owned).to_vec() });
         }
+        if let Some((text, asks)) = self.assistant_says() {
+            let choices: &[(&str, &str)] = if asks {
+                &[("Allow this", "assist_allow"), ("Don’t allow", "assist_refuse"), ("Stop", "assist_stop")]
+            } else {
+                &[("Show steps", "assist_show"), ("Stop", "assist_stop")]
+            };
+            return Some(Prompt { text, choices: choices.iter().copied().map(owned).collect() });
+        }
         let offer = &self.tab().offer;
         let mut choices: Vec<(String, String)> = offer
             .iter()
@@ -179,6 +187,9 @@ fn shown_route(route: Route) -> search_page::Route {
 
 fn local_file_html(path: &str) -> String {
     let shown = format!("file://{path}");
+    if let Some((_, text)) = crate::saving::read_document(std::path::Path::new(path)) {
+        return search_page::render_local_file_html(&shown, &text);
+    }
     match std::fs::read(path) {
         Ok(bytes) => search_page::render_local_file_html(&shown, &String::from_utf8_lossy(&bytes)),
         Err(e) => search_page::render_local_file_html(&shown, &format!("This file could not be read: {e}")),

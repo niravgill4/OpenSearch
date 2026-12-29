@@ -85,10 +85,11 @@ dt { color: var(--ink-2); padding-right: 1.5rem; }
 dd { margin: 0; overflow-wrap: anywhere; }
 
 table { width: 100%; border-collapse: collapse; margin-top: 1.5rem; font-variant-numeric: tabular-nums; }
-th, td { text-align: left; vertical-align: top; padding: 0.7rem 1.5rem 0.7rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+th, td { text-align: left; vertical-align: top; padding: 0.7rem 1.5rem 0.7rem 0; border-bottom: 1px solid var(--line); overflow-wrap: break-word; }
+td a, td code { overflow-wrap: anywhere; }
 tbody tr:last-child > * { border-bottom: 0; }
 th { font-weight: 600; }
-thead th { color: var(--ink-2); font-weight: 500; }
+thead th { color: var(--ink-2); font-weight: 500; white-space: nowrap; }
 
 /* Forms */
 form { margin-top: 1.5rem; }
@@ -103,6 +104,14 @@ input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea {
   border: 1px solid transparent; border-radius: 1.75rem;
 }
 textarea { padding-block: 0.9rem; }
+/* The arrow is drawn from two gradients, so that it follows the text colour. */
+select {
+  appearance: none; padding-right: 3.25rem; background-repeat: no-repeat; background-size: 6px 6px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(-45deg, transparent 50%, currentColor 50%);
+  background-position: right 28px top 55%, right 22px top 55%;
+}
+select + label, input + label, textarea + label { margin-top: 1rem; }
+label:not(:has(input)) { display: block; }
 input::placeholder, textarea::placeholder { color: var(--ink-2); opacity: 1; }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline-width: 2px; outline-offset: 0; }
 .row { display: flex; gap: 0.6rem; margin-top: 0.45rem; }

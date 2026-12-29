@@ -60,7 +60,8 @@ windows-sys = { version = "0.59", features = [
 [profile.release]
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# A damaged document must not be able to close the whole browser.
+panic = "unwind"
 strip = true
 
 # Unlocking a vault is slow by design, and unbearably so without optimisation.

@@ -77,8 +77,13 @@ impl Header {
             mime_list_pos: u64_at(56),
             main_page: u32_at(64),
         };
-        let fits = |pos: u64, count: u32| pos.checked_add(u64::from(count) * 8).is_some_and(|end| end <= file_len);
-        if !fits(header.path_ptr_pos, header.entry_count) || !fits(header.cluster_ptr_pos, header.cluster_count) {
+        let fits = |pos: u64, count: u32| {
+            pos.checked_add(u64::from(count) * 8)
+                .is_some_and(|end| end <= file_len)
+        };
+        if !fits(header.path_ptr_pos, header.entry_count)
+            || !fits(header.cluster_ptr_pos, header.cluster_count)
+        {
             return Err(DocsError::Malformed("ZIM archive is truncated".into()));
         }
         Ok(header)
@@ -99,10 +104,18 @@ impl Zim {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
         let mut raw = [0u8; HEADER_LEN];
-        file.read_exact(&mut raw).map_err(|_| DocsError::Malformed("not a ZIM archive".into()))?;
+        file.read_exact(&mut raw)
+            .map_err(|_| DocsError::Malformed("not a ZIM archive".into()))?;
         let header = Header::parse(&raw, len)?;
         let mime_types = read_mime_types(&mut file, header.mime_list_pos)?;
-        Ok(Self { file, len, header, mime_types, titles: None, cluster: None })
+        Ok(Self {
+            file,
+            len,
+            header,
+            mime_types,
+            titles: None,
+            cluster: None,
+        })
     }
 
     pub fn metadata(&mut self) -> Result<ZimMetadata, DocsError> {
@@ -114,8 +127,12 @@ impl Zim {
     }
 
     fn metadata_value(&mut self, name: &str) -> Result<String, DocsError> {
-        let Some(index) = self.find(b'M', name)? else { return Ok(String::new()) };
-        Ok(String::from_utf8_lossy(&self.entry(index)?.data).trim().to_string())
+        let Some(index) = self.find(b'M', name)? else {
+            return Ok(String::new());
+        };
+        Ok(String::from_utf8_lossy(&self.entry(index)?.data)
+            .trim()
+            .to_string())
     }
 
     /// Front articles if the archive lists them, else the `text/html` counter.
@@ -124,7 +141,9 @@ impl Zim {
             return Ok(count);
         }
         let counter = self.metadata_value("Counter")?;
-        let html = counter.split(';').find_map(|p| p.strip_prefix("text/html=")?.parse().ok());
+        let html = counter
+            .split(';')
+            .find_map(|p| p.strip_prefix("text/html=")?.parse().ok());
         match html {
             Some(count) => Ok(count),
             None => {
@@ -163,7 +182,12 @@ impl Zim {
     /// and lower-cased, sorted by title.
     pub fn search_titles(&mut self, prefix: &str, limit: usize) -> Result<Vec<ZimRef>, DocsError> {
         let mut chars = prefix.chars();
-        let capitalized: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
+        let capitalized: String = chars
+            .next()
+            .into_iter()
+            .flat_map(char::to_uppercase)
+            .chain(chars)
+            .collect();
         let mut variants = vec![prefix.to_string(), capitalized, prefix.to_lowercase()];
         variants.sort();
         variants.dedup();
@@ -177,7 +201,12 @@ impl Zim {
         Ok(hits)
     }
 
-    fn titles_starting_with(&mut self, prefix: &str, limit: usize, hits: &mut Vec<ZimRef>) -> Result<(), DocsError> {
+    fn titles_starting_with(
+        &mut self,
+        prefix: &str,
+        limit: usize,
+        hits: &mut Vec<ZimRef>,
+    ) -> Result<(), DocsError> {
         let namespace = self.article_namespace();
         let count = self.titles()?.len();
         let (mut low, mut high) = (0, count);
@@ -195,20 +224,34 @@ impl Zim {
             if entry.namespace != namespace || !entry.title().starts_with(prefix) {
                 break;
             }
-            hits.push(ZimRef { title: entry.title().to_string(), path: entry.path });
+            hits.push(ZimRef {
+                title: entry.title().to_string(),
+                path: entry.path,
+            });
         }
         Ok(())
     }
 
     /// Every HTML article once (redirects skipped), in cluster order so that
     /// each cluster is decompressed only once.
-    pub fn articles(&mut self) -> Result<impl Iterator<Item = Result<ZimEntry, DocsError>> + '_, DocsError> {
+    pub fn articles(
+        &mut self,
+    ) -> Result<impl Iterator<Item = Result<ZimEntry, DocsError>> + '_, DocsError> {
         let namespace = self.article_namespace();
         let range = self.lower_bound(namespace, "")?..self.lower_bound(namespace + 1, "")?;
         let mut order = Vec::new();
         for index in range {
-            if let Target::Blob { mime, cluster, blob } = self.dirent(index)?.target {
-                if self.mime_types.get(usize::from(mime)).is_some_and(|m| m.starts_with("text/html")) {
+            if let Target::Blob {
+                mime,
+                cluster,
+                blob,
+            } = self.dirent(index)?.target
+            {
+                if self
+                    .mime_types
+                    .get(usize::from(mime))
+                    .is_some_and(|m| m.starts_with("text/html"))
+                {
                     order.push((cluster, blob, index));
                 }
             }
@@ -271,12 +314,23 @@ impl Zim {
             match dirent.target {
                 Target::Redirect(next) => index = next,
                 Target::Missing => return Err(DocsError::NotFound),
-                Target::Blob { mime, cluster, blob } => {
+                Target::Blob {
+                    mime,
+                    cluster,
+                    blob,
+                } => {
                     let mime = self.mime_types.get(usize::from(mime));
-                    let mime = mime.ok_or_else(|| DocsError::Malformed("unknown MIME type".into()))?.clone();
+                    let mime = mime
+                        .ok_or_else(|| DocsError::Malformed("unknown MIME type".into()))?
+                        .clone();
                     let title = dirent.title().to_string();
                     let data = self.blob(cluster, blob)?;
-                    return Ok(ZimEntry { path: dirent.path, title, mime, data });
+                    return Ok(ZimEntry {
+                        path: dirent.path,
+                        title,
+                        mime,
+                        data,
+                    });
                 }
             }
         }

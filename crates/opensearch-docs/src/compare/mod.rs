@@ -40,16 +40,28 @@ pub fn compare_pages<U: AsRef<str>, H: AsRef<str>>(pages: &[(U, H)]) -> Comparis
         let title = meta_content(&doc, &["og:title", "citation_title"])
             .or_else(|| document_title(&doc))
             .unwrap_or_else(|| url.as_ref().to_string());
-        table.columns.push(Column { url: url.as_ref().to_string(), title });
+        table.columns.push(Column {
+            url: url.as_ref().to_string(),
+            title,
+        });
         for (name, value) in extract::attributes(&doc) {
-            let at = table.rows.iter().position(|r| r.name == name).unwrap_or_else(|| {
-                table.rows.push(Row { name, values: vec![None; pages.len()] });
-                table.rows.len() - 1
-            });
+            let at = table
+                .rows
+                .iter()
+                .position(|r| r.name == name)
+                .unwrap_or_else(|| {
+                    table.rows.push(Row {
+                        name,
+                        values: vec![None; pages.len()],
+                    });
+                    table.rows.len() - 1
+                });
             table.rows[at].values[column] = Some(value);
         }
     }
     // Stable, so rows shared equally keep the order they were found in.
-    table.rows.sort_by_key(|r| std::cmp::Reverse(r.values.iter().flatten().count()));
+    table
+        .rows
+        .sort_by_key(|r| std::cmp::Reverse(r.values.iter().flatten().count()));
     table
 }

@@ -64,7 +64,9 @@ pub fn tidy_reply(reply: &str) -> String {
         }
     }
     // Or only close them, having been started inside the reasoning.
-    let rest = rest.rsplit_once("</think>").map_or(rest, |(_, after)| after);
+    let rest = rest
+        .rsplit_once("</think>")
+        .map_or(rest, |(_, after)| after);
     kept.push_str(rest);
     text::clean(&kept, MAX_REPLY).trim().to_string()
 }
@@ -235,7 +237,9 @@ pub fn check_answer(reply: &str, sources: &[Source]) -> CheckedAnswer {
 /// Removes list marks, headings and table bars from the start and end of a line.
 fn strip_marks(line: &str) -> &str {
     let line = line.trim().trim_matches('|').trim();
-    let line = line.trim_start_matches(['-', '*', '•', '#', '>']).trim_start();
+    let line = line
+        .trim_start_matches(['-', '*', '•', '#', '>'])
+        .trim_start();
     let after_number = line.trim_start_matches(|c: char| c.is_ascii_digit());
     match after_number.strip_prefix(['.', ')']) {
         Some(rest) if after_number.len() < line.len() && rest.starts_with(' ') => rest.trim_start(),
@@ -248,9 +252,15 @@ pub fn check_comparison(reply: &str, sources: &[Source]) -> ComparisonTable {
     let tidy = tidy_reply(reply);
     let pages = page_words(sources);
     let mut table = ComparisonTable::headed(sources);
-    for line in tidy.lines() {
+    let mut lines = tidy.lines().peekable();
+    while let Some(line) = lines.next() {
         if table.rows.len() >= MAX_ROWS {
             break;
+        }
+        // The line above a table's |---| rule is its heading.
+        let ruled = |l: &&str| l.contains('-') && l.chars().all(|c| "|-: ".contains(c));
+        if lines.peek().is_some_and(ruled) {
+            continue;
         }
         let line = strip_marks(line).replace('|', " ").replace("**", "");
         let cited = read_citations(&line, sources.len());

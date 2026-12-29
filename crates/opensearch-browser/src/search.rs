@@ -54,6 +54,7 @@ impl OpenSearchApp {
         });
         self.tab_mut().needs_redraw = true;
         self.rank(id);
+        self.rank_with_addons(id);
         if self.may_search_web() && !enough {
             self.ask_sources(id, query, None);
         }

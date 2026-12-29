@@ -19,7 +19,10 @@ fn info_title(doc: &Document) -> Option<String> {
 }
 
 pub(super) fn extract(bytes: &[u8], out: &mut TextSink) -> Result<Option<String>, DocsError> {
-    let options = LoadOptions { max_decompressed_size: Some(MAX_STREAM_BYTES), ..LoadOptions::default() };
+    let options = LoadOptions {
+        max_decompressed_size: Some(MAX_STREAM_BYTES),
+        ..LoadOptions::default()
+    };
     let mut doc = Document::load_mem_with_options(bytes, options).map_err(DocsError::malformed)?;
     if doc.is_encrypted() {
         return Err(DocsError::UnsupportedType("password-protected PDF".into()));
@@ -31,13 +34,17 @@ pub(super) fn extract(bytes: &[u8], out: &mut TextSink) -> Result<Option<String>
     }
     let mut budget = MAX_CONTENT_BYTES;
     for (index, page) in pages.into_iter().enumerate() {
-        let Ok(content) = doc.get_page_content_with_limit(page, MAX_STREAM_BYTES.min(budget)) else {
+        let Ok(content) = doc.get_page_content_with_limit(page, MAX_STREAM_BYTES.min(budget))
+        else {
             continue;
         };
         budget -= content.len().min(budget);
         let chunks = doc.extract_text_chunks_with_limit(&[index as u32 + 1], MAX_STREAM_BYTES);
         // A font this library cannot decode loses its text, not the whole file.
-        chunks.into_iter().flatten().for_each(|chunk| out.push(&chunk));
+        chunks
+            .into_iter()
+            .flatten()
+            .for_each(|chunk| out.push(&chunk));
         out.end_line();
         if budget == 0 || out.is_full() {
             break;

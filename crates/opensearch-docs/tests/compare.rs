@@ -21,7 +21,10 @@ const LAPTOP_B: &str = r#"<html><head><title>Borealis 14 - Shop</title>
 <table><tr><td>Color</td><td>Blue</td></tr></table>
 </body></html>"#;
 
-fn cell<'a>(table: &'a opensearch_docs::compare::ComparisonTable, row: &str) -> Vec<Option<&'a str>> {
+fn cell<'a>(
+    table: &'a opensearch_docs::compare::ComparisonTable,
+    row: &str,
+) -> Vec<Option<&'a str>> {
     let found = table.rows.iter().find(|r| r.name == row);
     let found = found.unwrap_or_else(|| panic!("no row {row} in {:?}", table.rows));
     found.values.iter().map(|v| v.as_deref()).collect()
@@ -29,14 +32,20 @@ fn cell<'a>(table: &'a opensearch_docs::compare::ComparisonTable, row: &str) -> 
 
 #[test]
 fn merges_attributes_from_different_markup() {
-    let table = compare_pages(&[("https://a.example/p", LAPTOP_A), ("https://b.example/p", LAPTOP_B)]);
+    let table = compare_pages(&[
+        ("https://a.example/p", LAPTOP_A),
+        ("https://b.example/p", LAPTOP_B),
+    ]);
     let titles: Vec<&str> = table.columns.iter().map(|c| c.title.as_str()).collect();
     assert_eq!(titles, ["Aero 13", "Borealis 14"]);
     assert_eq!(cell(&table, "price"), [Some("999.00 EUR"), Some("849 EUR")]);
     assert_eq!(cell(&table, "brand"), [Some("Northwind"), Some("Contoso")]);
     assert_eq!(cell(&table, "weight"), [Some("1.1 kg"), Some("1.4 kg")]);
     assert_eq!(cell(&table, "color"), [Some("Grey"), Some("Blue")]);
-    assert_eq!(cell(&table, "screen size"), [Some("13.3 in"), Some("14 in")]);
+    assert_eq!(
+        cell(&table, "screen size"),
+        [Some("13.3 in"), Some("14 in")]
+    );
     assert_eq!(cell(&table, "availability"), [Some("InStock"), None]);
     assert_eq!(cell(&table, "rating"), [Some("4.5"), None]);
     assert_eq!(cell(&table, "battery"), [None, Some("60 Wh")]);
@@ -44,8 +53,15 @@ fn merges_attributes_from_different_markup() {
 
 #[test]
 fn most_shared_rows_come_first() {
-    let table = compare_pages(&[("https://a.example/p", LAPTOP_A), ("https://b.example/p", LAPTOP_B)]);
-    let shared: Vec<usize> = table.rows.iter().map(|r| r.values.iter().flatten().count()).collect();
+    let table = compare_pages(&[
+        ("https://a.example/p", LAPTOP_A),
+        ("https://b.example/p", LAPTOP_B),
+    ]);
+    let shared: Vec<usize> = table
+        .rows
+        .iter()
+        .map(|r| r.values.iter().flatten().count())
+        .collect();
     assert!(shared.windows(2).all(|w| w[0] >= w[1]), "{:?}", table.rows);
 }
 
@@ -55,7 +71,10 @@ fn reads_papers_and_tolerates_junk() {
 <meta name="citation_author" content="Ben Two"><meta name="citation_publication_date" content="2025/03/01">
 <meta name="citation_doi" content="10.1000/tides">
 <script type="application/ld+json">{ not json</script>"#;
-    let table = compare_pages(&[("https://p.example/1", paper), ("https://p.example/2", "<<<")]);
+    let table = compare_pages(&[
+        ("https://p.example/1", paper),
+        ("https://p.example/2", "<<<"),
+    ]);
     assert_eq!(cell(&table, "author"), [Some("Ada One, Ben Two"), None]);
     assert_eq!(cell(&table, "date published"), [Some("2025/03/01"), None]);
     assert_eq!(cell(&table, "doi"), [Some("10.1000/tides"), None]);
@@ -70,17 +89,27 @@ fn hostile_structures_are_capped() {
         r#"{"@graph":["#.repeat(5000),
         "]}".repeat(5000)
     );
-    let wide: String = (0..5000).map(|i| format!("<tr><th>k{i}</th><td>{}</td></tr>", "v".repeat(2000))).collect();
+    let wide: String = (0..5000)
+        .map(|i| format!("<tr><th>k{i}</th><td>{}</td></tr>", "v".repeat(2000)))
+        .collect();
     let html = format!("{deep}<table>{wide}</table>");
     let table = compare_pages(&[("https://x.example/", html.as_str())]);
     assert!(table.rows.len() <= 200);
-    assert!(table.rows.iter().flat_map(|r| r.values.iter().flatten()).all(|v| v.chars().count() <= 500));
+    assert!(table
+        .rows
+        .iter()
+        .flat_map(|r| r.values.iter().flatten())
+        .all(|v| v.chars().count() <= 500));
     assert!(compare_pages::<&str, &str>(&[]).rows.is_empty());
 }
 
 #[test]
 fn nested_tables_and_lists_do_not_stall() {
-    let nested = format!("{}{}", "<table><tr><td>k</td><td>".repeat(600), "word ".repeat(400_000));
+    let nested = format!(
+        "{}{}",
+        "<table><tr><td>k</td><td>".repeat(600),
+        "word ".repeat(400_000)
+    );
     let terms = "<dl><dt>a</dt></dl>".repeat(50_000);
     let started = std::time::Instant::now();
     let _ = compare_pages(&[("https://x.example/", format!("{nested}{terms}").as_str())]);

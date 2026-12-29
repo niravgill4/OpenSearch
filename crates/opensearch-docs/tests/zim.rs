@@ -22,12 +22,33 @@ struct Item {
     body: Body,
 }
 
-fn item(namespace: char, url: &'static str, title: &'static str, mime: &'static str, data: &str) -> Item {
-    Item { namespace, url, title, body: Body::Blob(mime, data.as_bytes().to_vec()) }
+fn item(
+    namespace: char,
+    url: &'static str,
+    title: &'static str,
+    mime: &'static str,
+    data: &str,
+) -> Item {
+    Item {
+        namespace,
+        url,
+        title,
+        body: Body::Blob(mime, data.as_bytes().to_vec()),
+    }
 }
 
-fn redirect(namespace: char, url: &'static str, title: &'static str, to: (char, &'static str)) -> Item {
-    Item { namespace, url, title, body: Body::Redirect(to.0, to.1) }
+fn redirect(
+    namespace: char,
+    url: &'static str,
+    title: &'static str,
+    to: (char, &'static str),
+) -> Item {
+    Item {
+        namespace,
+        url,
+        title,
+        body: Body::Redirect(to.0, to.1),
+    }
 }
 
 fn cluster(blobs: &[Vec<u8>], codec: Codec, extended: bool) -> Vec<u8> {
@@ -54,19 +75,41 @@ fn cluster(blobs: &[Vec<u8>], codec: Codec, extended: bool) -> Vec<u8> {
 }
 
 /// Writes a ZIM following the openZIM layout: header, mime list, dirents, pointer lists, clusters.
-fn build(minor: u16, mut items: Vec<Item>, codec: Codec, extended: bool, main: Option<(char, &str)>) -> Vec<u8> {
+fn build(
+    minor: u16,
+    mut items: Vec<Item>,
+    codec: Codec,
+    extended: bool,
+    main: Option<(char, &str)>,
+) -> Vec<u8> {
     let front_listing = minor >= 1;
     if front_listing {
-        items.push(item('X', "listing/titleOrdered/v1", "", "application/octet-stream+zimlisting", ""));
+        items.push(item(
+            'X',
+            "listing/titleOrdered/v1",
+            "",
+            "application/octet-stream+zimlisting",
+            "",
+        ));
     }
     items.sort_by(|a, b| (a.namespace, a.url).cmp(&(b.namespace, b.url)));
     let index_of = |items: &[Item], ns: char, url: &str| {
-        items.iter().position(|i| i.namespace == ns && i.url == url).unwrap() as u32
+        items
+            .iter()
+            .position(|i| i.namespace == ns && i.url == url)
+            .unwrap() as u32
     };
     let mut by_title: Vec<u32> = (0..items.len() as u32).collect();
     by_title.sort_by_key(|&i| {
         let it = &items[i as usize];
-        (it.namespace, if it.title.is_empty() { it.url } else { it.title })
+        (
+            it.namespace,
+            if it.title.is_empty() {
+                it.url
+            } else {
+                it.title
+            },
+        )
     });
     if front_listing {
         let listing: Vec<u8> = by_title
@@ -103,7 +146,10 @@ fn build(minor: u16, mut items: Vec<Item>, codec: Codec, extended: bool, main: O
         dirent.extend(it.url.bytes().chain([0]).chain(it.title.bytes()).chain([0]));
         dirents.push(dirent);
     }
-    let clusters: Vec<Vec<u8>> = blobs.chunks(2).map(|c| cluster(c, codec, extended)).collect();
+    let clusters: Vec<Vec<u8>> = blobs
+        .chunks(2)
+        .map(|c| cluster(c, codec, extended))
+        .collect();
 
     let mut mime_list: Vec<u8> = mimes.iter().flat_map(|m| m.bytes().chain([0])).collect();
     mime_list.push(0);
@@ -115,7 +161,9 @@ fn build(minor: u16, mut items: Vec<Item>, codec: Codec, extended: bool, main: O
         out.extend(dirent);
     }
     let url_ptr_pos = out.len() as u64;
-    dirent_offsets.iter().for_each(|o| out.extend(o.to_le_bytes()));
+    dirent_offsets
+        .iter()
+        .for_each(|o| out.extend(o.to_le_bytes()));
     let title_ptr_pos = out.len() as u64;
     by_title.iter().for_each(|i| out.extend(i.to_le_bytes()));
     let mut cluster_offsets = Vec::new();
@@ -124,7 +172,9 @@ fn build(minor: u16, mut items: Vec<Item>, codec: Codec, extended: bool, main: O
         out.extend(c);
     }
     let cluster_ptr_pos = out.len() as u64;
-    cluster_offsets.iter().for_each(|o| out.extend(o.to_le_bytes()));
+    cluster_offsets
+        .iter()
+        .for_each(|o| out.extend(o.to_le_bytes()));
     let checksum_pos = out.len() as u64;
     out.extend([0; 16]);
 
@@ -150,11 +200,28 @@ fn library(article_ns: char, image_ns: char) -> Vec<Item> {
     vec![
         item('M', "Title", "", "text/plain", "Tide Pedia"),
         item('M', "Language", "", "text/plain", "eng"),
-        item(article_ns, "Spring_tide", "Spring tide", "text/html", "<p>Spring</p>"),
-        item(article_ns, "Neap_tide", "Neap tide", "text/html; charset=utf-8", "<p>Neap</p>"),
+        item(
+            article_ns,
+            "Spring_tide",
+            "Spring tide",
+            "text/html",
+            "<p>Spring</p>",
+        ),
+        item(
+            article_ns,
+            "Neap_tide",
+            "Neap tide",
+            "text/html; charset=utf-8",
+            "<p>Neap</p>",
+        ),
         item(article_ns, "Spit", "Spit", "text/html", "<p>Spit</p>"),
         item(image_ns, "wave.png", "", "image/png", "PNGDATA"),
-        redirect(article_ns, "King_tide", "King tide", (article_ns, "Spring_tide")),
+        redirect(
+            article_ns,
+            "King_tide",
+            "King tide",
+            (article_ns, "Spring_tide"),
+        ),
         redirect(article_ns, "Loop_a", "Loop a", (article_ns, "Loop_b")),
         redirect(article_ns, "Loop_b", "Loop b", (article_ns, "Loop_a")),
     ]
@@ -180,23 +247,46 @@ impl Drop for Scratch {
 
 fn check(minor: u16, codec: Codec, extended: bool) {
     let (article, image) = if minor >= 1 { ('C', 'C') } else { ('A', 'I') };
-    let file = Scratch::new(&build(minor, library(article, image), codec, extended, Some((article, "Spring_tide"))));
+    let file = Scratch::new(&build(
+        minor,
+        library(article, image),
+        codec,
+        extended,
+        Some((article, "Spring_tide")),
+    ));
     let mut zim = Zim::open(&file.0).unwrap();
 
     let meta = zim.metadata().unwrap();
-    assert_eq!((meta.title.as_str(), meta.language.as_str()), ("Tide Pedia", "eng"));
+    assert_eq!(
+        (meta.title.as_str(), meta.language.as_str()),
+        ("Tide Pedia", "eng")
+    );
 
     let neap = zim.get("Neap_tide").unwrap().unwrap();
-    assert_eq!((neap.mime.as_str(), neap.data.as_slice()), ("text/html; charset=utf-8", &b"<p>Neap</p>"[..]));
+    assert_eq!(
+        (neap.mime.as_str(), neap.data.as_slice()),
+        ("text/html; charset=utf-8", &b"<p>Neap</p>"[..])
+    );
     let king = zim.get("King_tide").unwrap().unwrap();
-    assert_eq!((king.path.as_str(), king.title.as_str()), ("Spring_tide", "Spring tide"));
+    assert_eq!(
+        (king.path.as_str(), king.title.as_str()),
+        ("Spring_tide", "Spring tide")
+    );
     assert_eq!(zim.get("wave.png").unwrap().unwrap().data, b"PNGDATA");
-    assert_eq!(zim.get(&format!("{image}/wave.png")).unwrap().unwrap().data, b"PNGDATA");
+    assert_eq!(
+        zim.get(&format!("{image}/wave.png")).unwrap().unwrap().data,
+        b"PNGDATA"
+    );
     assert_eq!(zim.main_page().unwrap().unwrap().path, "Spring_tide");
     assert!(zim.get("Nothing").unwrap().is_none());
     assert!(zim.get("Loop_a").is_err());
 
-    let found: Vec<String> = zim.search_titles("sp", 10).unwrap().into_iter().map(|r| r.title).collect();
+    let found: Vec<String> = zim
+        .search_titles("sp", 10)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.title)
+        .collect();
     assert_eq!(found, ["Spit", "Spring tide"]);
     assert_eq!(zim.search_titles("Sp", 1).unwrap().len(), 1);
     assert!(zim.search_titles("zzz", 10).unwrap().is_empty());
@@ -252,7 +342,13 @@ fn exercise(path: &std::path::Path) {
 #[test]
 fn mutated_archives_never_panic() {
     for codec in [Codec::Plain, Codec::Xz, Codec::Zstd] {
-        let seed = build(1, library('C', 'C'), codec, codec == Codec::Xz, Some(('C', "Spring_tide")));
+        let seed = build(
+            1,
+            library('C', 'C'),
+            codec,
+            codec == Codec::Xz,
+            Some(('C', "Spring_tide")),
+        );
         let mut state = 0x2545_F491_4F6C_DD1D_u64;
         let mut next = move || {
             state ^= state << 13;
@@ -286,19 +382,39 @@ fn real_archives() {
     let root = std::env::var("ZIM_TEST_DATA_DIR").expect("ZIM_TEST_DATA_DIR");
     let dirs = std::fs::read_dir(root).unwrap().flatten();
     let files = dirs.flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten());
-    for path in files.map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "zim")) {
-        if path.file_name().unwrap().to_string_lossy().starts_with("invalid.") {
+    for path in files
+        .map(|f| f.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "zim"))
+    {
+        if path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("invalid.")
+        {
             exercise(&path);
             continue;
         }
         let mut zim = Zim::open(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
         let meta = zim.metadata().unwrap();
-        let main = zim.main_page().unwrap().unwrap_or_else(|| panic!("{path:?}: no main page"));
-        let articles: Vec<_> = zim.articles().unwrap().map(|a| a.unwrap_or_else(|e| panic!("{path:?}: {e}"))).collect();
+        let main = zim
+            .main_page()
+            .unwrap()
+            .unwrap_or_else(|| panic!("{path:?}: no main page"));
+        let articles: Vec<_> = zim
+            .articles()
+            .unwrap()
+            .map(|a| a.unwrap_or_else(|e| panic!("{path:?}: {e}")))
+            .collect();
         let first = &articles[0];
         let prefix: String = first.title.chars().take(3).collect();
         let hits = zim.search_titles(&prefix, 50).unwrap();
-        println!("{path:?}: {meta:?} main={} articles={} hits({prefix})={}", main.path, articles.len(), hits.len());
+        println!(
+            "{path:?}: {meta:?} main={} articles={} hits({prefix})={}",
+            main.path,
+            articles.len(),
+            hits.len()
+        );
         assert!(!hits.is_empty() && !meta.title.is_empty());
         assert_eq!(zim.get(&first.path).unwrap().unwrap().data, first.data);
     }

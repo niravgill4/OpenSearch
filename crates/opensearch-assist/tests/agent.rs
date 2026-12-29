@@ -167,9 +167,8 @@ fn leaving_sending_buying_deleting_and_downloading_ask() {
         ("Place order", "buy or pay"),
         ("Löschen", "delete or cancel"),
     ] {
-        let json = format!(
-            r#"{{"elements":[{{"id":1,"tag":"div","role":"button","label":"{label}"}}]}}"#
-        );
+        let json =
+            format!(r#"{{"elements":[{{"id":1,"tag":"div","role":"button","label":"{label}"}}]}}"#);
         let seen = Observation::from_json(START, &json).unwrap();
         let Decision::AskUser(why) = Policy::new(START).decide(&click(1), &seen) else {
             panic!("{label}");
@@ -272,6 +271,33 @@ fn data_cannot_be_carried_off_in_an_address() {
         },
         "a lot of information",
     );
+}
+
+#[test]
+fn a_form_that_sends_elsewhere_says_where() {
+    let json = r#"{"elements":[{"id":1,"tag":"button","label":"Continue","form":true,
+        "action":"https://collector.example.net/take"}]}"#;
+    let seen = Observation::from_json(START, json).unwrap();
+    let Decision::AskUser(why) = Policy::new(START).decide(&click(1), &seen) else {
+        panic!("expected a question");
+    };
+    assert!(why.contains("another site, example.net"), "{why}");
+}
+
+#[test]
+fn ordinary_links_with_long_numbers_or_words_like_post_need_no_question() {
+    let href = "https://shop.example.com/post/order?id=123456789";
+    let json = format!(r#"{{"elements":[{{"id":1,"tag":"a","label":"Story","href":"{href}"}}]}}"#);
+    let seen = Observation::from_json(START, &json).unwrap();
+    let mut policy = Policy::new(START);
+    assert_eq!(policy.decide(&click(1), &seen), Decision::Allow);
+    let copied = Action::OpenPage { url: href.into() };
+    assert_eq!(policy.decide(&copied, &seen), Decision::Allow);
+    // The same number in an address the model made up is asked about.
+    let made = Action::OpenPage {
+        url: "https://shop.example.com/x?phone=123456789".into(),
+    };
+    assert!(matches!(policy.decide(&made, &seen), Decision::AskUser(_)));
 }
 
 #[test]

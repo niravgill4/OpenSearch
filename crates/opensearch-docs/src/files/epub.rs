@@ -27,7 +27,9 @@ fn package(source: &str) -> Result<Package, DocsError> {
                     package.items.insert(id, href);
                 }
             }
-            Some("itemref") if package.spine.len() < MAX_CHAPTERS => package.spine.extend(tag.attr("idref")),
+            Some("itemref") if package.spine.len() < MAX_CHAPTERS => {
+                package.spine.extend(tag.attr("idref"))
+            }
             _ => {}
         }
     })?;

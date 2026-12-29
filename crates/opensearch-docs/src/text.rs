@@ -17,5 +17,9 @@ pub(crate) fn collapse_whitespace(s: &str) -> String {
 
 /// Trims every line, drops empty ones and collapses runs of spaces.
 pub(crate) fn tidy_lines(s: &str) -> String {
-    s.lines().map(collapse_whitespace).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    s.lines()
+        .map(collapse_whitespace)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }

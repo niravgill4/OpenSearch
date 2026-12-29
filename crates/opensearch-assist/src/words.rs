@@ -6,6 +6,7 @@
 //! spelling in a separate part of the vector.
 
 use std::collections::HashMap;
+use std::f32::consts::EULER_GAMMA;
 use std::sync::OnceLock;
 
 use opensearch_ai::Embedder;
@@ -65,7 +66,9 @@ impl WordModel {
         }
         let vectors: Vec<i8> = body.iter().map(|&b| i8::from_le_bytes([b])).collect();
         let scales = vectors
-            .chunks_exact(WORD_DIMS)
+            .as_chunks::<WORD_DIMS>()
+            .0
+            .iter()
             .map(|v| {
                 let length = v.iter().map(|&x| f32::from(x).powi(2)).sum::<f32>().sqrt();
                 if length > 0.0 {
@@ -131,7 +134,7 @@ impl Embedder for StaticEmbedder {
         let mut out = vec![0.0f32; WORD_DIMS + SPELLING_DIMS];
         let (meaning, spelling) = out.split_at_mut(WORD_DIMS);
         // Zipf's law: the word of rank r makes up about 1 / (r * harmonic) of all text.
-        let harmonic = (self.model.ranks.len().max(2) as f32).ln() + 0.5772;
+        let harmonic = (self.model.ranks.len().max(2) as f32).ln() + EULER_GAMMA;
         for word in words(text).take(MAX_WORDS) {
             let stop = is_stop_word(&word);
             match self.model.ranks.get(word.as_str()) {

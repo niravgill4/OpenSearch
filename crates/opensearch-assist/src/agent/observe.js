@@ -42,14 +42,20 @@
     return cut(named, 100);
   }
 
-  function address(el) {
-    var link = el.closest("a[href]");
-    if (!link) return null;
+  function absolute(address) {
     try {
-      return new URL(link.getAttribute("href"), document.baseURI).href.slice(0, 2048);
+      return new URL(address, document.baseURI).href.slice(0, 2048);
     } catch (e) {
       return null;
     }
+  }
+
+  // Attributes, not properties: a field named "action" would hide the property.
+  function destination(el) {
+    var form = el.form || el.closest("form");
+    if (!form) return null;
+    return absolute(el.getAttribute("formaction") || form.getAttribute("action") ||
+      document.URL);
   }
 
   Array.prototype.forEach.call(document.querySelectorAll("[" + MARK + "]"), function (el) {
@@ -71,10 +77,11 @@
       role: cut(el.getAttribute("role"), 30),
       editable: !!el.isContentEditable,
       label: label(el),
-      href: address(el),
+      href: link ? absolute(link.getAttribute("href")) : null,
       autocomplete: cut(el.getAttribute("autocomplete"), 100),
       name: cut([el.getAttribute("name"), el.id].join(" "), 100),
       form: !!(el.form || el.closest("form")),
+      action: destination(el),
       download: !!(link && link.hasAttribute("download"))
     });
   }

@@ -45,8 +45,8 @@ const DAYS: [&str; 7] = [
 ];
 const UNITS: &[&str] = &[
     "million", "billion", "trillion", "thousand", "km", "miles", "metres", "meters", "kg",
-    "tonnes", "tons", "years", "months", "weeks", "days", "hours", "minutes", "people", "gb",
-    "mb", "tb", "mph", "degrees", "dollars", "euros", "pounds",
+    "tonnes", "tons", "years", "months", "weeks", "days", "hours", "minutes", "people", "gb", "mb",
+    "tb", "mph", "degrees", "dollars", "euros", "pounds",
 ];
 
 struct Word<'a> {
@@ -107,7 +107,7 @@ fn iso_date(word: &str) -> bool {
 fn date_at(words: &[Word<'_>], at: usize) -> Option<(usize, String)> {
     let first = &words[at];
     let next = |n: usize| words.get(at + n);
-    let word_year = |n: usize| next(n).and_then(|w| year(&w.core));
+    let word_year = |n: usize| next(n).and_then(|w| year(w.core));
     if iso_date(first.core) {
         return Some((1, first.lower.clone()));
     }
@@ -259,7 +259,11 @@ pub fn compare_facts(sources: &[Source]) -> ComparisonTable {
         .rows
         .sort_by_key(|r| (std::cmp::Reverse(r.found_in.len()), r.kind));
     // Keep room for what each page says alone.
-    let shared = table.rows.iter().take_while(|r| r.found_in.len() > 1).count();
+    let shared = table
+        .rows
+        .iter()
+        .take_while(|r| r.found_in.len() > 1)
+        .count();
     let mut alone = vec![0usize; sources.len()];
     let each = (MAX_ROWS - shared.min(MAX_ROWS / 2)) / sources.len().max(1);
     let mut kept_shared = 0;

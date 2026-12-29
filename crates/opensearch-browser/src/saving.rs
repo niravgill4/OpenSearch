@@ -146,7 +146,9 @@ impl OpenSearchApp {
         self.filters.ads().read().unwrap().apply_settings(&self.private.ads);
         for tab in &mut self.tabs {
             tab.search = None;
+            tab.help = None;
         }
+        self.assistant = None;
         self.redraw_own_pages();
     }
 
@@ -238,7 +240,7 @@ impl OpenSearchApp {
         self.tell(tab, "Reading the folder…");
         let (library, epoch) = (Arc::clone(&self.library), self.vault_epoch);
         self.spawn_blocking(move || {
-            let documents = collect_local_dir(&folder, &mut ContentDeduplicator::new(0));
+            let documents = collect_local_dir(&folder, &mut ContentDeduplicator::new(0), &read_document);
             let found = documents.len();
             add_in_batches(&library, documents);
             Box::new(move |app| {
@@ -308,6 +310,13 @@ pub(crate) fn add_in_batches(library: &RwLock<Library>, documents: Vec<DocumentI
         }
         library.write().unwrap_or_else(PoisonError::into_inner).add_all(batch);
     }
+}
+
+/// The title and text of a PDF, Office file, book or picture. Files come from anywhere, so one
+/// that upsets its reader is passed over like any other that cannot be read.
+pub(crate) fn read_document(path: &Path) -> Option<(String, String)> {
+    let read = std::panic::catch_unwind(|| opensearch_docs::files::extract_file(path));
+    read.ok()?.ok().map(|file| (file.title, file.text))
 }
 
 fn with_new(path: &Path) -> PathBuf {

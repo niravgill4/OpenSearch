@@ -348,7 +348,11 @@ impl OllamaClient {
 }
 
 /// Waits for `future`, but not past `end` and not after `cancel`.
-async fn wait<F: Future>(future: F, end: Instant, cancel: &Cancel) -> Result<F::Output, ModelError> {
+async fn wait<F: Future>(
+    future: F,
+    end: Instant,
+    cancel: &Cancel,
+) -> Result<F::Output, ModelError> {
     let mut future = pin!(future);
     loop {
         if cancel.is_cancelled() {

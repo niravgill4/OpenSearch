@@ -13,6 +13,7 @@ opensearch-crawler = { path = "../opensearch-crawler" }
 opensearch-net = { path = "../opensearch-net" }
 opensearch-ipc = { path = "../opensearch-ipc" }
 opensearch-ai = { path = "../opensearch-ai" }
+opensearch-assist = { path = "../opensearch-assist" }
 opensearch-docs = { path = "../opensearch-docs" }
 opensearch-guard = { path = "../opensearch-guard" }
 opensearch-identity = { path = "../opensearch-identity" }
@@ -33,6 +34,8 @@ zeroize.workspace = true
 zstd = "0.14"
 
 [target.'cfg(windows)'.dependencies]
+# eframe leaves out DirectX 12, which is all that computers without a Vulkan driver have.
+wgpu = { version = "22", default-features = false, features = ["dx12"] }
 windows-sys.workspace = true
 # The versions wry uses, whose types it hands out.
 webview2-com = "0.33"

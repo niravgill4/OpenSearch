@@ -17,14 +17,26 @@ pub(super) struct Container {
 impl Container {
     pub(super) fn open(bytes: Vec<u8>) -> Result<Self, DocsError> {
         let zip = ZipArchive::new(Cursor::new(bytes)).map_err(DocsError::malformed)?;
-        Ok(Self { zip, budget: MAX_TOTAL_BYTES })
+        Ok(Self {
+            zip,
+            budget: MAX_TOTAL_BYTES,
+        })
     }
 
     /// Entries named `<prefix><number>.xml`, in numeric order.
     pub(super) fn numbered(&self, prefix: &str) -> Vec<String> {
-        let number = |name: &str| name.strip_prefix(prefix)?.strip_suffix(".xml")?.parse::<u32>().ok();
-        let mut found: Vec<(u32, String)> =
-            self.zip.file_names().filter_map(Result::ok).filter_map(|n| Some((number(&n)?, n.to_string()))).collect();
+        let number = |name: &str| {
+            name.strip_prefix(prefix)?
+                .strip_suffix(".xml")?
+                .parse::<u32>()
+                .ok()
+        };
+        let mut found: Vec<(u32, String)> = self
+            .zip
+            .file_names()
+            .filter_map(Result::ok)
+            .filter_map(|n| Some((number(&n)?, n.to_string())))
+            .collect();
         found.sort();
         found.into_iter().take(2000).map(|(_, name)| name).collect()
     }
@@ -38,7 +50,10 @@ impl Container {
             Err(e) => return Err(DocsError::malformed(e)),
         };
         let mut bytes = Vec::new();
-        entry.take(limit + 1).read_to_end(&mut bytes).map_err(DocsError::malformed)?;
+        entry
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(DocsError::malformed)?;
         if bytes.len() as u64 > limit {
             return Err(DocsError::TooLarge("decompressed archive content"));
         }
@@ -47,6 +62,7 @@ impl Container {
     }
 
     pub(super) fn require(&mut self, name: &str) -> Result<String, DocsError> {
-        self.read(name)?.ok_or_else(|| DocsError::Malformed(format!("archive has no {name}")))
+        self.read(name)?
+            .ok_or_else(|| DocsError::Malformed(format!("archive has no {name}")))
     }
 }

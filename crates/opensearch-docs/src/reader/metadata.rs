@@ -9,7 +9,10 @@ const MAX_FIELD_CHARS: usize = 300;
 
 pub(super) fn read(doc: &Html, base: Option<&Url>) -> Article {
     let first_text = |css: &str| {
-        select(doc, css).into_iter().map(element_text).find(|t| !t.is_empty())
+        select(doc, css)
+            .into_iter()
+            .map(element_text)
+            .find(|t| !t.is_empty())
     };
     let clip = |s: String| truncate_chars(&s, MAX_FIELD_CHARS).to_string();
 
@@ -22,12 +25,24 @@ pub(super) fn read(doc: &Html, base: Option<&Url>) -> Article {
         .or_else(|| first_text("[rel=author], [itemprop=author], .byline"));
     let site = meta_content(doc, &["og:site_name", "application-name"])
         .or_else(|| base.and_then(|b| b.host_str()).map(str::to_string));
-    let published = meta_content(doc, &["article:published_time", "citation_publication_date", "date"])
-        .or_else(|| {
-            select(doc, "[itemprop=datePublished], time[datetime]")
-                .into_iter()
-                .find_map(|e| e.value().attr("content").or(e.value().attr("datetime")).map(str::to_string))
-        });
+    let published = meta_content(
+        doc,
+        &[
+            "article:published_time",
+            "citation_publication_date",
+            "date",
+        ],
+    )
+    .or_else(|| {
+        select(doc, "[itemprop=datePublished], time[datetime]")
+            .into_iter()
+            .find_map(|e| {
+                e.value()
+                    .attr("content")
+                    .or(e.value().attr("datetime"))
+                    .map(str::to_string)
+            })
+    });
     let lead_image = meta_content(doc, &["og:image", "twitter:image"])
         .and_then(|src| base.map_or_else(|| Url::parse(&src).ok(), |b| b.join(&src).ok()))
         .filter(|u| matches!(u.scheme(), "http" | "https"))

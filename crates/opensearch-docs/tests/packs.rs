@@ -1,4 +1,6 @@
-use opensearch_docs::packs::{fingerprint, generate_signing_key, read_verified, write_signed, Manifest, Pack, PackDoc};
+use opensearch_docs::packs::{
+    fingerprint, generate_signing_key, read_verified, write_signed, Manifest, Pack, PackDoc,
+};
 use opensearch_docs::DocsError;
 
 fn sample() -> Pack {
@@ -39,7 +41,9 @@ fn fingerprint_is_grouped_hex() {
     let print = fingerprint(&[7; 32]);
     let groups: Vec<&str> = print.split(' ').collect();
     assert_eq!(groups.len(), 8, "{print}");
-    assert!(groups.iter().all(|g| g.len() == 4 && g.chars().all(|c| c.is_ascii_hexdigit())));
+    assert!(groups
+        .iter()
+        .all(|g| g.len() == 4 && g.chars().all(|c| c.is_ascii_hexdigit())));
     assert_ne!(print, fingerprint(&[8; 32]));
 }
 

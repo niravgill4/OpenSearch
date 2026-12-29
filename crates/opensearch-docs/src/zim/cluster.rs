@@ -40,7 +40,9 @@ fn blob_count(first: u64, width: usize) -> Result<u64, DocsError> {
 
 /// Where blob `number` lies, relative to the start of the offset table.
 fn blob_span(start: u64, end: u64) -> Result<(u64, u64), DocsError> {
-    let length = end.checked_sub(start).ok_or_else(|| DocsError::Malformed("bad blob offsets".into()))?;
+    let length = end
+        .checked_sub(start)
+        .ok_or_else(|| DocsError::Malformed("bad blob offsets".into()))?;
     if length > MAX_BLOB_BYTES {
         return Err(DocsError::TooLarge("ZIM item size"));
     }
@@ -50,21 +52,35 @@ fn blob_span(start: u64, end: u64) -> Result<(u64, u64), DocsError> {
 impl Cluster {
     fn blob(&self, number: u32) -> Result<Vec<u8>, DocsError> {
         let missing = || DocsError::Malformed("blob out of range".into());
-        let at = |i: usize| self.body.get(i * self.width..(i + 1) * self.width).map(offset);
+        let at = |i: usize| {
+            self.body
+                .get(i * self.width..(i + 1) * self.width)
+                .map(offset)
+        };
         let first = at(0).ok_or_else(missing)?;
         if u64::from(number) >= blob_count(first, self.width)? {
             return Err(missing());
         }
         let index = number as usize;
-        let (start, length) = blob_span(at(index).ok_or_else(missing)?, at(index + 1).ok_or_else(missing)?)?;
+        let (start, length) = blob_span(
+            at(index).ok_or_else(missing)?,
+            at(index + 1).ok_or_else(missing)?,
+        )?;
         let start = usize::try_from(start).map_err(|_| missing())?;
-        self.body.get(start..).and_then(|rest| rest.get(..length as usize)).map(<[u8]>::to_vec).ok_or_else(missing)
+        self.body
+            .get(start..)
+            .and_then(|rest| rest.get(..length as usize))
+            .map(<[u8]>::to_vec)
+            .ok_or_else(missing)
     }
 }
 
 /// Reads exactly `length` more bytes without trusting it for a preallocation.
 fn extend(reader: &mut dyn Read, body: &mut Vec<u8>, length: u64) -> Result<(), DocsError> {
-    let read = reader.take(length).read_to_end(body).map_err(DocsError::malformed)?;
+    let read = reader
+        .take(length)
+        .read_to_end(body)
+        .map_err(DocsError::malformed)?;
     if read as u64 != length {
         return Err(DocsError::Malformed("cluster ends early".into()));
     }
@@ -101,17 +117,29 @@ impl Zim {
         let body = match info[0] & 0x0F {
             0 | 1 => return self.stored_blob(position + 1, width, blob),
             4 => {
-                let stream = Stream::new_stream_decoder(XZ_MEMORY_LIMIT, 0).map_err(DocsError::malformed)?;
-                decompress(&mut XzDecoder::new_stream(BufReader::new(&mut self.file), stream), width)?
+                let stream =
+                    Stream::new_stream_decoder(XZ_MEMORY_LIMIT, 0).map_err(DocsError::malformed)?;
+                decompress(
+                    &mut XzDecoder::new_stream(BufReader::new(&mut self.file), stream),
+                    width,
+                )?
             }
             5 => {
                 let mut decoder = zstd::Decoder::new(&mut self.file)?;
                 decoder.window_log_max(ZSTD_WINDOW_LOG_MAX)?;
                 decompress(&mut decoder, width)?
             }
-            other => return Err(DocsError::UnsupportedType(format!("ZIM compression {other}"))),
+            other => {
+                return Err(DocsError::UnsupportedType(format!(
+                    "ZIM compression {other}"
+                )))
+            }
         };
-        let cached = self.cluster.insert(Cluster { number: cluster, width, body });
+        let cached = self.cluster.insert(Cluster {
+            number: cluster,
+            width,
+            body,
+        });
         cached.blob(blob)
     }
 
@@ -119,16 +147,23 @@ impl Zim {
     fn stored_blob(&mut self, table: u64, width: usize, blob: u32) -> Result<Vec<u8>, DocsError> {
         let mut read_offset = |index: u64| -> Result<u64, DocsError> {
             let mut raw = [0; 8];
-            self.file.seek(SeekFrom::Start(table.saturating_add(index * width as u64)))?;
+            self.file
+                .seek(SeekFrom::Start(table.saturating_add(index * width as u64)))?;
             self.file.read_exact(&mut raw[..width])?;
             Ok(u64::from_le_bytes(raw))
         };
         if u64::from(blob) >= blob_count(read_offset(0)?, width)? {
             return Err(DocsError::Malformed("blob out of range".into()));
         }
-        let (start, length) = blob_span(read_offset(u64::from(blob))?, read_offset(u64::from(blob) + 1)?)?;
-        let start = table.checked_add(start).filter(|s| s.saturating_add(length) <= self.len);
-        let start = start.ok_or_else(|| DocsError::Malformed("blob beyond the end of the file".into()))?;
+        let (start, length) = blob_span(
+            read_offset(u64::from(blob))?,
+            read_offset(u64::from(blob) + 1)?,
+        )?;
+        let start = table
+            .checked_add(start)
+            .filter(|s| s.saturating_add(length) <= self.len);
+        let start =
+            start.ok_or_else(|| DocsError::Malformed("blob beyond the end of the file".into()))?;
         self.file.seek(SeekFrom::Start(start))?;
         let mut data = Vec::new();
         extend(&mut self.file, &mut data, length)?;

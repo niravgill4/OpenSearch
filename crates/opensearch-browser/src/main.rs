@@ -19,9 +19,19 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let ended = eframe::run_native(
         "OpenSearch",
         native_options,
         Box::new(|_cc| Ok(Box::new(OpenSearchApp::new()))),
-    )
+    );
+    // There is no console to print to, and closing without a word looks like nothing happened.
+    #[cfg(windows)]
+    if let Err(e) = &ended {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("OpenSearch could not start")
+            .set_description(format!("Updating your graphics driver may help.\n\n{e}"))
+            .show();
+    }
+    ended
 }

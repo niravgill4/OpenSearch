@@ -136,10 +136,10 @@ pub(crate) fn check(css: &str) -> Result<&str, &'static str> {
             i = start + length;
             if byte == b'@' {
                 if !AT_RULES.contains(&name.as_str()) {
-                    return Err("it uses an @ rule that is not allowed");
+                    return Err("it uses a kind of style rule that is not allowed");
                 }
             } else if bytes.get(i) == Some(&b'(') && !FUNCTIONS.contains(&name.as_str()) {
-                return Err("it uses a function that is not allowed, such as url()");
+                return Err("it could load something from the internet");
             }
         } else {
             i += 1;

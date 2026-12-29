@@ -29,7 +29,10 @@ pub(super) fn defuse(doc: &mut Document) {
         };
         let content = stream.get_plain_content_with_limit(MAX_CMAP_BYTES);
         if !content.is_ok_and(|c| is_reasonable(&c)) {
-            doc.objects.insert(id, Object::Stream(Stream::new(Dictionary::new(), Vec::new())));
+            doc.objects.insert(
+                id,
+                Object::Stream(Stream::new(Dictionary::new(), Vec::new())),
+            );
         }
     }
 }
@@ -55,7 +58,11 @@ fn collect_cmaps(object: &Object, found: &mut BTreeSet<ObjectId>) {
 
 /// Whether the `bfrange` sections together cover a plausible number of codes.
 fn is_reasonable(cmap: &[u8]) -> bool {
-    let text: String = String::from_utf8_lossy(cmap).lines().map(|l| l.split('%').next().unwrap_or("")).collect::<Vec<_>>().join(" ");
+    let text: String = String::from_utf8_lossy(cmap)
+        .lines()
+        .map(|l| l.split('%').next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut codes = 0u64;
     for section in text.split("beginbfrange").skip(1) {
         let section = section.split("endbfrange").next().unwrap_or("");
@@ -64,14 +71,18 @@ fn is_reasonable(cmap: &[u8]) -> bool {
         let mut expect_target = false;
         while let Some(at) = rest.find(['<', '[']) {
             let array = rest.as_bytes()[at] == b'[';
-            let Some(length) = rest[at..].find(if array { ']' } else { '>' }) else { return false };
+            let Some(length) = rest[at..].find(if array { ']' } else { '>' }) else {
+                return false;
+            };
             let token: String = rest[at + 1..at + length].split_whitespace().collect();
             rest = &rest[at + length + 1..];
             if expect_target {
                 expect_target = false;
                 continue;
             }
-            let Ok(code) = u64::from_str_radix(&token, 16) else { return false };
+            let Ok(code) = u64::from_str_radix(&token, 16) else {
+                return false;
+            };
             match low.take() {
                 None => low = Some(code),
                 Some(low) => {

@@ -22,11 +22,22 @@ fn caps_count_per_page_and_total_bytes() {
     for i in 0..10u64 {
         history.record(URL, &format!("version {i}"), i);
     }
-    assert_eq!(history.list(URL).iter().map(|v| v.taken).collect::<Vec<_>>(), [7, 8, 9]);
+    assert_eq!(
+        history
+            .list(URL)
+            .iter()
+            .map(|v| v.taken)
+            .collect::<Vec<_>>(),
+        [7, 8, 9]
+    );
 
     let mut small = PageVersions::new(100, 200);
     for i in 0..50u64 {
-        small.record(&format!("https://example.com/{i}"), &format!("some page text number {i}"), i);
+        small.record(
+            &format!("https://example.com/{i}"),
+            &format!("some page text number {i}"),
+            i,
+        );
     }
     assert!(small.total_bytes() <= 200);
     assert!(small.list("https://example.com/0").is_empty());
@@ -64,14 +75,23 @@ fn corrupt_stored_data_is_an_error() {
 fn diff_reports_sentence_level_changes() {
     let old = "We keep logs for 30 days. We never sell data.\nContact us by post.";
     let new = "We keep logs for 90 days. We never sell data.\nContact us by post.\nWe may share data with partners.";
-    let blocks: Vec<(DiffKind, String)> = diff(old, new).into_iter().map(|b| (b.kind, b.text)).collect();
+    let blocks: Vec<(DiffKind, String)> = diff(old, new)
+        .into_iter()
+        .map(|b| (b.kind, b.text))
+        .collect();
     assert_eq!(
         blocks,
         [
             (DiffKind::Removed, "We keep logs for 30 days.".to_string()),
             (DiffKind::Added, "We keep logs for 90 days.".to_string()),
-            (DiffKind::Same, "We never sell data.\nContact us by post.".to_string()),
-            (DiffKind::Added, "We may share data with partners.".to_string()),
+            (
+                DiffKind::Same,
+                "We never sell data.\nContact us by post.".to_string()
+            ),
+            (
+                DiffKind::Added,
+                "We may share data with partners.".to_string()
+            ),
         ]
     );
 }

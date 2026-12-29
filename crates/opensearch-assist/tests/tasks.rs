@@ -147,7 +147,10 @@ fn lists_and_ranges_of_citations_are_read() {
     let sources = vec![source("Bridge", BRIDGE); 3];
     let checked = check_answer("Steel built the bridge [1-3].", &sources);
     assert_eq!(checked.sentences[0].citations, [1, 2, 3]);
-    assert_eq!(checked.sentences[0].text, "Steel built the bridge [1][2][3].");
+    assert_eq!(
+        checked.sentences[0].text,
+        "Steel built the bridge [1][2][3]."
+    );
     let checked = check_answer("Steel built the bridge [2, 1, 9999999999].", &sources);
     assert_eq!(checked.sentences[0].citations, [2, 1]);
     assert_eq!(checked.removed_citations, 1);
@@ -179,7 +182,6 @@ fn a_reply_of_claims_becomes_a_table() {
     assert_eq!(
         rows,
         [
-            ("Claim Pages", &[][..], &[][..]),
             ("Entry to the museum is free", &[1][..], &[][..]),
             ("Entry costs five pounds.", &[2][..], &[][..]),
             ("Both mention a museum", &[1, 2][..], &[][..]),
@@ -301,6 +303,8 @@ fn models_are_offered_by_what_the_computer_has() {
     assert_eq!(sizes(4 * GIB, Some(24 * GIB)), []);
     assert!(sizes(u64::MAX, Some(u64::MAX)).len() == 3);
     let all = catalogue();
-    assert!(all.windows(2).all(|w| w[0].download_bytes < w[1].download_bytes));
+    assert!(all
+        .windows(2)
+        .all(|w| w[0].download_bytes < w[1].download_bytes));
     assert!(total_ram().is_some_and(|b| b > GIB / 4));
 }

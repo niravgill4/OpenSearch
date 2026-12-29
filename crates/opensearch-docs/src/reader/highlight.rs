@@ -27,11 +27,12 @@ pub fn apply_highlights(article_html: &str, highlights: &[Highlight]) -> String 
     let flat = Flat::read(&fragment);
     let marks = flat.marks(highlights);
     let mut raw = String::new();
-    html::serialize(*fragment.root_element(), &mut raw, &mut |node| {
-        match (node.value(), marks.get(&node.id())) {
-            (Node::Text(text), Some(ranges)) => Visit::Replace(wrap(text, ranges, highlights)),
-            _ => Visit::Keep,
-        }
+    html::serialize(*fragment.root_element(), &mut raw, &mut |node| match (
+        node.value(),
+        marks.get(&node.id()),
+    ) {
+        (Node::Text(text), Some(ranges)) => Visit::Replace(wrap(text, ranges, highlights)),
+        _ => Visit::Keep,
     });
     sanitize::clean(&raw, None, None)
 }
@@ -81,7 +82,8 @@ impl Flat {
                 self.push_space(Some((node, at)));
             } else {
                 self.text.push(c);
-                self.origin.extend((at..at + c.len_utf8()).map(|byte| Some((node, byte))));
+                self.origin
+                    .extend((at..at + c.len_utf8()).map(|byte| Some((node, byte))));
             }
         }
     }
@@ -91,7 +93,9 @@ impl Flat {
         let mut marks: HashMap<NodeId, Vec<(Range<usize>, usize)>> = HashMap::new();
         for (index, highlight) in highlights.iter().enumerate() {
             let needle = crate::text::collapse_whitespace(&highlight.text);
-            let Some(start) = self.text.find(&needle).filter(|_| !needle.is_empty()) else { continue };
+            let Some(start) = self.text.find(&needle).filter(|_| !needle.is_empty()) else {
+                continue;
+            };
             let mut spans: Vec<(NodeId, Range<usize>)> = Vec::new();
             for &(node, byte) in self.origin[start..start + needle.len()].iter().flatten() {
                 match spans.last_mut() {
@@ -101,7 +105,10 @@ impl Flat {
             }
             for (node, range) in spans {
                 let ranges = marks.entry(node).or_default();
-                if ranges.iter().all(|(r, _)| r.end <= range.start || range.end <= r.start) {
+                if ranges
+                    .iter()
+                    .all(|(r, _)| r.end <= range.start || range.end <= r.start)
+                {
                     ranges.push((range, index));
                     ranges.sort_by_key(|(r, _)| r.start);
                 }
@@ -115,7 +122,8 @@ fn wrap(text: &str, ranges: &[(Range<usize>, usize)], highlights: &[Highlight]) 
     let mut out = String::new();
     let mut done = 0;
     for (range, index) in ranges {
-        let (Some(before), Some(inside)) = (text.get(done..range.start), text.get(range.clone())) else {
+        let (Some(before), Some(inside)) = (text.get(done..range.start), text.get(range.clone()))
+        else {
             continue;
         };
         done = range.end;

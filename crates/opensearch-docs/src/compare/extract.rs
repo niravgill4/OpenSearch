@@ -13,11 +13,38 @@ const MAX_VALUE_CHARS: usize = 500;
 const MAX_JSON_DEPTH: usize = 6;
 
 const TYPES: &[&str] = &[
-    "product", "offer", "scholarlyarticle", "article", "newsarticle", "book", "recipe", "event",
-    "realestatelisting", "residence", "apartment", "house", "singlefamilyresidence", "accommodation",
-    "vehicle", "car", "jobposting", "movie", "softwareapplication", "hotel", "course",
+    "product",
+    "offer",
+    "scholarlyarticle",
+    "article",
+    "newsarticle",
+    "book",
+    "recipe",
+    "event",
+    "realestatelisting",
+    "residence",
+    "apartment",
+    "house",
+    "singlefamilyresidence",
+    "accommodation",
+    "vehicle",
+    "car",
+    "jobposting",
+    "movie",
+    "softwareapplication",
+    "hotel",
+    "course",
 ];
-const IGNORED_KEYS: &[&str] = &["name", "description", "image", "url", "logo", "review", "text", "articleBody"];
+const IGNORED_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "image",
+    "url",
+    "logo",
+    "review",
+    "text",
+    "articleBody",
+];
 
 #[derive(Default)]
 struct Attributes(Vec<(String, String)>);
@@ -26,12 +53,16 @@ impl Attributes {
     /// The first source to name an attribute wins.
     fn add(&mut self, name: &str, value: &str) {
         let value = collapse_whitespace(truncate_chars(value, MAX_VALUE_CHARS * 2));
-        if name.chars().count() > MAX_NAME_CHARS || value.is_empty() || self.0.len() >= MAX_ATTRIBUTES {
+        if name.chars().count() > MAX_NAME_CHARS
+            || value.is_empty()
+            || self.0.len() >= MAX_ATTRIBUTES
+        {
             return;
         }
         let name = canonical(name);
         if !name.is_empty() && !self.0.iter().any(|(n, _)| *n == name) {
-            self.0.push((name, truncate_chars(&value, MAX_VALUE_CHARS).to_string()));
+            self.0
+                .push((name, truncate_chars(&value, MAX_VALUE_CHARS).to_string()));
         }
     }
 }
@@ -62,7 +93,10 @@ fn nodes(value: &Value, depth: usize, found: &mut Attributes) {
     match value {
         Value::Array(items) => items.iter().for_each(|v| nodes(v, depth + 1, found)),
         Value::Object(object) => {
-            let types = object.get("@type").map(|t| scalar_list(t).to_lowercase()).unwrap_or_default();
+            let types = object
+                .get("@type")
+                .map(|t| scalar_list(t).to_lowercase())
+                .unwrap_or_default();
             if types.split(", ").any(|t| TYPES.contains(&t)) {
                 properties(object, depth, found);
             }
@@ -80,8 +114,15 @@ fn properties(object: &Map<String, Value>, depth: usize, found: &mut Attributes)
     if depth > MAX_JSON_DEPTH {
         return;
     }
-    if let Some(price) = object.get("price").map(scalar_list).filter(|p| !p.is_empty()) {
-        let currency = object.get("priceCurrency").map(scalar_list).unwrap_or_default();
+    if let Some(price) = object
+        .get("price")
+        .map(scalar_list)
+        .filter(|p| !p.is_empty())
+    {
+        let currency = object
+            .get("priceCurrency")
+            .map(scalar_list)
+            .unwrap_or_default();
         found.add("price", &format!("{price} {currency}"));
     }
     for (key, value) in object {
@@ -108,9 +149,13 @@ fn properties(object: &Map<String, Value>, depth: usize, found: &mut Attributes)
 }
 
 fn property_values(value: &Value, found: &mut Attributes) {
-    let items = value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice);
+    let items = value
+        .as_array()
+        .map_or(std::slice::from_ref(value), Vec::as_slice);
     for item in items {
-        if let (Some(name), Some(value)) = (item.get("name").and_then(Value::as_str), item.get("value")) {
+        if let (Some(name), Some(value)) =
+            (item.get("name").and_then(Value::as_str), item.get("value"))
+        {
             let unit = item.get("unitText").and_then(Value::as_str).unwrap_or("");
             found.add(name, &format!("{} {unit}", scalar_list(value)));
         }
@@ -125,18 +170,27 @@ fn scalar_list(value: &Value) -> String {
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Array(items) => {
-            let parts: Vec<String> =
-                items.iter().take(20).map(scalar_list).filter(|s| !s.is_empty()).collect();
+            let parts: Vec<String> = items
+                .iter()
+                .take(20)
+                .map(scalar_list)
+                .filter(|s| !s.is_empty())
+                .collect();
             parts.join(", ")
         }
         Value::Object(object) => {
             let pick = |keys: &[&str]| {
-                let parts: Vec<&str> = keys.iter().filter_map(|k| object.get(*k)?.as_str()).collect();
+                let parts: Vec<&str> = keys
+                    .iter()
+                    .filter_map(|k| object.get(*k)?.as_str())
+                    .collect();
                 parts.join(", ")
             };
             if let Some(quantity) = object.get("value") {
                 let unit = pick(&["unitText"]);
-                return format!("{} {unit}", scalar_list(quantity)).trim().to_string();
+                return format!("{} {unit}", scalar_list(quantity))
+                    .trim()
+                    .to_string();
             }
             let name = pick(&["name"]);
             if !name.is_empty() {
@@ -144,7 +198,13 @@ fn scalar_list(value: &Value) -> String {
             }
             match object.get("address") {
                 Some(address) => scalar_list(address),
-                None => pick(&["streetAddress", "addressLocality", "addressRegion", "postalCode", "addressCountry"]),
+                None => pick(&[
+                    "streetAddress",
+                    "addressLocality",
+                    "addressRegion",
+                    "postalCode",
+                    "addressCountry",
+                ]),
             }
         }
         Value::Null => String::new(),
@@ -159,7 +219,9 @@ fn microdata(doc: &Html, found: &mut Attributes) {
         .map(|e| item_value(*e))
         .unwrap_or_default();
     for element in elements.into_iter().take(MAX_ATTRIBUTES * 4) {
-        let Some(property) = element.value().attr("itemprop") else { continue };
+        let Some(property) = element.value().attr("itemprop") else {
+            continue;
+        };
         if element.value().attr("itemscope").is_some() || property == "priceCurrency" {
             continue;
         }
@@ -173,7 +235,10 @@ fn microdata(doc: &Html, found: &mut Attributes) {
         match (property, outer) {
             ("name", Some(outer)) => found.add(outer, &item_value(element)),
             (key, _) if IGNORED_KEYS.contains(&key) => {}
-            ("price", _) => found.add("price", &format!("{} {price_currency}", item_value(element))),
+            ("price", _) => found.add(
+                "price",
+                &format!("{} {price_currency}", item_value(element)),
+            ),
             (key, _) => found.add(key, &item_value(element)),
         }
     }
@@ -198,11 +263,16 @@ fn child_elements<'a>(element: ElementRef<'a>) -> impl Iterator<Item = ElementRe
 /// Two-cell rows are read as name and value.
 fn tables(doc: &Html, found: &mut Attributes) {
     for row in select(doc, "table tr").into_iter().take(MAX_ATTRIBUTES * 4) {
-        let cells: Vec<ElementRef> =
-            child_elements(row).filter(|c| matches!(c.value().name(), "th" | "td")).take(3).collect();
+        let cells: Vec<ElementRef> = child_elements(row)
+            .filter(|c| matches!(c.value().name(), "th" | "td"))
+            .take(3)
+            .collect();
         let [name, value] = cells[..] else { continue };
         if value.value().name() == "td" {
-            found.add(element_text(name).trim_end_matches(':'), &element_text(value));
+            found.add(
+                element_text(name).trim_end_matches(':'),
+                &element_text(value),
+            );
         }
     }
 }
@@ -223,15 +293,26 @@ fn definition_lists(doc: &Html, found: &mut Attributes) {
 const META: &[(&str, &[&str])] = &[
     ("brand", &["product:brand"]),
     ("availability", &["product:availability", "og:availability"]),
-    ("date published", &["citation_publication_date", "citation_date", "article:published_time"]),
-    ("journal", &["citation_journal_title", "citation_conference_title"]),
+    (
+        "date published",
+        &[
+            "citation_publication_date",
+            "citation_date",
+            "article:published_time",
+        ],
+    ),
+    (
+        "journal",
+        &["citation_journal_title", "citation_conference_title"],
+    ),
     ("publisher", &["citation_publisher"]),
     ("doi", &["citation_doi"]),
 ];
 
 fn meta(doc: &Html, found: &mut Attributes) {
     if let Some(price) = meta_content(doc, &["product:price:amount", "og:price:amount"]) {
-        let currency = meta_content(doc, &["product:price:currency", "og:price:currency"]).unwrap_or_default();
+        let currency =
+            meta_content(doc, &["product:price:currency", "og:price:currency"]).unwrap_or_default();
         found.add("price", &format!("{price} {currency}"));
     }
     let authors: Vec<&str> = select(doc, r#"meta[name="citation_author"]"#)

@@ -3,10 +3,13 @@
 //! `features/` handle.
 
 pub mod accounts;
+pub mod addons;
+pub mod assistant;
 pub mod bring;
 pub mod checks;
 pub mod devices;
 pub mod erased;
+pub mod help;
 pub mod memory;
 pub mod offline;
 pub mod organise;

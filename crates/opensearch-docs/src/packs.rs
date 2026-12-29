@@ -60,7 +60,9 @@ pub struct PackKey {
 
 impl PackKey {
     pub fn public_key(&self) -> [u8; 32] {
-        SigningKey::from_bytes(&self.secret).verifying_key().to_bytes()
+        SigningKey::from_bytes(&self.secret)
+            .verifying_key()
+            .to_bytes()
     }
 }
 
@@ -86,7 +88,10 @@ pub fn generate_signing_key() -> PackKey {
 /// 128 bits of the key's hash as eight groups of four hex digits.
 pub fn fingerprint(public_key: &[u8; 32]) -> String {
     let hash = blake3::hash(public_key);
-    let groups: Vec<String> = hash.as_bytes()[..16].chunks(2).map(|p| format!("{:02X}{:02X}", p[0], p[1])).collect();
+    let groups: Vec<String> = hash.as_bytes()[..16]
+        .chunks(2)
+        .map(|p| format!("{:02X}{:02X}", p[0], p[1]))
+        .collect();
     groups.join(" ")
 }
 
@@ -133,7 +138,9 @@ fn open_envelope(bytes: &[u8]) -> Result<Envelope<'_>, DocsError> {
     let header = content.first_chunk::<HEADER_LEN>().ok_or_else(bad)?;
     let number = |at: usize| u64::from_le_bytes(std::array::from_fn(|i| header[at + i]));
     if &header[..4] != MAGIC || header[4..6] != VERSION.to_le_bytes() || header[6..8] != [0, 0] {
-        return Err(DocsError::Malformed("not a topic pack of a supported version".into()));
+        return Err(DocsError::Malformed(
+            "not a topic pack of a supported version".into(),
+        ));
     }
     let (plain_len, payload_len) = (number(8), number(16));
     if payload_len != (content.len() - HEADER_LEN) as u64 {
@@ -143,22 +150,32 @@ fn open_envelope(bytes: &[u8]) -> Result<Envelope<'_>, DocsError> {
         return Err(DocsError::TooLarge("pack content"));
     }
     let public_key = std::array::from_fn(|i| header[24 + i]);
-    Ok(Envelope { content, plain_len, public_key, signature: *signature })
+    Ok(Envelope {
+        content,
+        plain_len,
+        public_key,
+        signature: *signature,
+    })
 }
 
 /// Checks the signature before decompressing or parsing anything.
 pub fn read_verified(bytes: &[u8]) -> Result<VerifiedPack, DocsError> {
     let envelope = open_envelope(bytes)?;
     let key = VerifyingKey::from_bytes(&envelope.public_key).map_err(|_| DocsError::Signature)?;
-    key.verify_strict(&signed_message(envelope.content), &Signature::from_bytes(&envelope.signature))
-        .map_err(|_| DocsError::Signature)?;
+    key.verify_strict(
+        &signed_message(envelope.content),
+        &Signature::from_bytes(&envelope.signature),
+    )
+    .map_err(|_| DocsError::Signature)?;
 
     let mut plain = Vec::new();
     zstd::Decoder::new(&envelope.content[HEADER_LEN..])?
         .take(envelope.plain_len + 1)
         .read_to_end(&mut plain)?;
     if plain.len() as u64 != envelope.plain_len {
-        return Err(DocsError::Malformed("pack length does not match its header".into()));
+        return Err(DocsError::Malformed(
+            "pack length does not match its header".into(),
+        ));
     }
     Ok(VerifiedPack {
         pack: serde_json::from_slice(&plain).map_err(DocsError::malformed)?,

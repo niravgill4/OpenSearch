@@ -50,11 +50,20 @@ impl Dirent {
         let target = match mime {
             REDIRECT => Target::Redirect(number(reader)?),
             m if NO_CONTENT.contains(&m) => Target::Missing,
-            _ => Target::Blob { mime, cluster: number(reader)?, blob: number(reader)? },
+            _ => Target::Blob {
+                mime,
+                cluster: number(reader)?,
+                blob: number(reader)?,
+            },
         };
         let path = string(reader)?;
         let title = string(reader)?;
-        Ok(Self { namespace, path, title, target })
+        Ok(Self {
+            namespace,
+            path,
+            title,
+            target,
+        })
     }
 
     /// An empty stored title means the path is the title.

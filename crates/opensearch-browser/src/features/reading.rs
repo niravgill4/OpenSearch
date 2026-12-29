@@ -99,7 +99,7 @@ impl OpenSearchApp {
 
     /// Called when a website has loaded or changed its address.
     pub(crate) fn visited(&mut self, id: u64) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == id).filter(|t| t.is_website()) else {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id).filter(|t| t.is_website() && t.html.is_none()) else {
             return;
         };
         let (url, title, visit) = (tab.url().to_string(), tab.title().to_string(), tab.visit);
@@ -143,6 +143,7 @@ impl OpenSearchApp {
         if page.hints.password {
             self.offer_sign_in(id);
         }
+        self.run_addons(id, &address, &page.text);
         self.spawn_blocking(move || {
             let hints = HtmlHints {
                 has_password_field: page.hints.password,

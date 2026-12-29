@@ -117,7 +117,8 @@ impl Addon {
         granted: &[Permission],
         input: &PageInput,
     ) -> Result<AddonOutput, AddonError> {
-        let allowed = |p: Permission| granted.contains(&p) && self.manifest.permissions.contains(&p);
+        let allowed =
+            |p: Permission| granted.contains(&p) && self.manifest.permissions.contains(&p);
         let on_site = self.manifest.matches_site(&input.url);
         let reads = on_site && allowed(Permission::PageText);
         let styles = on_site && allowed(Permission::PageStyle);
