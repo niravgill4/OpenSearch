@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -10,12 +10,41 @@ use crate::error::NetError;
 use crate::filter::TrackerBlocker;
 use crate::tor::read_socks5_connect;
 
+/// Whether `ip` is an address on the public internet. Websites must not be able to use the
+/// browser to reach this computer or the network it is on.
+pub fn is_public_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_public_v4(v4),
+            None => is_public_v6(v6),
+        },
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    !(a == 0
+        || a >= 224
+        || ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        // Carrier-grade NAT, 100.64.0.0/10.
+        || (a == 100 && (64..128).contains(&b)))
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    // Only global unicast, 2000::/3, is public.
+    ip.segments()[0] & 0xe000 == 0x2000
+}
+
 /// Loopback SOCKS5 privacy proxy for Direct WebView2 tabs.
 ///
 /// Enforces:
 /// 1. `OfflineLock` (blocks all outbound sockets when enabled)
 /// 2. `TrackerBlocker` on every subresource/domain before any socket opens
 /// 3. Strictly encrypted `DohResolver` DNS lookups (zero OS plaintext UDP/53 `getaddrinfo`)
+/// 4. No connections to this computer or private networks (see [`is_public_address`])
 pub struct ShieldedSocksProxy {
     addr: SocketAddr,
 }
@@ -61,17 +90,18 @@ impl ShieldedSocksProxy {
                         return;
                     }
 
-                    let target_ips: Vec<IpAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
-                        vec![ip]
-                    } else if host.eq_ignore_ascii_case("localhost") {
-                        vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]
-                    } else {
-                        resolver.resolve(&host).await.unwrap_or_default()
+                    let mut target_ips: Vec<IpAddr> = match host.parse::<IpAddr>() {
+                        Ok(ip) => vec![ip],
+                        Err(_) => resolver.resolve(&host).await.unwrap_or_default(),
                     };
+                    let resolved = !target_ips.is_empty();
+                    // A public name may resolve to a private address, so check the addresses.
+                    target_ips.retain(|ip| is_public_address(*ip));
 
                     if target_ips.is_empty() {
+                        let code = if resolved { 0x02 } else { 0x04 };
                         let _ = stream
-                            .write_all(&[0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                            .write_all(&[0x05, code, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                             .await;
                         return;
                     }

@@ -1,0 +1,30 @@
+# Writes the fixtures that hold the Blood port to the Rust version's formats, and reads files
+# the Blood version wrote. Its own workspace, so the main Rust build never sees it.
+[package]
+name = "opensearch-interop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+default-run = "opensearch-interop"
+
+[workspace]
+
+[dependencies]
+opensearch-vault = { path = "../../../crates/opensearch-vault" }
+rand = "0.8"
+opensearch-index = { path = "../../../crates/opensearch-index" }
+opensearch-ranker = { path = "../../../crates/opensearch-ranker" }
+opensearch-ai = { path = "../../../crates/opensearch-ai" }
+opensearch-crawler = { path = "../../../crates/opensearch-crawler" }
+opensearch-net = { path = "../../../crates/opensearch-net" }
+opensearch-ipc = { path = "../../../crates/opensearch-ipc" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+reqwest = { version = "0.12", default-features = false }
+blake3 = "1"
+
+# As the main Rust build, so speeds compare.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

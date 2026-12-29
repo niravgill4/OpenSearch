@@ -1,0 +1,118 @@
+/// The browser: tabs, commands, built-in pages, and web pages shown as text without scripts.
+namespace opensearch.browser
+
+@derive(Copy, Eq, Show)
+pub enum BlockKind {
+    Heading { level: u8 }
+    Paragraph
+    Item
+    Code
+}
+
+/// A run of text, and where it leads when it is a link.
+@derive(Eq, Show)
+pub struct Part {
+    pub text: str
+    pub link: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct Block {
+    pub kind: BlockKind
+    pub parts: Vec<Part>
+}
+
+/// What is left of a web page once scripts, styles, forms and everything it would load are gone.
+@derive(Eq, Show)
+pub struct Document {
+    pub title: str
+    pub blocks: Vec<Block>
+}
+
+struct Reader {
+    blocks: Vec<Block>
+    parts: Vec<Part>
+    kind: BlockKind
+    /// The nodes before this index belong to the element that set `kind`.
+    kind_end: u64
+}
+
+/// Reads the page `text`, resolving its links against `base`. The Rust version kept only links
+/// outside paragraphs and list items, and none of the text outside them.
+pub fn read_document(base: str, text: str) -> Document {
+    let dom = opensearch.markup.parse(text)
+    let r = Reader { blocks: [], parts: [], kind: .Paragraph, kind_end: 0 }
+    let link: Option<str> = .None
+    let link_end: u64 = 0
+    let i = dom.body + 1
+    while i < dom.nodes[dom.body].end {
+        if r.kind_end != 0 && i >= r.kind_end { r.enter(.Paragraph, 0) }
+        if i >= link_end { link = .None }
+        let end = dom.nodes[i].end
+        match dom.nodes[i].name {
+            "" => r.add(dom.nodes[i].text, link)
+            "script" | "style" | "noscript" | "svg" | "template" | "iframe" | "object" | "select" | "textarea" | "button" => {
+                i = end
+                continue
+            }
+            "h1" => r.enter(.Heading { level: 1 }, end)
+            "h2" => r.enter(.Heading { level: 2 }, end)
+            "h3" => r.enter(.Heading { level: 3 }, end)
+            "h4" | "h5" | "h6" => r.enter(.Heading { level: 4 }, end)
+            "li" | "dt" | "dd" => r.enter(.Item, end)
+            "pre" => r.enter(.Code, end)
+            "p" | "div" | "br" | "tr" | "section" | "article" | "header" | "footer" | "main" | "nav" | "aside" | "blockquote" | "ul" | "ol" | "dl" | "table" | "figure" | "form" | "hr" => {
+                if r.kind == .Paragraph { r.flush() } else { r.add(" ", .None) }
+            }
+            "td" | "th" => r.add(" ", .None)
+            "a" => {
+                let href = dom.attribute(i, "href") ?? ""
+                let to: Option<std.url.Url> = if href.is_empty() { .None } else { try std.url.resolve(base, href) }
+                if to is .Some(u) && (u.scheme == "http" || u.scheme == "https") {
+                    link = .Some(u.text)
+                    link_end = end
+                }
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    r.flush()
+    let title = dom.title()
+    Document { title: if title.is_empty() { "Untitled" } else { title }, blocks: r.blocks }
+}
+
+priv fn Reader.enter(mut r: Reader, kind: BlockKind, end: u64) {
+    r.flush()
+    r.kind = kind
+    r.kind_end = end
+}
+
+priv fn Reader.add(mut r: Reader, raw: str, link: Option<str>) {
+    let text = if r.kind == .Code { raw.clone() } else { collapse(raw) }
+    // One space between two parts is enough, and a block starts with none.
+    if r.kind != .Code && text.starts_with(" ") && (r.parts.is_empty() || r.parts[r.parts.len() - 1].text.ends_with(" ")) {
+        text = std.text.concat("", text[1..text.len()])
+    }
+    if !text.is_empty() { r.parts.push(Part { text, link: link.clone() }) }
+}
+
+/// Every run of white space as one space, also at the ends.
+priv fn collapse(raw: str) -> str {
+    let words = std.text.join(std.text.split_whitespace(raw), " ")
+    let b: [u8] = raw
+    if b.len == 0 { return words }
+    if words.is_empty() { return " " }
+    let out = ""
+    if b[0] <= ' ' { out.push(" ") }
+    out.push(words)
+    if b[b.len - 1] <= ' ' { out.push(" ") }
+    out
+}
+
+priv fn Reader.flush(mut r: Reader) {
+    let parts: Vec<Part> = r.parts.clone()
+    r.parts = []
+    if !parts.any({ p => !std.text.trim(p.text).is_empty() }) { return }
+    r.blocks.push(Block { kind: r.kind, parts })
+}

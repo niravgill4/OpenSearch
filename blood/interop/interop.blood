@@ -1,0 +1,83 @@
+/// The Blood half of the interop check with `interop/rust`. `blood/README.md` has the commands.
+namespace opensearch.interop
+
+pub enum InteropError { Usage, Input { reason: str } }
+
+pub fn main() needs { std.sys.Host } fails { InteropError, opensearch.vault.VaultError, opensearch.index.IndexError, std.sys.IoError } {
+    let a = std.os.args()
+    if a.len() == 2 && a[0] == "write-index" { return write_index(a[1])? }
+    if a.len() == 2 && a[0] == "ask-relays" { return ask_relays(a[1])? }
+    if a.len() == 1 && a[0] == "serve-relays" {
+        provide { std.tasks.PoolTasks } { return serve_relays()? }
+    }
+    std.sys.Stdio.eprintln("usage: write-index DIR | ask-relays PATH | serve-relays")
+    fail InteropError.Usage
+}
+
+/// Loads the Rust index and saves it again as `DIR/blood_index.bin`.
+fn write_index(dir: str) needs { std.sys.Host } fails { opensearch.vault.VaultError, opensearch.index.IndexError, std.sys.IoError } {
+    provide { opensearch.vault.KeyMemory.Off } {
+        let from = opensearch.vault.Vault.open("interop/fixtures/rust_index.bin", "written by rust", .None)?
+        defer from.close_quiet()
+        let x = opensearch.index.InvertedIndex.load_from_vault(from)?
+        let to = opensearch.vault.Vault.create(std.path.join(dir, "blood_index.bin"), "written by blood", opensearch.vault.KdfParams.testing(), .None)?
+        defer to.close_quiet()
+        x.save_to_vault(mut to)?
+    }
+}
+
+/// Sends a tracker request through the relays a file lists as `id port key`. The exit must refuse
+/// it, so nothing leaves this computer.
+fn ask_relays(path: str) needs { std.sys.Host } fails { InteropError, std.sys.IoError } {
+    let route: Vec<opensearch.net.relay.RelayInfo> = []
+    for line in std.text.lines(read(path)?) {
+        let p = std.text.split(line, " ")
+        if p.len() != 3 { fail InteropError.Input { reason: line.clone() } }
+        let key = std.bytes.Bytes.new()
+        let _ = key.push_hex_decoded(p[2]) catch { _ => fail InteropError.Input { reason: line.clone() } }
+        let id = std.text.parse_u64(p[0]) catch { _ => fail InteropError.Input { reason: line.clone() } }
+        let port = std.text.parse_u64(p[1]) catch { _ => fail InteropError.Input { reason: line.clone() } }
+        route.push(opensearch.net.relay.RelayInfo { id: [id.to_u8(); 16], address: std.sys.SocketAddr.localhost(port.to_u16()), public: key.into_vec() })
+    }
+    let r = opensearch.net.relay.send_request(route, opensearch.net.exit.ExitRequest { method: "GET", url: "https://ad.doubleclick.net/x", body: [] }) catch { e => fail InteropError.Input { reason: "$e" } }
+    std.sys.Stdio.write_out("${r.status} ${std.bytes.to_str(r.body) ?? "?"}\n")?
+}
+
+/// Runs three relays, the last one an exit, for ten seconds, and prints `id port key` for each.
+fn serve_relays() needs { std.sys.Host, std.tasks.Tasks } fails { opensearch.vault.VaultError, std.sys.IoError } {
+    provide { http.Client.Stub(http.ClientStubConfig {}) } {
+        let blocker = opensearch.net.TrackerBlocker.builtin()?
+        let relays: Vec<opensearch.net.relay.Relay> = []
+        for n in 1..4 { relays.push(opensearch.net.relay.Relay { id: [n.to_u8(); 16], keys: opensearch.vault.HybridKeypair.generate()?, allow_exit: n == 3 }) }
+        let l1 = local()?
+        defer std.sys.Net.close_quiet(move l1)
+        let l2 = local()?
+        defer std.sys.Net.close_quiet(move l2)
+        let l3 = local()?
+        defer std.sys.Net.close_quiet(move l3)
+        let ports = [std.sys.Net.local_port(l1)?, std.sys.Net.local_port(l2)?, std.sys.Net.local_port(l3)?]
+        let all: Vec<opensearch.net.relay.RelayInfo> = []
+        for i in 0..3 {
+            all.push(opensearch.net.relay.RelayInfo { id: relays[i].id, address: std.sys.SocketAddr.localhost(ports[i]), public: relays[i].keys.public.clone() })
+            std.sys.Stdio.write_out("${i + 1} ${ports[i]} ${std.enc.hex_str(relays[i].keys.public)}\n")?
+        }
+        scope {
+            let a = fork { opensearch.net.relay.serve(relays[0], l1, all, blocker, 2) }
+            let b = fork { opensearch.net.relay.serve(relays[1], l2, all, blocker, 2) }
+            let c = fork { opensearch.net.relay.serve(relays[2], l3, all, blocker, 2) }
+            std.sys.Clock.sleep(std.time.seconds(10))
+            a.cancel()
+            b.cancel()
+            c.cancel()
+        }
+    }
+}
+
+fn local() -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})? }
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { InteropError, std.sys.IoError } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.Malformed { .. } => fail InteropError.Input { reason: "not text" }
+        _ => ?
+    }
+}

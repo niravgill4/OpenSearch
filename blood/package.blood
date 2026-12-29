@@ -1,0 +1,19 @@
+Package {
+    name: "opensearch"
+    version: "0.1.0"
+    entry: "opensearch.main"
+    ffi: Ffi {
+        symbols: ["mlock", "munlock", "VirtualLock", "VirtualUnlock"]
+        windows: Link { libs: ["kernel32"] }
+    }
+    deps: [
+        Dep { name: "bitmap", source: .Blood }
+        Dep { name: "html", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

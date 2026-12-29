@@ -1,0 +1,126 @@
+/// SOCKS5 (RFC 1928, RFC 1929): how the page engine hands its connections to the proxies.
+namespace opensearch.net.socks
+
+/// Reply codes.
+pub const GRANTED: u8 = 0
+pub const REFUSED: u8 = 2
+pub const UNREACHABLE: u8 = 4
+pub const BAD_COMMAND: u8 = 7
+pub const BAD_ADDRESS: u8 = 8
+
+pub struct Connect {
+    /// The user name the client sent. Connections with different ones must not share a circuit.
+    pub isolation: str
+    pub host: str
+    pub port: u16
+}
+
+/// Reads a client's greeting and `CONNECT` request. Answers a request it cannot serve and gives
+/// `None`. The caller sends the final [[reply]] otherwise.
+pub fn read_connect(fd: std.os.Fd) -> Option<Connect> needs { std.sys.Net } fails { std.sys.IoError } {
+    let head = opensearch.net.stream.read_exact(fd, 2)?
+    if head[0] != 5 { return .None }
+    let methods = opensearch.net.stream.read_exact(fd, head[1].to_u64())?
+    let isolation = "default"
+    if methods.contains(2) {
+        std.sys.Net.send(fd, [5, 2])?
+        let name_len = opensearch.net.stream.read_exact(fd, 2)?[1]
+        let name = opensearch.net.stream.read_exact(fd, name_len.to_u64())?
+        let pass_len = opensearch.net.stream.read_exact(fd, 1)?[0]
+        let _ = opensearch.net.stream.read_exact(fd, pass_len.to_u64())?
+        // Hexadecimal keeps two different names apart even when they are not text.
+        isolation = std.enc.hex_str(name)
+        std.sys.Net.send(fd, [1, 0])?
+    } else if methods.contains(0) {
+        std.sys.Net.send(fd, [5, 0])?
+    } else {
+        std.sys.Net.send(fd, [5, 255])?
+        return .None
+    }
+    let req = opensearch.net.stream.read_exact(fd, 4)?
+    if req[0] != 5 || req[1] != 1 {
+        reply(fd, BAD_COMMAND)?
+        return .None
+    }
+    let host = ""
+    match req[3] {
+        1 => {
+            let b = opensearch.net.stream.read_exact(fd, 4)?
+            host = "${b[0]}.${b[1]}.${b[2]}.${b[3]}"
+        }
+        3 => {
+            let n = opensearch.net.stream.read_exact(fd, 1)?[0]
+            let b = opensearch.net.stream.read_exact(fd, n.to_u64())?
+            let s: Option<str> = try std.bytes.to_str(b)
+            let .Some(name) = s else {
+                reply(fd, BAD_ADDRESS)?
+                return .None
+            }
+            host = name
+        }
+        4 => { host = ipv6_text(opensearch.net.stream.read_exact(fd, 16)?) }
+        _ => {
+            reply(fd, BAD_ADDRESS)?
+            return .None
+        }
+    }
+    let p = opensearch.net.stream.read_exact(fd, 2)?
+    if host.is_empty() {
+        reply(fd, BAD_ADDRESS)?
+        return .None
+    }
+    .Some(Connect { isolation, host, port: (p[0].to_u16() << 8) | p[1].to_u16() })
+}
+
+pub fn reply(fd: std.os.Fd, code: u8) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, [5, code, 0, 1, 0, 0, 0, 0, 0, 0])?
+}
+
+/// Opens a connection to `host` through the SOCKS5 proxy at `proxy`. The proxy resolves the name,
+/// so no lookup happens here. `isolation` goes out as user name and password.
+pub fn connect(proxy: std.sys.SocketAddr, isolation: str, host: str, port: u16, timeout: Option<std.os.Timespec>) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(proxy, timeout)?
+    let failed: Option<std.sys.IoError> = try {
+        shake(fd, isolation, host, port)?
+        Option.None
+    } catch { e => .Some(e) }
+    if failed is .Some(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    fd
+}
+
+priv fn shake(fd: std.os.Fd, isolation: str, host: str, port: u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let name: [u8] = isolation
+    let target: [u8] = host
+    if name.len == 0 || name.len > 255 || target.len == 0 || target.len > 255 { fail std.sys.io(.Invalid, "socks") }
+    std.sys.Net.send(fd, [5, 1, 2])?
+    if opensearch.net.stream.read_exact(fd, 2)?[1] != 2 { fail std.sys.io(.Denied, "socks") }
+    let auth: Vec<u8> = [1, name.len.to_u8()]
+    for c in name { auth.push(c) }
+    auth.push(name.len.to_u8())
+    for c in name { auth.push(c) }
+    std.sys.Net.send(fd, auth)?
+    if opensearch.net.stream.read_exact(fd, 2)?[1] != 0 { fail std.sys.io(.Denied, "socks") }
+    let req: Vec<u8> = [5, 1, 0, 3, target.len.to_u8()]
+    for c in target { req.push(c) }
+    req.push((port >> 8).to_u8())
+    req.push((port & 255).to_u8())
+    std.sys.Net.send(fd, req)?
+    let r = opensearch.net.stream.read_exact(fd, 4)?
+    if r[1] != GRANTED { fail std.sys.io(.Denied, "socks") }
+    let rest: u64 = match r[3] {
+        1 => 6
+        4 => 18
+        3 => opensearch.net.stream.read_exact(fd, 1)?[0].to_u64() + 2
+        _ => fail std.sys.io(.Invalid, "socks")
+    }
+    let _ = opensearch.net.stream.read_exact(fd, rest)?
+}
+
+priv fn ipv6_text(b: [u8]) -> str requires b.len == 16 {
+    let octets: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut octets, b)
+    std.sys.Ipv6Addr.from_octets(octets).text()
+}

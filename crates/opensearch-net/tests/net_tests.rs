@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use opensearch_index::{PirDatabase, PirShardServer};
 use opensearch_net::{
-    build_dns_a_query, parse_dns_a_response, sanitize_url, CoverTrafficScheduler, DohResolver,
+    build_dns_a_query, is_public_address, parse_dns_a_response, sanitize_url, CoverTrafficScheduler, DohResolver,
     EmbeddedTorProxy, FingerprintShield, FirstPartyCookieJar, IsolationPartition, MixNode,
     MixNodeServer, MixnetClient, NetError, PeeledHop, PirHttpClient, PirHttpServer, RoutingPolicy,
     SecurityLevel, SessionRoutingState, ShieldedClient, ShieldedSocksProxy, SphinxPacket,
@@ -312,4 +312,96 @@ async fn test_live_http_two_server_xor_pir() {
         .await
         .unwrap();
     assert_eq!(recovered, db.get_plain(2).unwrap());
+}
+
+#[test]
+fn test_trailing_dot_does_not_get_past_the_blocker() {
+    let blocker = TrackerBlocker::with_builtin_rules();
+    assert!(blocker.should_block_host("ad.doubleclick.net."));
+    assert!(blocker.should_block("https://ad.doubleclick.net./imp"));
+}
+
+#[test]
+fn test_only_public_addresses_count_as_public() {
+    for private in [
+        "0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.169.254", "172.16.0.1",
+        "192.168.1.1", "224.0.0.1", "255.255.255.255", "::", "::1", "::ffff:192.168.1.1",
+        "fc00::1", "fe80::1", "ff02::1",
+    ] {
+        assert!(!is_public_address(private.parse().unwrap()), "{private}");
+    }
+    for public in ["1.1.1.1", "100.128.0.1", "172.32.0.1", "93.184.216.34", "2606:4700::1111"] {
+        assert!(is_public_address(public.parse().unwrap()), "{public}");
+    }
+}
+
+#[tokio::test]
+async fn test_direct_proxy_refuses_to_reach_this_computer() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let local = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = local.local_addr().unwrap().port();
+    let proxy = ShieldedSocksProxy::start(
+        &tokio::runtime::Handle::current(),
+        Arc::new(TrackerBlocker::with_builtin_rules()),
+        Arc::new(DohResolver::new("https://1.1.1.1/dns-query").unwrap()),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+
+    let mut client = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+    client.write_all(&[5, 1, 0]).await.unwrap();
+    let mut greeting = [0u8; 2];
+    client.read_exact(&mut greeting).await.unwrap();
+    let mut request = vec![5, 1, 0, 1, 127, 0, 0, 1];
+    request.extend_from_slice(&port.to_be_bytes());
+    client.write_all(&request).await.unwrap();
+    let mut reply = [0u8; 10];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(reply[1], 0x02);
+    let reached = tokio::time::timeout(std::time::Duration::from_millis(200), local.accept()).await;
+    assert!(reached.is_err(), "the local service was reached");
+}
+
+#[tokio::test]
+async fn test_redirect_to_a_blocked_address_is_not_followed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = server.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = server.accept().await.unwrap();
+        let _ = socket.read(&mut [0u8; 2048]).await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 302 Found\r\nLocation: http://ad.doubleclick.net./x\r\nContent-Length: 0\r\n\r\n")
+            .await;
+    });
+    let client = ShieldedClient::new(
+        RoutingPolicy::DirectShielded,
+        TrackerBlocker::with_builtin_rules(),
+        "https://1.1.1.1/dns-query",
+    )
+    .unwrap();
+    let url = format!("http://{address}/");
+    let partition = IsolationPartition::new(&url, "test");
+    let error = client.fetch_shielded(&url, &partition).await.unwrap_err();
+    assert!(format!("{error:?}").contains("redirect to a blocked address"), "{error:?}");
+}
+
+#[tokio::test]
+async fn test_each_tor_tab_gets_its_own_port() {
+    let tor = EmbeddedTorProxy::start(
+        &tokio::runtime::Handle::current(),
+        Arc::new(TrackerBlocker::with_builtin_rules()),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let first = tor.listen_isolated("tab-1").unwrap();
+    let second = tor.listen_isolated("tab-2").unwrap();
+    assert_ne!(first.port(), second.port());
+    assert_ne!(first.port(), tor.port());
+    let port = first.port();
+    drop(first);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err());
 }

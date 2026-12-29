@@ -1,0 +1,39 @@
+namespace opensearch.browser
+
+/// Shows `address` in a window of `program` without browser controls and returns when it closes;
+/// false if it did not run. The program only draws the pages this one serves: its profile is
+/// thrown away, and it can look up no name and reach no other computer.
+pub fn show_window(program: str, address: str, profile: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let _ = try std.sys.Fs.remove_tree(profile)
+    let cmd = std.sys.command(program)
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    for a in [
+        "--app=$address", "--user-data-dir=$profile", "--window-size=1280,820", "--no-first-run", "--no-default-browser-check"
+        "--disable-background-networking", "--disable-sync", "--disable-component-update", "--disable-domain-reliability", "--disable-extensions"
+        "--no-pings", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1", "--proxy-server=127.0.0.1:9", "--proxy-bypass-list=127.0.0.1"
+    ] { std.sys.arg(mut cmd, a) }
+    let ran: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    let _ = try std.sys.Fs.remove_tree(profile)
+    ran is .Some(out) && out.status is .Code(0)
+}
+
+/// Edge is part of Windows; elsewhere any browser of the Chromium family does.
+pub fn find_engine() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let fixed = [
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+        "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+        "/Applications/Chromium.app/Contents/MacOS/Chromium"
+    ]
+    for p in fixed {
+        let there: Option<bool> = try std.sys.Fs.exists(p)
+        if there == .Some(true) { return .Some(p.clone()) }
+    }
+    for name in ["chromium", "chromium-browser", "google-chrome", "microsoft-edge", "brave-browser"] {
+        let p = std.sys.which(name, .BinaryOnly)
+        if p is .Some(_) { return p }
+    }
+    .None
+}

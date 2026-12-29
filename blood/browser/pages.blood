@@ -1,0 +1,230 @@
+namespace opensearch.browser
+
+const PER_PAGE: u64 = 10
+const MAX_PAGE_LINKS: u64 = 10
+
+/// Replaces every `{{name}}` in `template` by its value, which goes in as it is: escape first. A
+/// value that holds `{{` itself is left alone.
+pub fn fill(template: str, slots: Vec<(str, str)>) -> str {
+    let out = ""
+    let at: u64 = 0
+    while true {
+        let open: Option<u64> = try std.text.find_from(template, "{{", at)
+        let .Some(from) = open else { break }
+        let close: Option<u64> = try std.text.find_from(template, "}}", from)
+        let .Some(to) = close else { break }
+        out.push(template[at..from])
+        let name = std.text.concat("", template[from + 2..to])
+        if slots.find({ s => s.0 == name }) is .Some(s) { out.push(s.1) }
+        at = to + 2
+    }
+    out.push(template[at..template.len()])
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Direct, Tor, Offline }
+
+priv fn active(on: bool) -> str { if on { "active" } else { "" } }
+
+pub fn welcome_page(mode: Mode) -> str {
+    let (dot, wifi, site, speed) = match mode {
+        .Direct => ("#34d399", "Website domain only (DNS &amp; search hidden)", "Your network IP, no cookies kept, no trackers", "Fastest")
+        .Tor => ("#fbbf24", "Encrypted Tor connection only", "Tor exit IP only (your location hidden)", "Slower (3 encrypted relays)")
+        .Offline => ("#a1a1aa", "Zero traffic (all internet cut off)", "Blocked, local files only", "Local search only")
+    }
+    fill(templates.WELCOME, [
+        ("direct", active(mode == Mode.Direct)), ("tor", active(mode == Mode.Tor)), ("offline", active(mode == Mode.Offline))
+        ("dot", "<span class=\"status-dot\" style=\"background:$dot\"></span>"), ("wifi", wifi), ("site", site), ("speed", speed)
+    ])
+}
+
+pub struct VaultView {
+    pub exists: bool
+    pub unlocked: bool
+    pub documents: u64
+    pub notice: Option<str>
+}
+
+pub fn vault_page(v: VaultView) -> str {
+    let (state, color) = if v.unlocked { ("Unlocked &amp; Active", "#34d399") } else if v.exists { ("Locked on Disk", "#fbbf24") } else { ("Not Created Yet", "#a1a1aa") }
+    let notice = notice_box(v.notice)
+    if v.exists && !v.unlocked && v.documents > 0 { notice.push(notice_box(.Some("Unlocking replaces the ${v.documents} documents in memory with the saved ones."))) }
+    fill(templates.VAULT, [
+        ("state_text", state), ("state_col", color), ("doc_count", "${v.documents}"), ("banner", notice)
+        ("btn_label", if v.exists { "Unlock &amp; Load Vault" } else { "Create Encrypted Vault" })
+        ("save_btn", if v.unlocked { "<button type=\"button\" class=\"btn-sec\" data-send=\"vault_save\">Save Current Index</button>" } else { "" })
+    ])
+}
+
+priv fn notice_box(text: Option<str>) -> str {
+    let .Some(t) = text else { return "" }
+    "<div class=\"notice\">${html.escape_text(t)}</div>"
+}
+
+pub fn index_page(documents: u64, url: str, folder: str, notice: Option<str>) -> str {
+    fill(templates.INDEX, [("doc_count", "$documents"), ("url_esc", html.escape_attr(url)), ("folder_esc", html.escape_attr(folder)), ("banner", notice_box(notice))])
+}
+
+/// `terms` are the words the search box offers to complete.
+pub fn home_page(documents: u64, terms: Vec<str>, offline: bool) -> str {
+    let chip = if offline { "<span class=\"shield-chip offline\">Offline Lock Active (0 Network)</span>" } else { "<span class=\"shield-chip\">Local + Shielded Web</span>" }
+    fill(templates.HOME, [("doc_count", "$documents"), ("terms", html.escape_attr(std.text.join(terms, " "))), ("mode_chip", chip)])
+}
+
+/// A picture found on the web. `thumb` is the picture itself as a `data:` address, so that showing
+/// it contacts nobody; empty while it is not loaded.
+pub struct ImageHit {
+    pub title: str
+    pub source_url: str
+    pub domain: str
+    pub thumb_url: str
+    pub thumb: str = ""
+}
+
+/// Everything the results page shows.
+pub struct Results {
+    pub query: str
+    pub response: opensearch.ranker.SearchResponse
+    pub elapsed_ns: u64
+    pub images: Vec<ImageHit> = []
+    pub images_loaded: bool = false
+    pub overview: Option<opensearch.ai.Overview> = .None
+    /// `all`, `images`, `local` or `ai`.
+    pub section: str = "all"
+    pub page: u64 = 1
+    /// The query string that asks the web search for more, if it offered one.
+    pub more: Option<str> = .None
+}
+
+pub fn results_page(r: Results, documents: u64, shield: str) -> str {
+    let s = r.section
+    let ai = if r.overview is .Some(o) && (s == "all" || s == "ai") { overview_box(o) } else { "" }
+    let body = match s {
+        "images" => image_grid(r)
+        "ai" => ""
+        _ => result_list(r)
+    }
+    fill(templates.RESULTS, [
+        ("escaped_q", html.escape_attr(r.query)), ("ai_html", ai), ("body_html", body), ("shield", html.escape_text(shield))
+        ("tab_all", active(s == "all")), ("tab_images", active(s == "images")), ("tab_local", active(s == "local")), ("tab_ai", active(s == "ai"))
+        ("main_class", if s == "images" { "layout images-mode" } else { "layout" })
+        ("total", if s == "images" { "${r.images.len()}" } else { "${r.response.total_hits}" })
+        ("secs", seconds(r.elapsed_ns)), ("local_doc_count", "$documents")
+    ])
+}
+
+/// Nanoseconds as seconds with four decimals.
+priv fn seconds(ns: u64) -> str {
+    let tenths = ns / 100000
+    let part = "${tenths % 10000}"
+    while part.len() < 4 { part = "0$part" }
+    "${tenths / 10000}.$part"
+}
+
+priv fn overview_box(o: opensearch.ai.Overview) -> str {
+    let cards = ""
+    for c in o.citations {
+        let host = host_of(c.url)
+        cards.push("<a class=\"cite-card\" href=\"${html.escape_attr(c.url)}\"><div class=\"cite-top\"><span class=\"favicon-sm\">${initial(host)}</span><span class=\"cite-domain\">${html.escape_text(host)}</span><span class=\"cite-num\">[${c.number}]</span></div><div class=\"cite-title\">${html.escape_text(c.title)}</div></a>")
+    }
+    "<section class=\"ai-box\"><div class=\"ai-head\"><svg class=\"ai-star\" viewBox=\"0 0 24 24\"><path d=\"M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z\"/></svg><span>AI Overview</span></div><p class=\"ai-text\">${html.escape_text(o.summary)}</p><div class=\"cite-row\">$cards</div></section>"
+}
+
+/// The first letter of a site, shown where the Rust version loaded the site's own icon. That told
+/// every site in the results about the search.
+priv fn initial(host: str) -> str { html.escape_text(std.text.upper(opensearch.index.first_chars(host, 1))) }
+
+priv fn image_grid(r: Results) -> str {
+    if r.images.is_empty() {
+        let why = if r.images_loaded { "Turn on Live Web Search, and turn off Offline Lock, to find images." } else { "Looking for images..." }
+        return "<div class=\"empty-box\"><p>No images available for <strong>${html.escape_text(r.query)}</strong>.</p><p class=\"muted\">$why</p></div>"
+    }
+    let cards = ""
+    for g in r.images {
+        let title = html.escape_attr(g.title)
+        let picture = if g.thumb.is_empty() { "<span class=\"muted\">$title</span>" } else { "<img src=\"${html.escape_attr(g.thumb)}\" alt=\"$title\" />" }
+        cards.push("<a class=\"img-card\" href=\"${html.escape_attr(g.source_url)}\"><div class=\"img-thumb-wrap\">$picture</div><div class=\"img-meta\"><div class=\"img-domain\">${html.escape_text(g.domain)}</div><div class=\"img-title\">$title</div></div></a>")
+    }
+    "<div class=\"img-grid\">$cards</div>"
+}
+
+priv fn result_list(r: Results) -> str {
+    let shown: Vec<u64> = []
+    for i in 0..r.response.results.len() {
+        if r.section != "local" || r.response.results[i].url.starts_with("file://") { shown.push(i) }
+    }
+    if shown.is_empty() {
+        return "<div class=\"empty-box\"><p>Your search - <strong>${html.escape_text(r.query)}</strong> - did not match any documents in this view.</p><p class=\"muted\">Check the toolbar for Tor or Offline notices, or index a local folder.</p></div>"
+    }
+    let pages = (shown.len() + PER_PAGE - 1) / PER_PAGE
+    let page = std.num.min<u64>(std.num.max<u64>(r.page, 1), pages)
+    let out = ""
+    for k in (page - 1) * PER_PAGE..std.num.min<u64>(page * PER_PAGE, shown.len()) {
+        let hit = r.response.results[shown[k]]
+        let host = host_of(hit.url)
+        out.push("<article class=\"result\"><div class=\"site-row\"><span class=\"favicon\">${initial(host)}</span><div class=\"site-meta\"><div class=\"site-name\">${html.escape_text(host)}</div><div class=\"site-url\">${html.escape_text(breadcrumb(hit.url))}</div></div></div><a class=\"res-title\" href=\"${html.escape_attr(hit.url)}\">${html.escape_text(hit.title)}</a><p class=\"res-snippet\">${opensearch.ranker.highlight(hit.snippet, r.response.terms)}</p></article>")
+    }
+    let more = r.section == "all" && r.more is .Some(_)
+    if pages > 1 || more { out.push(pager(page, pages, more)) }
+    out
+}
+
+priv fn pager(page: u64, pages: u64, more: bool) -> str {
+    let last = std.num.min<u64>(if more { pages + 1 } else { pages }, MAX_PAGE_LINKS)
+    last = std.num.max<u64>(last, page)
+    let os = ""
+    let numbers = ""
+    if page > 1 { numbers.push("<a class=\"pg-nav\" href=\"#\" data-send=\"prev_page\">&lsaquo; Previous</a>") }
+    for p in 1..last + 1 {
+        if p == page {
+            os.push("<span class=\"pg-o active\">o</span>")
+            numbers.push("<span class=\"pg-num active\">$p</span>")
+        } else {
+            os.push("<a class=\"pg-o\" href=\"#\" data-send=\"page:$p\">o</a>")
+            numbers.push("<a class=\"pg-num\" href=\"#\" data-send=\"page:$p\">$p</a>")
+        }
+    }
+    if page < pages || more { numbers.push("<a class=\"pg-nav\" href=\"#\" data-send=\"next_page\">Next &rsaquo;</a>") }
+    "<nav class=\"g-pager\" aria-label=\"Pagination\"><div class=\"pg-brand\"><span class=\"pg-lead\">OpenS</span>$os<span class=\"pg-tail\">rch</span></div><div class=\"pg-nums\">$numbers</div></nav>"
+}
+
+/// The site of `url` without `www.`, or `local`.
+pub fn host_of(url: str) -> str {
+    let u: Option<std.url.Url> = try std.url.parse(url)
+    let host = if u is .Some(x) { x.host } else { "" }
+    if host.is_empty() { return "local" }
+    if host.starts_with("www.") { std.text.concat("", host[4..host.len()]) } else { host }
+}
+
+priv fn breadcrumb(url: str) -> str {
+    let parsed: Option<std.url.Url> = try std.url.parse(url)
+    let .Some(u) = parsed else { return url.clone() }
+    let out = "${u.scheme}://${u.host}"
+    let steps: u64 = 0
+    for piece in std.text.split(u.path, "/") {
+        if piece.is_empty() { continue }
+        if steps == 2 { break }
+        out.push(" › $piece")
+        steps += 1
+    }
+    out
+}
+
+pub fn local_file_page(url: str, content: str) -> str {
+    fill(templates.LOCAL_FILE, [("url_esc", html.escape_text(url)), ("body_esc", html.escape_text(content))])
+}
+
+pub fn web_page(url: str, d: Document) -> str {
+    let out = ""
+    for b in d.blocks {
+        let inside = ""
+        for p in b.parts {
+            let text = html.escape_text(p.text)
+            if p.link is .Some(to) { inside.push("<a href=\"${html.escape_attr(to)}\">$text</a>") } else { inside.push(text) }
+        }
+        let tag = match b.kind { .Heading { level } => "h$level", .Paragraph => "p", .Item => "li", .Code => "pre" }
+        out.push("<$tag>$inside</$tag>")
+    }
+    fill(templates.WEB_PAGE, [("url_esc", html.escape_text(url)), ("title_esc", html.escape_text(d.title)), ("nodes_html", out)])
+}

@@ -1,0 +1,40 @@
+/// Search by meaning, and short cited answers, without sending anything to a server.
+namespace opensearch.ai
+
+pub const EMBED_DIM: u64 = 384
+
+/// Turns text into a unit vector by hashing its words, word pairs and three-letter runs into
+/// `EMBED_DIM` slots. Texts that share wording end up close together.
+pub fn embed(text: str) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(EMBED_DIM, 0.0)
+    let words = opensearch.index.tokenize(text)
+    for w in words {
+        add_feature(mut out, w, 1.0)
+        let ends = char_ends(w)
+        for i in 3..ends.len() { add_feature(mut out, w[ends[i - 3]..ends[i]], 0.4) }
+    }
+    for i in 1..words.len() { add_feature(mut out, "${words[i - 1]} ${words[i]}", 0.8) }
+
+    let sum: f32 = 0.0
+    for x in out { sum += x * x }
+    let norm = sum.sqrt()
+    if norm > 1.0e-8 {
+        for i in 0..out.len() { out[i] /= norm }
+    }
+    out
+}
+
+/// Byte offsets of the character boundaries of `w`, from 0 to its length.
+priv fn char_ends(w: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..w.len() + 1 {
+        if w.is_char_boundary(i) { out.push(i) }
+    }
+    out
+}
+
+priv fn add_feature(mut v: Vec<f32>, feature: str, weight: f32) {
+    let h = std.hash.blake3(feature)
+    let slot = std.bytes.load_u32_le(h, 0).to_u64() % EMBED_DIM
+    v[slot] += if h[4] & 1 == 0 { weight } else { -weight }
+}

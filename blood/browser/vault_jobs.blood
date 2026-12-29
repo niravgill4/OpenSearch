@@ -1,0 +1,143 @@
+namespace opensearch.browser
+
+@derive(Copy)
+enum VaultFailure { WrongKey, NoDeviceKey, Unreadable, Wiped }
+
+priv fn why(f: VaultFailure) -> str {
+    match f {
+        .WrongKey => "wrong passphrase, or a vault from another device."
+        .NoDeviceKey => "the device key could not be read or made."
+        .Unreadable => "the file is damaged or cannot be reached."
+        .Wiped => "everything was wiped meanwhile."
+    }
+}
+
+/// Opens the vault and loads its index, or creates it from the index in memory.
+priv fn unlock(session: std.sync.Shared<std.sync.Mutex<Session>>, passphrase: Vec<u8>, paths: Paths) -> str
+    needs { std.sys.Fs, std.sys.Random, std.sys.Process, opensearch.vault.KeyMemory }
+    fails { VaultFailure } {
+    if passphrase.is_empty() { fail VaultFailure.WrongKey }
+    let era = session.with_mutex { mut s => s.wipes }
+    let exists = std.sys.Fs.exists(paths.vault) catch { _ => fail VaultFailure.Unreadable }
+    let secret: Option<[u8; 32]> = try device_secret(paths, !exists)
+    let .Some(device) = secret else { fail VaultFailure.NoDeviceKey }
+    let text = if exists { load(session, passphrase, device, paths.vault, era)? } else {
+        opensearch.browser.create(session, passphrase, device, paths.vault)?
+    }
+    let kept = session.with_mutex { mut s =>
+        if s.wipes != era { false } else {
+            s.passphrase = passphrase.clone()
+            s.device = .Some(device)
+            s.vault_exists = true
+            s.unlocked = true
+            true
+        }
+    }
+    if !kept {
+        // The wipe may have looked before this made its files.
+        let _ = wipe_files(passphrase, paths)
+        fail VaultFailure.Wiped
+    }
+    text
+}
+
+priv fn load(session: std.sync.Shared<std.sync.Mutex<Session>>, passphrase: Vec<u8>, device: [u8; 32], path: str, era: u64) -> str needs { std.sys.Fs, std.sys.Random, opensearch.vault.KeyMemory } fails { VaultFailure } {
+    let v = opensearch.vault.Vault.open(path, passphrase, .Some(device)) catch {
+        opensearch.vault.VaultError.AuthenticationFailed => fail VaultFailure.WrongKey
+        _ => fail VaultFailure.Unreadable
+    }
+    defer v.close_quiet()
+    let got: Option<opensearch.index.InvertedIndex> = try opensearch.index.InvertedIndex.load_from_vault(v)
+    let .Some(x) = got else { return "Vault unlocked. It holds no index yet." }
+    session.with_mutex { mut s =>
+        // `unlock` reports the wipe.
+        if s.wipes != era { return "" }
+        s.index = x.clone()
+        s.vectors = opensearch.ai.Vectors.new(opensearch.ai.EMBED_DIM)
+        s.learn_from(0)
+        "Vault unlocked, ${s.index.docs.len()} documents loaded."
+    }
+}
+
+priv fn create(session: std.sync.Shared<std.sync.Mutex<Session>>, passphrase: Vec<u8>, device: [u8; 32], path: str) -> str needs { std.sys.Fs, std.sys.Random, opensearch.vault.KeyMemory } fails { VaultFailure } {
+    let v = opensearch.vault.Vault.create(path, passphrase, opensearch.vault.KdfParams.production(), .Some(device)) catch {
+        opensearch.vault.VaultError.AuthenticationFailed => fail VaultFailure.WrongKey
+        _ => fail VaultFailure.Unreadable
+    }
+    defer v.close_quiet()
+    let x = session.with_mutex { mut s => s.index.clone() }
+    x.save_to_vault(mut v) catch {
+        opensearch.vault.VaultError.AuthenticationFailed => fail VaultFailure.WrongKey
+        _ => fail VaultFailure.Unreadable
+    }
+    "Encrypted vault created with ${x.docs.len()} documents."
+}
+
+/// Writes the index into the unlocked vault and returns how many documents it holds.
+pub fn save(session: std.sync.Shared<std.sync.Mutex<Session>>) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Process, opensearch.vault.KeyMemory } fails { VaultFailure } {
+    let (path, pass, device, x) = session.with_mutex { mut s => (s.vault_path.clone(), s.passphrase.clone(), s.device, s.index.clone()) }
+    defer opensearch.vault.wipe(mut pass)
+    let v = opensearch.vault.Vault.open(path, pass, device) catch {
+        opensearch.vault.VaultError.AuthenticationFailed => fail VaultFailure.WrongKey
+        _ => fail VaultFailure.Unreadable
+    }
+    defer v.close_quiet()
+    x.save_to_vault(mut v) catch {
+        opensearch.vault.VaultError.AuthenticationFailed => fail VaultFailure.WrongKey
+        _ => fail VaultFailure.Unreadable
+    }
+    x.docs.len()
+}
+
+/// Overwrites the vault's keys if the passphrase opens it, removes both files either way, and
+/// returns the ones that are still there.
+priv fn wipe_files(passphrase: Vec<u8>, paths: Paths) -> Vec<str> needs { std.sys.Fs, std.sys.Random, std.sys.Process, opensearch.vault.KeyMemory } {
+    let device: Option<[u8; 32]> = try device_secret(paths, false)
+    if !passphrase.is_empty() { let _: Option<()> = try wipe_keys(paths.vault, passphrase, device) }
+    let left: Vec<str> = []
+    for path in [paths.vault.clone(), paths.device_key.clone()] {
+        let _ = try std.sys.Fs.remove(path)
+        let there = std.sys.Fs.exists(path) catch { _ => true }
+        if there { left.push(path.clone()) }
+    }
+    left
+}
+
+priv fn wipe_keys(path: str, passphrase: Vec<u8>, device: Option<[u8; 32]>) needs { std.sys.Fs, std.sys.Random, opensearch.vault.KeyMemory } fails { opensearch.vault.VaultError, std.sys.IoError } {
+    let v = opensearch.vault.Vault.open(path, passphrase, device)?
+    defer v.close_quiet()
+    v.panic_wipe()?
+}
+
+@derive(Copy)
+struct NoDeviceSecret {}
+
+/// The 32 bytes that bind the vault to this computer, made on first use if `make`. Windows seals
+/// them with DPAPI, which the Rust helper does; elsewhere they lie in a file only this user reads.
+priv fn device_secret(paths: Paths, make: bool) -> [u8; 32] needs { std.sys.Fs, std.sys.Random, std.sys.Process } fails { NoDeviceSecret } {
+    if std.os.target() is .Windows { return helper_secret(paths)? }
+    let found: Option<Vec<u8>> = try std.sys.Fs.read(paths.device_key)
+    if found is .Some(b) {
+        if b.len() != 32 { fail NoDeviceSecret {} }
+        return opensearch.vault.arr32(b)
+    }
+    if !make { fail NoDeviceSecret {} }
+    let fresh = std.sys.Random.bytes(32) catch { _ => fail NoDeviceSecret {} }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(paths.device_key), .ReadWriteCreateNew, 384) catch { _ => fail NoDeviceSecret {} }
+    defer std.sys.Fs.close(move fd) catch { _ => () }
+    std.sys.Fs.write_all(fd, fresh) catch { _ => fail NoDeviceSecret {} }
+    std.sys.Fs.sync(fd, .Stable) catch { _ => fail NoDeviceSecret {} }
+    opensearch.vault.arr32(fresh)
+}
+
+/// Asks the helper, which prints the secret as hex on a pipe only this process reads.
+priv fn helper_secret(paths: Paths) -> [u8; 32] needs { std.sys.Process } fails { NoDeviceSecret } {
+    let cmd = std.sys.command(paths.helper)
+    std.sys.arg(mut cmd, "device-secret")
+    std.sys.arg(mut cmd, paths.device_key)
+    let out = std.sys.Process.run_status(cmd) catch { _ => fail NoDeviceSecret {} }
+    let bytes = std.bytes.Bytes.new()
+    let _ = bytes.push_hex_decoded(std.text.trim(out.stdout)) catch { _ => fail NoDeviceSecret {} }
+    if bytes.len() != 32 { fail NoDeviceSecret {} }
+    opensearch.vault.arr32(bytes.view_of())
+}

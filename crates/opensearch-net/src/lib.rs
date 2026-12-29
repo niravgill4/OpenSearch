@@ -25,5 +25,5 @@ pub use mixnet_transport::{
 };
 pub use oblivious::{ObliviousStateShare, SessionRoutingState, SplitStateCoordinator};
 pub use pir_transport::{PirHttpClient, PirHttpServer};
-pub use proxy::ShieldedSocksProxy;
-pub use tor::{EmbeddedTorProxy, TorStatus};
+pub use proxy::{is_public_address, ShieldedSocksProxy};
+pub use tor::{EmbeddedTorProxy, IsolatedListener, TorStatus};

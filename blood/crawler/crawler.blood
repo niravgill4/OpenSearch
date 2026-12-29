@@ -1,0 +1,108 @@
+namespace opensearch.crawler
+
+pub struct Fetched {
+    pub status: u16
+    pub content_type: Option<str>
+    pub body: str
+}
+
+/// The page could not be fetched. The crawl goes on without it.
+@derive(Copy, Eq, Show)
+pub struct FetchFailed {}
+
+/// How the crawler reaches the web. The browser provides the same shielded path its tabs use, so
+/// a crawl never leaks what a tab would hide.
+pub service PageFetcher {
+    fn fetch(url: str) -> Fetched fails { FetchFailed }
+}
+
+pub struct CrawlConfig {
+    pub max_pages: u64 = 100
+    pub max_depth: u32 = 3
+    /// Pause between two requests to one host, unless its `robots.txt` asks for a longer one.
+    pub delay_ms: u64 = 250
+    pub respect_robots: bool = true
+}
+
+pub struct CrawlReport {
+    /// The pages found, to hand to [[opensearch.index.InvertedIndex.add_document]].
+    pub pages: Vec<opensearch.index.DocumentInput>
+    /// Links between `pages`, by position.
+    pub edges: Vec<(u32, u32)>
+}
+
+/// Follows links from `seeds`, breadth first per host, and collects the HTML pages it finds. It
+/// touches no index, so a slow crawl holds nothing up.
+pub fn crawl(seeds: Vec<str>, config: CrawlConfig, mut dedup: Dedup) -> CrawlReport
+    needs { PageFetcher, std.sys.Clock, std.sys.Random }
+    fails { std.sys.IoError } {
+    let frontier = Frontier.new(config.max_depth)?
+    for s in seeds { let _ = frontier.push(s, 0) }
+    let robots: std.SecureMap<str, Robots> = std.SecureMap.new()?
+    let ids: std.SecureMap<str, u32> = std.SecureMap.new()?
+    let links: Vec<(u32, str)> = []
+    let pages: Vec<opensearch.index.DocumentInput> = []
+
+    while pages.len() < config.max_pages && !frontier.is_empty() {
+        let .Some(task) = frontier.pop(std.sys.Clock.now()) else {
+            std.sys.Clock.sleep(std.time.millis(10))
+            continue
+        }
+        let delay = config.delay_ms
+        if config.respect_robots {
+            let rules = robots_for(task, mut robots)
+            if rules.crawl_delay_ms is .Some(ms) { delay = std.num.max<u64>(delay, ms) }
+            if !rules.allows(path_of(task.url)) { continue }
+        }
+        let got: Option<Fetched> = try PageFetcher.fetch(task.url)
+        frontier.pause(task.host, std.sys.Clock.now() + delay * 1000000)
+        let .Some(reply) = got else { continue }
+        if !is_page(reply) { continue }
+        let page = read_page(task.url, reply.body)
+        if page.body.is_empty() || dedup.seen(page.body) { continue }
+
+        let id = pages.len().to_u32()
+        pages.push(opensearch.index.DocumentInput {
+            url: task.url.clone(),
+            domain: task.host,
+            title: if page.title.is_empty() { task.url.clone() } else { page.title },
+            headings: page.headings,
+            body: page.body,
+            timestamp_unix: (std.sys.Clock.wall().ns / 1000000000).to_u64(),
+        })
+        ids.insert(task.url.clone(), id)
+        for l in page.links {
+            links.push((id, l.url.clone()))
+            let _ = frontier.push(l.url, task.depth + 1)
+        }
+    }
+
+    let edges: Vec<(u32, u32)> = []
+    for l in links {
+        if ids.get_cloned_str(l.1) is .Some(to) { edges.push((l.0, to)) }
+    }
+    CrawlReport { pages, edges }
+}
+
+priv fn is_page(r: Fetched) -> bool {
+    if r.status < 200 || r.status > 299 { return false }
+    if r.content_type is .Some(t) { std.text.lower(t).contains("text/html") } else { true }
+}
+
+priv fn path_of(url: str) -> str {
+    let u: Option<std.url.Url> = try std.url.parse(url)
+    if u is .Some(x) { x.path } else { "/" }
+}
+
+/// The rules for the task's host, fetched once. A site without readable rules allows everything.
+priv fn robots_for(task: Task, mut known: std.SecureMap<str, Robots>) -> Robots needs { PageFetcher } {
+    if known.get_cloned_str(task.host) is .Some(r) { return r }
+    let rules = Robots {}
+    let u: Option<std.url.Url> = try std.url.resolve(task.url, "/robots.txt")
+    if u is .Some(at) {
+        let got: Option<Fetched> = try PageFetcher.fetch(at.text)
+        if got is .Some(r) && r.status >= 200 && r.status <= 299 { rules = Robots.parse(r.body) }
+    }
+    known.insert(task.host.clone(), rules.clone())
+    rules
+}

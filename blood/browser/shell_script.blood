@@ -1,0 +1,228 @@
+/// The window's own page: tab strip, toolbar and status bar around a frame that shows the open
+/// page. This is the only script in the browser. The frame's documents hold none, so this script
+/// reads their `data-` attributes and sends the commands itself.
+namespace opensearch.browser
+
+const SHELL_HTML: str = r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenSearch</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/shell.css">
+</head>
+<body>
+<div id="tabs" role="tablist" aria-label="Tabs"></div>
+<div id="toolbar">
+  <button class="icon" data-send="back" id="back" title="Back" aria-label="Back"><svg viewBox="0 0 16 16"><path d="M13 8H3M7 4L3 8l4 4"/></svg></button>
+  <button class="icon" data-send="forward" id="forward" title="Forward" aria-label="Forward"><svg viewBox="0 0 16 16"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+  <button class="icon" data-send="reload" title="Reload" aria-label="Reload"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2v3h-3"/></svg></button>
+  <button class="icon" data-send="home" title="Home" aria-label="Home"><svg viewBox="0 0 16 16"><path d="M2 8l6-5.5L14 8M4 6.5V13h8V6.5"/></svg></button>
+  <form id="omnibox">
+    <span id="badge"></span>
+    <input id="address" autocomplete="off" spellcheck="false" aria-label="Address and search" placeholder="Search locally, search the web, or enter URL">
+  </form>
+  <button id="privacy" title="Connection and web search settings" aria-expanded="false">Privacy</button>
+  <button data-send="open_index" title="Open Local &amp; Web Index Library">Index</button>
+  <button data-send="open_vault" id="vault" title="Open OS-Cascade Encrypted Vault">Vault</button>
+  <button data-send="open_welcome" class="quiet" title="Open the OpenSearch Beta Tour &amp; Plain-English Guide">Guide</button>
+</div>
+<div id="privacy-row" hidden>
+  <button data-send="set_mode:direct" id="mode-direct">Direct Shielded</button>
+  <button data-send="set_mode:tor" id="mode-tor">Tor</button>
+  <button data-send="set_mode:offline" id="mode-offline">Offline Lock</button>
+  <label><input type="checkbox" id="web"> Live Web Search</label>
+</div>
+<div id="error" role="alert" hidden><span></span><button data-send="dismiss">Dismiss</button></div>
+<iframe id="page" title="Page" sandbox="allow-same-origin allow-forms"></iframe>
+<div id="status"><span id="status-left"></span><span id="status-right"></span></div>
+<script src="/shell.js"></script>
+</body>
+</html>
+"##
+
+const SHELL_CSS: str = r##"* { box-sizing: border-box; margin: 0; padding: 0; }
+:root { --strip: #0d0f14; --bar: #14171e; --field: #0a0c10; --line: #262b36; --hover: #1e232d; --text: #e8eaed; --muted: #9aa0a6; --blue: #8ab4f8; --green: #34d399; --amber: #fbbf24; --red: #f28b82; }
+html, body { height: 100%; }
+body { display: flex; flex-direction: column; background: var(--strip); color: var(--text); font: 12px 'Segoe UI', system-ui, -apple-system, sans-serif; overflow: hidden; }
+[hidden] { display: none !important; }
+button { background: #14171f; border: 1px solid var(--line); border-radius: 8px; color: var(--text); font: inherit; padding: 5px 11px; cursor: pointer; white-space: nowrap; }
+button:hover { background: var(--hover); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+button:disabled { opacity: 0.35; cursor: default; }
+button.on { color: var(--amber); border-color: var(--amber); }
+.quiet { color: var(--muted); }
+#tabs { display: flex; gap: 7px; padding: 6px 10px; overflow-x: auto; }
+.tab { display: flex; align-items: center; gap: 7px; padding: 0 10px; border: 1px solid transparent; border-radius: 8px; }
+.tab.active { background: var(--bar); border-color: var(--line); }
+.tab button { background: none; border: none; padding: 6px 0; font-size: 12.5px; color: var(--muted); max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.tab.active button { color: var(--text); }
+.tab i { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+.tab.tor i { background: var(--amber); }
+#tabs > button { background: none; border: none; color: var(--muted); }
+#tabs > .add-tor { color: var(--amber); }
+#toolbar, #privacy-row, #error { display: flex; align-items: center; gap: 7px; padding: 6px 10px; background: var(--bar); }
+#toolbar { border-top: 1px solid var(--line); }
+#privacy-row label { display: flex; align-items: center; gap: 6px; margin-left: 8px; }
+.icon { padding: 5px; border-color: transparent; background: none; line-height: 0; }
+.icon svg { width: 16px; height: 16px; fill: none; stroke: var(--text); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#omnibox { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 160px; background: var(--field); border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; }
+#omnibox:focus-within { border-color: var(--blue); }
+#omnibox input { flex: 1; min-width: 0; height: 28px; background: none; border: none; outline: none; color: var(--text); font: 13px inherit; font-family: inherit; }
+#badge { font-size: 11.5px; color: var(--green); }
+#badge.amber { color: var(--amber); }
+#vault.open { color: var(--green); }
+#error { color: var(--red); }
+#error span { flex: 1; overflow-wrap: anywhere; }
+#page { flex: 1; width: 100%; border: none; border-top: 1px solid var(--line); background: #141416; min-height: 0; }
+#status { display: flex; justify-content: space-between; gap: 16px; padding: 5px 14px; font-size: 11.5px; color: var(--muted); }
+#status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+"##
+
+const SHELL_JS: str = r##"'use strict';
+const $ = id => document.getElementById(id);
+const frame = $('page');
+let state = null;
+let shown = 0;
+let shownUrl = '';
+let scroll = 0;
+let timer = 0;
+
+async function call(path, body) {
+  const options = body === undefined ? {} : { method: 'POST', body, headers: { 'X-OpenSearch': '1' } };
+  try {
+    const reply = await fetch(path, options);
+    if (!reply.ok) throw new Error(String(reply.status));
+    show(await reply.json());
+  } catch (e) {
+    clearTimeout(timer);
+    $('error').hidden = false;
+    $('error').firstElementChild.textContent = 'OpenSearch has stopped. Start it again and close this window.';
+  }
+}
+const send = command => call('/do', command);
+
+function show(next) {
+  const urlChanged = !state || next.url !== state.url || next.active !== state.active;
+  state = next;
+  drawTabs();
+  $('back').disabled = !state.can_back;
+  $('forward').disabled = !state.can_forward;
+  if (urlChanged || document.activeElement !== $('address')) $('address').value = state.address;
+  $('badge').textContent = state.offline ? 'Offline' : state.tor ? 'Tor' : 'Shielded';
+  $('badge').className = state.offline || state.tor ? 'amber' : '';
+  $('vault').className = state.unlocked ? 'open' : '';
+  $('mode-direct').className = !state.offline && !state.tor_default ? 'on' : '';
+  $('mode-tor').className = !state.offline && state.tor_default ? 'on' : '';
+  $('mode-offline').className = state.offline ? 'on' : '';
+  $('web').checked = state.web_search;
+  $('error').hidden = !state.error;
+  $('error').firstElementChild.textContent = state.error;
+  $('status-left').textContent = [state.busy ? 'Working...' : state.status, 'Tor: ' + state.tor_status, state.tabs.length + (state.tabs.length === 1 ? ' tab' : ' tabs')].join('  |  ');
+  $('status-right').textContent = state.documents + ' local docs' + (state.offline ? '  |  0 External Network' : '');
+  document.title = state.tabs[state.active].title + ' - OpenSearch';
+  if (state.revision !== shown) {
+    scroll = state.url === shownUrl && frame.contentDocument ? frame.contentDocument.documentElement.scrollTop : 0;
+    shown = state.revision;
+    shownUrl = state.url;
+    frame.contentWindow.location.replace('/view?r=' + shown);
+  }
+  clearTimeout(timer);
+  // Tor can also drop out later, so its status is followed for as long as it runs.
+  if (state.busy) timer = setTimeout(() => call('/state'), 300);
+  else if (!/^(Standby|Unavailable)/.test(state.tor_status)) timer = setTimeout(() => call('/state'), 1000);
+}
+
+function drawTabs() {
+  const parts = state.tabs.map((tab, i) => {
+    const box = document.createElement('div');
+    box.className = 'tab' + (i === state.active ? ' active' : '') + (tab.tor ? ' tor' : '');
+    box.append(document.createElement('i'), button(tab.title, 'switch_tab:' + tab.id, 'Tab: ' + tab.title));
+    box.children[1].setAttribute('role', 'tab');
+    box.children[1].setAttribute('aria-selected', i === state.active);
+    if (state.tabs.length > 1) box.append(button('\u00d7', 'close_tab:' + tab.id, 'Close ' + tab.title));
+    return box;
+  });
+  const add = button('+', 'new_tab', 'New Tab');
+  const addTor = button('+ Tor', 'new_tor_tab', 'New Tor-Isolated Tab');
+  addTor.className = 'add-tor';
+  $('tabs').replaceChildren(...parts, add, addTor);
+}
+
+function button(text, command, label) {
+  const b = document.createElement('button');
+  b.textContent = text;
+  b.dataset.send = command;
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  return b;
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-send]');
+  if (b) send(b.dataset.send);
+});
+$('omnibox').addEventListener('submit', e => { e.preventDefault(); $('address').blur(); send('submit:' + $('address').value); });
+$('web').addEventListener('change', e => send('set_web_search:' + (e.target.checked ? 'on' : 'off')));
+$('privacy').addEventListener('click', () => {
+  const row = $('privacy-row');
+  row.hidden = !row.hidden;
+  $('privacy').setAttribute('aria-expanded', String(!row.hidden));
+});
+
+frame.addEventListener('load', () => {
+  const page = frame.contentDocument;
+  if (!page || !state) return;
+  page.documentElement.scrollTop = scroll;
+  // A web page may lead only to other web pages: its attributes are never read as commands.
+  const external = state.external;
+  page.addEventListener('click', e => {
+    const link = e.target.closest('a');
+    const act = external ? null : e.target.closest('[data-send], [data-reveal], [data-clear]');
+    if (link || act) e.preventDefault();
+    if (act && act.dataset.send) {
+      if (!act.dataset.confirm || confirm(act.dataset.confirm)) send(act.dataset.send);
+    } else if (act && act.dataset.reveal) {
+      const field = page.getElementById(act.dataset.reveal);
+      const hidden = field.type === 'password';
+      field.type = hidden ? 'text' : 'password';
+      act.textContent = hidden ? 'Hide' : 'Show';
+    } else if (act && act.dataset.clear) {
+      const field = page.getElementById(act.dataset.clear);
+      field.value = '';
+      field.focus();
+      complete(page, field);
+    } else if (link) {
+      send((external ? 'link:' : 'nav:') + link.getAttribute('href'));
+    }
+  });
+  page.addEventListener('auxclick', e => { if (e.target.closest('a')) e.preventDefault(); });
+  if (external) return;
+  page.addEventListener('submit', e => {
+    e.preventDefault();
+    const field = e.target.querySelector('input');
+    if (e.target.dataset.form && field.value.trim()) send(e.target.dataset.form + field.value);
+  });
+  const box = page.querySelector('[data-terms]');
+  if (box) box.addEventListener('input', () => complete(page, box));
+  const first = page.querySelector('[data-focus]');
+  if (first && document.activeElement !== $('address')) { frame.focus(); first.focus(); }
+});
+
+function complete(page, field) {
+  const typed = field.value.trim().toLowerCase();
+  const list = page.getElementById('ac');
+  const found = typed ? field.dataset.terms.split(' ').filter(t => t.startsWith(typed)).slice(0, 6) : [];
+  page.getElementById('clr').style.display = typed ? 'block' : 'none';
+  page.getElementById('wrap').classList.toggle('has-ac', found.length > 0);
+  list.replaceChildren(...found.map(term => {
+    const item = page.createElement('div');
+    item.className = 'ac-item';
+    item.dataset.send = 'search:' + term;
+    item.textContent = term;
+    return item;
+  }));
+}
+
+call('/state');
+"##

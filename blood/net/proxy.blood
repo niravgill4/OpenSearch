@@ -1,0 +1,81 @@
+/// The loopback SOCKS5 proxy that the page engine sends every direct connection through.
+namespace opensearch.net.proxy
+
+/// Two of these wait on each other's sockets for as long as a page keeps a connection open.
+const DEFAULT_WORKERS: u64 = 128
+const CONNECT_TIMEOUT: std.os.Timespec = std.os.Timespec { sec: 2, nsec: 500000000 }
+
+pub struct ProxyConfig {
+    pub workers: u64 = DEFAULT_WORKERS
+    /// Lets pages reach this computer and the local network. Off, a public site cannot probe them,
+    /// not even through a name that resolves to a private address.
+    pub allow_local: bool = false
+}
+
+/// Serves connections on `listener` until the task scope around it is cancelled. `offline` refuses
+/// every new connection while it is set.
+pub fn serve(listener: std.os.Fd, blocker: opensearch.net.TrackerBlocker, offline: std.sync.Atomic<bool>, config: ProxyConfig)
+    needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks, http.HostLookup } {
+    each_connection(listener, config.workers) { client =>
+        let _ = try handle(client, blocker, offline, config)
+    }
+}
+
+/// Accepts on `workers` tasks and passes each connection to `handle`, closing it afterwards.
+pub fn each_connection(listener: std.os.Fd, workers: u64, handle: |std.os.Fd| -> ()) needs { std.sys.Net, std.tasks.Tasks } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..workers {
+            tasks.push_linear(fork { accept_loop(listener, handle) })
+        }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks) { move t => t.join_ok() }
+    }
+}
+
+priv fn accept_loop(listener: std.os.Fd, handle: |std.os.Fd| -> ()) needs { std.sys.Net, std.tasks.Tasks } {
+    while true {
+        let got: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept(listener)
+        match got {
+            .Ok { value: client } => {
+                handle(client)
+                std.sys.Net.close_quiet(move client)
+            }
+            // The client left early or the descriptor table is full, and both pass. When the scope
+            // was cancelled the sleep ends at once.
+            .Err { .. } => std.tasks.sleep(std.time.millis(20)) catch { _ => return }
+        }
+    }
+}
+
+priv fn handle(client: std.os.Fd, blocker: opensearch.net.TrackerBlocker, offline: std.sync.Atomic<bool>, config: ProxyConfig)
+    needs { std.sys.Net, std.sys.Poll, http.HostLookup }
+    fails { std.sys.IoError } {
+    let .Some(want) = opensearch.net.socks.read_connect(client)? else { return }
+    if offline.load(.Relaxed) || blocker.blocks_host(want.host) {
+        opensearch.net.socks.reply(client, opensearch.net.socks.REFUSED)?
+        return
+    }
+    let name = if std.text.lower(want.host) == "localhost" { "127.0.0.1" } else { want.host }
+    let found: Option<Vec<str>> = try http.HostLookup.resolve(name)
+    for address in found ?? [] {
+        if !config.allow_local && http.is_private(address) {
+            opensearch.net.socks.reply(client, opensearch.net.socks.REFUSED)?
+            return
+        }
+    }
+    for address in found ?? [] {
+        let target: Option<std.sys.SocketAddr> = try std.sys.SocketAddr.parse_ip(address, want.port)
+        let .Some(to) = target else { continue }
+        let dialed: Option<std.os.Fd> = try std.sys.Net.connect(to, .Some(CONNECT_TIMEOUT))
+        match dialed {
+            .Some(remote) => {
+                defer std.sys.Net.close_quiet(move remote)
+                opensearch.net.socks.reply(client, opensearch.net.socks.GRANTED)?
+                opensearch.net.stream.tunnel(client, remote)?
+                return
+            }
+            .None => {}
+        }
+    }
+    opensearch.net.socks.reply(client, opensearch.net.socks.UNREACHABLE)?
+}

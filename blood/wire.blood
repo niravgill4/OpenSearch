@@ -1,0 +1,83 @@
+/// The byte layout Rust's `bincode` 1.3 gives its default types: fixed-width little-endian
+/// numbers, and a `u64` length before every string and list. Files and pipe messages stay
+/// interchangeable with the Rust version because both sides use it.
+namespace opensearch.wire
+
+/// The bytes ended early, a length was impossible, or text was not UTF-8.
+@derive(Copy, Eq, Show)
+pub struct BadWire { pub at: u64 }
+
+pub fn put_str(mut out: std.bytes.Bytes, s: str) { put_bytes(mut out, s) }
+
+pub fn put_bytes(mut out: std.bytes.Bytes, b: [u8]) {
+    out.push_u64_le(b.len)
+    out.push_bytes(b)
+}
+
+pub fn put_f32(mut out: std.bytes.Bytes, x: f32) { out.push_u32_le(x.to_bits()) }
+
+/// A cursor over untrusted bytes. Every read checks the bounds.
+pub struct Reader { pub at: u64 }
+
+pub fn Reader.new() -> Reader { Reader { at: 0 } }
+
+priv fn Reader.need(r: Reader, b: [u8], n: u64) fails { BadWire } {
+    if r.at > b.len || b.len - r.at < n { fail BadWire { at: r.at } }
+}
+
+pub fn Reader.take_u8(mut r: Reader, b: [u8]) -> u8 fails { BadWire } {
+    r.need(b, 1)?
+    let x = b[r.at]
+    r.at += 1
+    x
+}
+
+pub fn Reader.take_u16(mut r: Reader, b: [u8]) -> u16 fails { BadWire } {
+    r.need(b, 2)?
+    let x = b[r.at].to_u16() | (b[r.at + 1].to_u16() << 8)
+    r.at += 2
+    x
+}
+
+pub fn Reader.take_u32(mut r: Reader, b: [u8]) -> u32 fails { BadWire } {
+    r.need(b, 4)?
+    let x = std.bytes.load_u32_le(b, r.at)
+    r.at += 4
+    x
+}
+
+pub fn Reader.take_u64(mut r: Reader, b: [u8]) -> u64 fails { BadWire } {
+    r.need(b, 8)?
+    let x = std.bytes.load_u64_le(b, r.at)
+    r.at += 8
+    x
+}
+
+pub fn Reader.take_f32(mut r: Reader, b: [u8]) -> f32 fails { BadWire } { std.f32.from_bits(r.take_u32(b)?) }
+
+/// A list length. `least` is the smallest size of one item, so a corrupt count cannot ask for
+/// more items than the remaining bytes could hold.
+pub fn Reader.take_len(mut r: Reader, b: [u8], least: u64) -> u64 fails { BadWire } requires least > 0 {
+    let n = r.take_u64(b)?
+    if n > (b.len - r.at) / least { fail BadWire { at: r.at } }
+    n
+}
+
+pub fn Reader.take_bytes(mut r: Reader, b: [u8]) -> [u8] from { b } fails { BadWire } {
+    let n = r.take_len(b, 1)?
+    let from = r.at
+    r.at += n
+    b[from..from + n]
+}
+
+pub fn Reader.take_str(mut r: Reader, b: [u8]) -> str fails { BadWire } {
+    let raw = r.take_bytes(b)?
+    std.bytes.to_str(raw) catch { _ => fail BadWire { at: r.at } }
+}
+
+/// An owned copy of `b`.
+pub fn copy(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(b.len, 0)
+    let _ = std.slice.copy_bytes(mut out, b)
+    out
+}

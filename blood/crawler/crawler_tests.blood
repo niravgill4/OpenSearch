@@ -1,0 +1,124 @@
+namespace opensearch.crawler
+
+/// A site held in memory, so no test touches the network.
+priv layer FakeSite: PageFetcher {
+    fn fetch(url: str) -> Fetched fails { FetchFailed } {
+        let html = "text/html; charset=utf-8"
+        match url {
+            "https://opensearch.local/robots.txt" => Fetched { status: 200, content_type: .Some("text/plain"), body: "User-agent: *\nDisallow: /secret\n" }
+            "https://opensearch.local/" => Fetched { status: 200, content_type: .Some(html), body: "<title>Root</title><p>Welcome to local crawler root page.</p><a href=\"/page2\">Page 2</a><a href=\"/secret\">Secret</a><a href=\"/gone\">Gone</a>" }
+            "https://opensearch.local/page2" => Fetched { status: 200, content_type: .Some(html), body: "<title>Page Two</title><p>Fast search engine indexing.</p>" }
+            "https://opensearch.local/secret" => Fetched { status: 200, content_type: .Some(html), body: "<title>Secret</title><p>Disallowed by robots.txt.</p>" }
+            _ => fail FetchFailed {}
+        }
+    }
+}
+
+priv fn describe(links: Vec<Link>) -> str {
+    let out = ""
+    for i in 0..links.len() {
+        if i > 0 { out.push(" | ") }
+        out.push("${links[i].url} [${links[i].text}]")
+    }
+    out
+}
+
+test "addresses, fingerprints and pages read as the Rust version reads them" {
+    provide { std.sys.Host } {
+        let wrong: Vec<str> = []
+        let checked: u64 = 0
+        for line in std.text.lines(std.sys.Fs.read_text("interop/fixtures/rust_crawl.txt")?) {
+            let c = std.text.split(line, "\t")
+            let got = ""
+            match c[0] {
+                "url" => { got = "${canonical_url(c[1]).unwrap_or("")}" }
+                "simhash" => {
+                    let hex: Vec<u8> = []
+                    let h = simhash(c[1])
+                    for i in 0..8 { hex.push((h >> (56 - i * 8)).to_u8()) }
+                    got = std.enc.hex_str(hex)
+                }
+                _ => {
+                    let p = read_page("https://base.example/dir/index.html", c[1])
+                    got = "${p.title}\t${p.headings}\t${p.body}\t${describe(p.links)}"
+                }
+            }
+            if "${c[0]}\t${c[1]}\t$got" != line { wrong.push("$line\n  got $got") }
+            checked += 1
+        }
+        assert wrong == []
+        assert checked == 18
+    }
+}
+
+test "hostile markup gives a tree, not a trap" {
+    for text in ["", "<", "</", "<!", "<!--", "<a", "<a href", "<a href=", "<a href='", "<script>", "<script></scrip", "<<<<<script>alert(1)</script><h1><div><p>nested", "<a>".repeat(500), "<div>".repeat(5000), "</table></td></p>", "<table><td><table><tr></table></td>", "<title>x", "ż<ż>ż</ż>", "<svg/><math/><p/>", "<br/></br>"] {
+        let dom = opensearch.markup.parse(text)
+        for i in 0..dom.nodes.len() { assert dom.nodes[i].end > i && dom.nodes[i].end <= dom.nodes.len() }
+        assert !dom.text(0).contains("alert(1)")
+    }
+}
+
+test "robots rules prefer the longest match and share groups" {
+    let r = Robots.parse("User-agent: *\nDisallow: /private/\nAllow: /private/public.html\nCrawl-delay: 1.5\n")
+    assert !r.allows("/private/secret.html")
+    assert r.allows("/private/public.html")
+    assert r.allows("/index.html")
+    assert r.crawl_delay_ms == .Some(1500)
+    assert !Robots.parse("User-agent: *\nUser-agent: other\nDisallow: /x").allows("/x")
+    assert Robots.parse("User-agent: other\nDisallow: /x").allows("/x")
+}
+
+test "near copies are skipped" {
+    let d = Dedup.new(4)
+    assert !d.seen("Rust is a systems programming language focused on safety, speed, and concurrency.")
+    assert d.seen("Rust is a systems programming language focused on safety, speed, and concurrency!")
+    assert !d.seen("Python and JavaScript are dynamic languages commonly used for web scripting.")
+}
+
+test "a host waits its turn even when its queue runs dry" {
+    provide { std.sys.Host } {
+        let f = Frontier.new(3)?
+        assert f.push("https://a.example/1", 0)
+        assert !f.push("https://a.example/1#again", 0)
+        assert !f.push("https://a.example/deep", 4)
+        assert f.pop(0) is .Some(_)
+        f.pause("a.example", 100)
+        assert f.push("https://a.example/2", 1)
+        assert f.pop(99) is .None
+        assert f.pop(100) is .Some(_)
+        assert f.is_empty()
+    }
+}
+
+test "a crawl follows links, obeys robots.txt and records the link graph" {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, FakeSite } {
+        let x = opensearch.index.InvertedIndex.new()?
+        let d = Dedup.new(3)
+        let r = crawl(["https://opensearch.local/"], CrawlConfig { max_pages: 10, max_depth: 2 }, mut d)?
+        assert r.pages.len() == 2
+        for p in r.pages { let _ = x.add_document(p.clone()) }
+        assert r.edges == [(0, 1)]
+        x.set_pageranks(opensearch.ranker.LinkGraph.from_edges(2, r.edges).pagerank(0.85, 10))
+        let found = opensearch.ranker.search(x, "search engine", 5)
+        assert found.total_hits == 1
+        assert found.results[0].title == "Page Two"
+        assert opensearch.ranker.search(x, "disallowed", 5).total_hits == 0
+        // Two pages from one host are at least one pause apart.
+        assert std.sys.Clock.now() >= 250000000
+    }
+}
+
+test "local files are indexed once" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("ingest")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(std.path.join(dir.path(), "notes.md"), "# Local Knowledge\nPost-quantum XChaCha20-Poly1305 vault notes.")?
+        std.sys.write_text(std.path.join(dir.path(), "copy.txt"), "# Local Knowledge\nPost-quantum XChaCha20-Poly1305 vault notes.")?
+        std.sys.write_text(std.path.join(dir.path(), "skip.bin"), "vault")?
+        let x = opensearch.index.InvertedIndex.new()?
+        let d = Dedup.new(3)
+        assert index_folder(dir.path(), mut x, mut d)? == 1
+        assert opensearch.ranker.search(x, "xchacha20 vault", 5).total_hits == 1
+    }
+}

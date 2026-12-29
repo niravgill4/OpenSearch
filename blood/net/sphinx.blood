@@ -1,0 +1,158 @@
+/// Fixed-size onion packets. Each relay removes one layer, sealed to it with the hybrid
+/// post-quantum KEM, and learns only the next relay. Real and cover packets look the same.
+/// Byte-compatible with the Rust `mixnet` module.
+namespace opensearch.net.sphinx
+
+pub const PACKET_LEN: u64 = 8192
+const HEADER_LEN: u64 = opensearch.vault.HYBRID_CT_LEN + 24 + 2
+const TAG_LEN: u64 = opensearch.vault.xchacha.TAG_LEN
+const NODE_ID_LEN: u64 = 16
+
+@derive(Eq, Show)
+pub enum SphinxError {
+    EmptyRoute
+    TooLarge
+    /// Not a packet for this relay, or altered on the way.
+    Corrupt
+    NoEntropy
+}
+
+/// A relay as clients see it.
+pub struct Hop {
+    pub id: [u8; 16]
+    pub public: Vec<u8>
+}
+
+pub enum Peeled {
+    Forward { next: [u8; 16], packet: Vec<u8> }
+    Final { cover: bool, payload: Vec<u8> }
+}
+
+/// Seals `payload` for the last relay of `route`, then wraps it once per relay before it.
+pub fn build(route: Vec<Hop>, payload: [u8], cover: bool) -> Vec<u8> needs { std.sys.Random } fails { SphinxError } {
+    if route.is_empty() { fail SphinxError.EmptyRoute }
+    let plain: Vec<u8> = [0, if cover { 1 } else { 0 }]
+    append(mut plain, payload)
+    let i = route.len() - 1
+    let layer = wrap(route[i].public, plain)?
+    opensearch.vault.wipe(mut plain)
+    while i > 0 {
+        let outer: Vec<u8> = [1]
+        append(mut outer, route[i].id)
+        append(mut outer, layer)
+        i -= 1
+        layer = wrap(route[i].public, outer)?
+    }
+    pad(layer)?
+}
+
+/// Removes this relay's layer.
+pub fn peel(kp: opensearch.vault.HybridKeypair, packet: [u8]) -> Peeled needs { std.sys.Random } fails { SphinxError } {
+    if packet.len != PACKET_LEN { fail SphinxError.Corrupt }
+    let ct = opensearch.vault.HYBRID_CT_LEN
+    let shared = kp.decapsulate(packet[0..ct]) catch { _ => fail SphinxError.Corrupt }
+    defer std.mem.volatile_zero(mut shared)
+    let nonce = packet[ct..ct + 24]
+    let mask = length_mask(shared, nonce)
+    let len = ((packet[ct + 24] ^ mask[0]).to_u64() << 8) | (packet[ct + 25] ^ mask[1]).to_u64()
+    if len < TAG_LEN + 1 || HEADER_LEN + len > PACKET_LEN { fail SphinxError.Corrupt }
+    let key = layer_key(shared)
+    defer std.mem.volatile_zero(mut key)
+    let plain: Vec<u8> = Vec.filled(len - TAG_LEN, 0)
+    defer opensearch.vault.wipe(mut plain)
+    opensearch.vault.xchacha.open_into(key, nonce, aad(packet[ct + 24..HEADER_LEN], nonce), packet[HEADER_LEN..HEADER_LEN + len], mut plain) catch { _ => fail SphinxError.Corrupt }
+    let p = plain.view_of()
+    if p[0] == 1 && p.len >= 1 + NODE_ID_LEN {
+        let next: [u8; 16] = [0; 16]
+        let _ = std.slice.copy_bytes(mut next, p[1..17])
+        return .Forward { next, packet: pad(p[17..p.len])? }
+    }
+    if p[0] == 0 && p.len >= 2 {
+        return .Final { cover: p[1] != 0, payload: opensearch.wire.copy(p[2..p.len]) }
+    }
+    fail SphinxError.Corrupt
+}
+
+/// One packet per tick, whether or not there is anything to send, so an observer cannot tell
+/// when the user is active.
+pub struct CoverScheduler {
+    pub interval_ms: u64
+    pub real_sent: u64
+    pub cover_sent: u64
+    priv queue: Vec<Vec<u8>>
+}
+
+pub fn CoverScheduler.new(interval_ms: u64) -> CoverScheduler {
+    CoverScheduler { interval_ms: std.num.max<u64>(interval_ms, 10), real_sent: 0, cover_sent: 0, queue: [] }
+}
+
+pub fn CoverScheduler.enqueue(mut s: CoverScheduler, move packet: Vec<u8>) { s.queue.push(move packet) }
+
+pub fn CoverScheduler.queued(s: CoverScheduler) -> u64 { s.queue.len() }
+
+/// The packet for this tick: the oldest real one, or a fresh cover packet along `route`.
+pub fn CoverScheduler.next(mut s: CoverScheduler, route: Vec<Hop>) -> Vec<u8> needs { std.sys.Random } fails { SphinxError } {
+    let waiting: Option<Vec<u8>> = try s.queue.remove(0)
+    if waiting is .Some(packet) {
+        s.real_sent += 1
+        return packet
+    }
+    let packet = build(route, random(256)?, true)?
+    s.cover_sent += 1
+    packet
+}
+
+/// Random bytes of a packet's size, which is what a relay answers when it has nothing to say.
+pub fn noise() -> Vec<u8> needs { std.sys.Random } fails { SphinxError } { random(PACKET_LEN)? }
+
+priv fn wrap(public: [u8], plain: [u8]) -> Vec<u8> needs { std.sys.Random } fails { SphinxError } {
+    let len = plain.len + TAG_LEN
+    if HEADER_LEN + len > PACKET_LEN { fail SphinxError.TooLarge }
+    let kem = opensearch.vault.encapsulate(public) catch { opensearch.vault.VaultError.NoEntropy => fail SphinxError.NoEntropy, _ => fail SphinxError.Corrupt }
+    let nonce = random(24)?
+    let mask = length_mask(kem.shared, nonce)
+    let masked: [u8; 2] = [(len >> 8).to_u8() ^ mask[0], (len & 255).to_u8() ^ mask[1]]
+    let key = layer_key(kem.shared)
+    defer std.mem.volatile_zero(mut key)
+    let out: Vec<u8> = Vec.filled(HEADER_LEN + len, 0)
+    let ct = opensearch.vault.HYBRID_CT_LEN
+    let _ = std.slice.copy_bytes(mut out.slice_mut(0, ct), kem.ciphertext)
+    let _ = std.slice.copy_bytes(mut out.slice_mut(ct, ct + 24), nonce)
+    let _ = std.slice.copy_bytes(mut out.slice_mut(ct + 24, HEADER_LEN), masked)
+    opensearch.vault.xchacha.seal_into(key, nonce, aad(masked, nonce), plain, mut out.slice_mut(HEADER_LEN, HEADER_LEN + len)) catch { _ => fail SphinxError.TooLarge }
+    std.mem.volatile_zero(mut kem.shared)
+    out
+}
+
+priv fn layer_key(shared: [u8; 32]) -> [u8; 32] { std.hash.blake3_derive_key("opensearch-sphinx-aead-v1", shared) }
+
+priv fn length_mask(shared: [u8; 32], nonce: [u8]) -> [u8; 2] {
+    let h = std.hash.Blake3.keyed(shared)
+    h.update(b"opensearch-sphinx-len-mask-v1")
+    h.update(nonce)
+    let d = h.finish()
+    [d[0], d[1]]
+}
+
+priv fn aad(masked: [u8], nonce: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    append(mut out, masked)
+    append(mut out, nonce)
+    out
+}
+
+/// Fills a layer up to the packet size with random bytes.
+priv fn pad(layer: [u8]) -> Vec<u8> needs { std.sys.Random } fails { SphinxError } {
+    if layer.len > PACKET_LEN { fail SphinxError.TooLarge }
+    let out = random(PACKET_LEN)?
+    let _ = std.slice.copy_bytes(mut out.slice_mut(0, layer.len), layer)
+    out
+}
+
+priv fn append(mut out: Vec<u8>, b: [u8]) {
+    out.append_move(opensearch.wire.copy(b))
+}
+
+priv fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { SphinxError } {
+    opensearch.vault.random(n) catch { _ => fail SphinxError.NoEntropy }
+}

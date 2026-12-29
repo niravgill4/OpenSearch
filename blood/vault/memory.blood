@@ -1,0 +1,70 @@
+namespace opensearch.vault
+
+/// Keeps key memory out of the swap file. `Live` asks the operating system; `Off` is for tests
+/// and for targets with no such call. A pin can be refused (`RLIMIT_MEMLOCK`), so `pin` reports
+/// whether it held.
+pub shareable service KeyMemory default KeyMemory.Live {
+    fn pin(mut bytes: [u8]) -> bool;
+    fn unpin(mut bytes: [u8]);
+}
+
+@target(os: "linux", os: "macos")
+pub shareable extern service PosixLock {
+    fn lock(mut bytes: [u8]) -> i32 = "mlock"
+    fn unlock(mut bytes: [u8]) -> i32 = "munlock"
+}
+
+@target(os: "windows")
+pub shareable extern service WinLock {
+    fn lock(mut bytes: [u8]) -> i32 = "VirtualLock"
+    fn unlock(mut bytes: [u8]) -> i32 = "VirtualUnlock"
+}
+
+pub layer KeyMemory.Live: KeyMemory needs { PosixLock, WinLock } {
+    fn pin(mut bytes: [u8]) -> bool {
+        if std.os.target() is .Windows { WinLock.lock(mut bytes) != 0 }
+        else { PosixLock.lock(mut bytes) == 0 }
+    }
+    fn unpin(mut bytes: [u8]) {
+        if std.os.target() is .Windows { let _ = WinLock.unlock(mut bytes) }
+        else { let _ = PosixLock.unlock(mut bytes) }
+    }
+}
+
+pub layer KeyMemory.Off: KeyMemory {
+    fn pin(mut _bytes: [u8]) -> bool { false }
+    fn unpin(mut _bytes: [u8]) {}
+}
+
+/// Overwrites `v` with zeros in a way the compiler may not remove. The length stays.
+pub fn wipe(mut v: Vec<u8>) {
+    let n = v.len()
+    let bytes: [u8] = v.slice_mut(0, n)
+    std.mem.volatile_zero(mut bytes)
+}
+
+/// `n` bytes from the operating system's cryptographic source.
+pub fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { VaultError } {
+    std.sys.Random.bytes(n) catch { _ => fail VaultError.NoEntropy }
+}
+
+/// Copies exactly 32 bytes out of a slice.
+pub fn arr32(b: [u8]) -> [u8; 32] requires b.len == 32 {
+    let out: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut out, b)
+    out
+}
+
+/// Copies exactly 12 bytes out of a slice.
+pub fn arr12(b: [u8]) -> [u8; 12] requires b.len == 12 {
+    let out: [u8; 12] = [0; 12]
+    let _ = std.slice.copy_bytes(mut out, b)
+    out
+}
+
+/// `n` as eight little-endian bytes.
+pub fn le64(n: u64) -> [u8; 8] {
+    let out: [u8; 8] = [0; 8]
+    for i in 0..8 { out[i] = ((n >> (8 * i)) & 255).to_u8() }
+    out
+}

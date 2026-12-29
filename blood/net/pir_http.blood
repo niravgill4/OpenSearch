@@ -1,0 +1,39 @@
+/// Private lookups over HTTP: `POST /pir` with a mask, answered by the XOR of the chosen records.
+namespace opensearch.net.pir_http
+
+@derive(Copy, Eq, Show)
+pub enum PirHttpError {
+    BadIndex
+    NoEntropy
+    /// A server did not answer, or the two answers do not fit together.
+    BadAnswer
+}
+
+/// One server. Run it with `http.serve_on`, on a different machine from the other one.
+pub layer PirApp(db: opensearch.pir.Database): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Post, "/pir", 0)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let got: Option<Vec<u8>> = try db.answer(req.body_bytes())
+        if got is .Some(bytes) { http.Response.bytes(200, move bytes) } else { http.Response.text(400, "wrong mask length") }
+    }
+}
+
+/// Reads record `index` of `records` from two servers that must not cooperate.
+pub fn query(server_a: str, server_b: str, records: u64, index: u64) -> Vec<u8> needs { http.Client, std.sys.Random } fails { PirHttpError } {
+    if index >= records { fail PirHttpError.BadIndex }
+    let (mask_a, mask_b) = opensearch.pir.masks(records, index) catch { _ => fail PirHttpError.NoEntropy }
+    let requests = [
+        http.ClientRequest.post(server_a).with_bytes_body(move mask_a)
+        http.ClientRequest.post(server_b).with_bytes_body(move mask_b)
+    ]
+    let got = http.Client.execute_all(requests, 2)
+    let a = body(got[0])?
+    let b = body(got[1])?
+    opensearch.pir.combine(a, b) catch { _ => fail PirHttpError.BadAnswer }
+}
+
+priv fn body(r: Result<http.ClientResponse, http.ClientError>) -> Vec<u8> fails { PirHttpError } {
+    if r is .Ok { value } && value.status == 200 { value.body.clone() } else { fail PirHttpError.BadAnswer }
+}

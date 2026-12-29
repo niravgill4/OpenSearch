@@ -1,0 +1,103 @@
+/// The mixnet over TCP: relays that pass onion packets on, an exit that makes the web request,
+/// and the client. Speaks the same protocol as the Rust `mixnet_transport` module.
+namespace opensearch.net.relay
+
+const CONNECT_TIMEOUT: std.os.Timespec = std.os.Timespec { sec: 5, nsec: 0 }
+
+/// Where to find a relay, and the key to seal its layer with.
+pub struct RelayInfo {
+    pub id: [u8; 16]
+    pub address: std.sys.SocketAddr
+    pub public: Vec<u8>
+}
+
+pub struct Relay {
+    pub id: [u8; 16]
+    pub keys: opensearch.vault.HybridKeypair
+    /// Makes web requests for others. Off, the relay only forwards.
+    pub allow_exit: bool
+}
+
+@derive(Eq, Show)
+pub enum RelayError {
+    Packet { reason: opensearch.net.sphinx.SphinxError }
+    /// The first relay could not be reached or hung up.
+    Unreachable
+}
+
+/// Serves packets on `listener` until the task scope around it is cancelled. Whatever goes wrong,
+/// the answer is a packet of noise, so a sender learns nothing from it.
+pub fn serve(relay: Relay, listener: std.os.Fd, others: Vec<RelayInfo>, blocker: opensearch.net.TrackerBlocker, workers: u64)
+    needs { std.sys.Net, std.sys.Random, std.tasks.Tasks, http.Client } {
+    opensearch.net.proxy.each_connection(listener, workers) { client =>
+        while true {
+            let packet = opensearch.net.stream.read_exact(client, opensearch.net.sphinx.PACKET_LEN) catch { _ => break }
+            let answer = answer_packet(relay, others, blocker, packet) catch { _ => opensearch.net.sphinx.noise() catch { _ => break } }
+            std.sys.Net.send(client, answer) catch { _ => break }
+        }
+    }
+}
+
+priv fn answer_packet(relay: Relay, others: Vec<RelayInfo>, blocker: opensearch.net.TrackerBlocker, packet: [u8]) -> Vec<u8>
+    needs { std.sys.Net, std.sys.Random, http.Client }
+    fails { RelayError } {
+    let peeled = opensearch.net.sphinx.peel(relay.keys, packet) catch { reason => fail RelayError.Packet { reason } }
+    match peeled {
+        .Forward { next, packet: inner } => {
+            for o in others { if o.id == next { return exchange(o.address, inner)? } }
+            fail RelayError.Unreachable
+        }
+        .Final { cover, payload } => {
+            if cover || !relay.allow_exit || payload.len() < 32 { fail RelayError.Unreachable }
+            let p = payload.view_of()
+            let key = opensearch.vault.arr32(p[0..32])
+            let bad = opensearch.net.exit.ExitResponse { status: 400, body: [] }
+            let asked: Option<opensearch.net.exit.ExitRequest> = try opensearch.net.exit.decode_request(p[32..p.len])
+            let reply = if asked is .Some(r) { fetch(blocker, r) } else { bad }
+            opensearch.net.exit.seal_reply(key, reply) catch { reason => fail RelayError.Packet { reason } }
+        }
+    }
+}
+
+/// The exit's own web request. It carries nothing about who asked.
+priv fn fetch(blocker: opensearch.net.TrackerBlocker, r: opensearch.net.exit.ExitRequest) -> opensearch.net.exit.ExitResponse needs { http.Client } {
+    let u: Option<std.url.Url> = try std.url.parse(r.url)
+    let .Some(url) = u else { return note(400, "invalid url") }
+    if blocker.blocks_host(url.host) { return note(403, "blocked by OpenSearch TrackerBlocker") }
+    let limit = http.ClientTimeout { connect_ms: 5000, headers_ms: 15000, total_ms: 15000, idle_ms: 15000 }
+    let req = if std.text.lower(r.method) == "post" { http.ClientRequest.post(r.url).with_bytes_body(r.body.clone()) } else { http.ClientRequest.get(r.url) }
+    let got: Option<http.ClientResponse> = try http.Client.execute(req.with_timeout(limit))
+    let .Some(a) = got else { return note(502, "exit fetch failed") }
+    opensearch.net.exit.ExitResponse { status: a.status, body: a.body }
+}
+
+priv fn note(status: u16, text: str) -> opensearch.net.exit.ExitResponse { opensearch.net.exit.ExitResponse { status, body: std.bytes.of_str(text) } }
+
+/// Sends one packet to a relay and reads the one it answers with.
+priv fn exchange(to: std.sys.SocketAddr, packet: [u8]) -> Vec<u8> needs { std.sys.Net } fails { RelayError } {
+    let fd = std.sys.Net.connect(to, .Some(CONNECT_TIMEOUT)) catch { _ => fail RelayError.Unreachable }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, packet) catch { _ => fail RelayError.Unreachable }
+    opensearch.net.stream.read_exact(fd, opensearch.net.sphinx.PACKET_LEN) catch { _ => fail RelayError.Unreachable }
+}
+
+priv fn hops(route: Vec<RelayInfo>) -> Vec<opensearch.net.sphinx.Hop> { [opensearch.net.sphinx.Hop { id: r.id, public: r.public.clone() } for r in route] }
+
+/// Makes a web request through `route`: entry, middle, exit.
+pub fn send_request(route: Vec<RelayInfo>, r: opensearch.net.exit.ExitRequest) -> opensearch.net.exit.ExitResponse needs { std.sys.Net, std.sys.Random } fails { RelayError } {
+    if route.is_empty() { fail RelayError.Packet { reason: .EmptyRoute } }
+    let raw = opensearch.vault.random(32) catch { _ => fail RelayError.Packet { reason: .NoEntropy } }
+    let key = opensearch.vault.arr32(raw)
+    defer std.mem.volatile_zero(mut key)
+    let packet = opensearch.net.sphinx.build(hops(route), opensearch.net.exit.encode_request(key, r), false) catch { reason => fail RelayError.Packet { reason } }
+    let frame = exchange(route[0].address, packet)?
+    opensearch.net.exit.open_reply(key, frame) catch { reason => fail RelayError.Packet { reason } }
+}
+
+/// Sends a packet that does nothing but look like a real one.
+pub fn send_cover(route: Vec<RelayInfo>) needs { std.sys.Net, std.sys.Random } fails { RelayError } {
+    if route.is_empty() { fail RelayError.Packet { reason: .EmptyRoute } }
+    let filler = opensearch.vault.random(128) catch { _ => fail RelayError.Packet { reason: .NoEntropy } }
+    let packet = opensearch.net.sphinx.build(hops(route), filler, true) catch { reason => fail RelayError.Packet { reason } }
+    let _ = exchange(route[0].address, packet)?
+}

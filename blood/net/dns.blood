@@ -1,0 +1,76 @@
+/// The DNS message format (RFC 1035), as far as an address lookup needs it.
+namespace opensearch.net.dns
+
+@derive(Copy, Eq, Show)
+pub enum BadDns {
+    /// A label is empty or longer than 63 bytes, or the name longer than 253.
+    Name
+    /// The reply ends inside a field.
+    Truncated
+}
+
+pub struct Answer {
+    pub addresses: Vec<str>
+    /// The shortest lifetime among the addresses, or 60 without any.
+    pub ttl_secs: u32
+}
+
+/// A query for the IPv4 addresses of `domain`. The ID is 0, as RFC 8484 recommends.
+pub fn query(domain: str) -> Vec<u8> fails { BadDns } {
+    let out: Vec<u8> = [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    let name = std.text.concat("", domain[0..domain.len() - (if domain.ends_with(".") { 1 } else { 0 })])
+    if name.len() > 253 { fail BadDns.Name }
+    for label in std.text.split(name, ".") {
+        let b: [u8] = label
+        if b.len == 0 || b.len > 63 { fail BadDns.Name }
+        out.push(b.len.to_u8())
+        for c in b { out.push(c) }
+    }
+    for c in [0u8, 0, 1, 0, 1] { out.push(c) }
+    out
+}
+
+/// Reads the IPv4 addresses out of a reply.
+pub fn read_answer(b: [u8]) -> Answer fails { BadDns } {
+    if b.len < 12 { fail BadDns.Truncated }
+    let at: u64 = 12
+    for _ in 0..be16(b, 4) {
+        at = skip_name(b, at)? + 4
+        if at > b.len { fail BadDns.Truncated }
+    }
+    let addresses: Vec<str> = []
+    let ttl: u32 = 0xffffffff
+    for _ in 0..be16(b, 6) {
+        at = skip_name(b, at)?
+        if at + 10 > b.len { fail BadDns.Truncated }
+        let kind = be16(b, at)
+        let class = be16(b, at + 2)
+        let life = ((be16(b, at + 4) << 16) | be16(b, at + 6)).to_u32()
+        let len = be16(b, at + 8)
+        at += 10
+        if at + len > b.len { fail BadDns.Truncated }
+        if kind == 1 && class == 1 && len == 4 {
+            addresses.push("${b[at]}.${b[at + 1]}.${b[at + 2]}.${b[at + 3]}")
+            ttl = std.num.min<u32>(ttl, life)
+        }
+        at += len
+    }
+    Answer { ttl_secs: if addresses.is_empty() { 60 } else { ttl }, addresses }
+}
+
+priv fn be16(b: [u8], at: u64) -> u64 { (b[at].to_u64() << 8) | b[at + 1].to_u64() }
+
+/// The offset after a name. A pointer ends a name, so this cannot loop.
+priv fn skip_name(b: [u8], from: u64) -> u64 fails { BadDns } {
+    let at = from
+    while at < b.len {
+        let n = b[at].to_u64()
+        if n >= 0xc0 {
+            if at + 2 > b.len { fail BadDns.Truncated }
+            return at + 2
+        }
+        at += 1 + n
+        if n == 0 { return at }
+    }
+    fail BadDns.Truncated
+}

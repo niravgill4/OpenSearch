@@ -1,0 +1,262 @@
+/// The local search index: terms, postings with positions, and bitmaps for `site:` and
+/// `filetype:`. Saved into the vault in the Rust version's `OSI1` layout.
+namespace opensearch.index
+
+const INDEX_MAGIC: str = "OSI1"
+const BLOCK_SIZE: u64 = 128
+const PREVIEW_CHARS: u64 = 500
+
+pub enum IndexError {
+    /// The vault holds no index, or not one this version reads.
+    CorruptHeader
+    Corrupt { at: u64 }
+}
+
+/// A document handed to [[InvertedIndex.add_document]].
+pub struct DocumentInput {
+    pub url: str
+    pub domain: str = ""
+    pub title: str = ""
+    pub headings: str = ""
+    pub anchor_text: str = ""
+    pub body: str = ""
+    pub filetype: str = "html"
+    pub timestamp_unix: u64 = 0
+}
+
+pub struct StoredDocument {
+    pub doc_id: u32
+    pub url: str
+    pub domain: str
+    pub title: str
+    pub body_preview: str
+    pub filetype: str
+    pub timestamp_unix: u64
+    pub len_title: u32
+    pub len_heading: u32
+    pub len_url: u32
+    pub len_anchor: u32
+    pub len_body: u32
+    pub pagerank: f32
+}
+
+@derive(Copy)
+pub struct CorpusStats {
+    pub total_docs: u64 = 0
+    pub sum_title: u64 = 0
+    pub sum_heading: u64 = 0
+    pub sum_url: u64 = 0
+    pub sum_anchor: u64 = 0
+    pub sum_body: u64 = 0
+}
+
+/// The mean field length for a field whose lengths add up to `sum`; never below 1.
+pub fn CorpusStats.average(s: CorpusStats, sum: u64) -> f32 {
+    std.num.max<f32>(sum.to_f32() / std.num.max<u64>(s.total_docs, 1).to_f32(), 1.0)
+}
+
+/// How often one term appears in one document, by field.
+pub struct DocPosting {
+    pub doc_id: u32
+    pub tf_title: u16 = 0
+    pub tf_heading: u16 = 0
+    pub tf_url: u16 = 0
+    pub tf_anchor: u16 = 0
+    pub tf_body: u32 = 0
+    /// Positions in the body, ascending, for phrase search.
+    pub positions: Vec<u32> = []
+}
+
+fn DocPosting.weighted_tf(p: DocPosting) -> f32 {
+    p.tf_title.to_f32() * 5.0 + p.tf_heading.to_f32() * 3.0 + p.tf_url.to_f32() * 2.5 + p.tf_anchor.to_f32() * 2.0 + p.tf_body.to_f32()
+}
+
+/// Every document holding one term, in ascending id order.
+pub struct TermPostings {
+    pub bitmap: bitmap.Roaring
+    pub postings: Vec<DocPosting>
+}
+
+/// The posting for `doc`, by binary search.
+pub fn TermPostings.find(t: TermPostings, doc: u32) -> Option<view DocPosting> from { t } {
+    let lo: u64 = 0
+    let hi = t.postings.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if t.postings[mid].doc_id < doc { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < t.postings.len() && t.postings[lo].doc_id == doc { t.postings.get_view(lo) } else { .None }
+}
+
+enum Field { Title, Heading, Url, Anchor, Body }
+
+pub struct InvertedIndex {
+    pub stats: CorpusStats
+    pub docs: Vec<StoredDocument>
+    /// Term to id: a term's id is its place in this map. Keyed hashing, because the terms come
+    /// from web pages that could otherwise choose words that all collide.
+    terms: std.SecureMap<str, ()>
+    postings: Vec<TermPostings>
+    domains: std.SecureMap<str, bitmap.Roaring>
+    filetypes: std.SecureMap<str, bitmap.Roaring>
+    /// Term ids in alphabetical order, for autocomplete. Rebuilt by [[InvertedIndex.commit_lexicon]].
+    sorted: Vec<u32>
+}
+
+pub fn InvertedIndex.new() -> InvertedIndex needs { std.sys.Random } fails { std.sys.IoError } {
+    InvertedIndex {
+        stats: CorpusStats {},
+        docs: [],
+        terms: std.SecureMap.new()?,
+        postings: [],
+        domains: std.SecureMap.new()?,
+        filetypes: std.SecureMap.new()?,
+        sorted: [],
+    }
+}
+
+/// Forgets every document and word.
+pub fn InvertedIndex.clear(mut x: InvertedIndex) {
+    x.stats = CorpusStats {}
+    x.docs = []
+    x.terms.clear()
+    x.postings = []
+    x.domains.clear()
+    x.filetypes.clear()
+    x.sorted = []
+}
+
+/// Adds a document and returns its id.
+pub fn InvertedIndex.add_document(mut x: InvertedIndex, move input: DocumentInput) -> u32 {
+    let id = x.docs.len().to_u32()
+    let len_title = x.add_field(id, input.title, .Title)
+    let len_heading = x.add_field(id, input.headings, .Heading)
+    let len_url = x.add_field(id, input.url, .Url)
+    let len_anchor = x.add_field(id, input.anchor_text, .Anchor)
+    let len_body = x.add_field(id, input.body, .Body)
+    x.stats.total_docs += 1
+    x.stats.sum_title += len_title.to_u64()
+    x.stats.sum_heading += len_heading.to_u64()
+    x.stats.sum_url += len_url.to_u64()
+    x.stats.sum_anchor += len_anchor.to_u64()
+    x.stats.sum_body += len_body.to_u64()
+
+    let domain = std.text.lower(input.domain)
+    let filetype = std.text.lower(input.filetype)
+    mark(mut x.domains, domain, id)
+    mark(mut x.filetypes, filetype, id)
+    let body_preview = first_chars(input.body, PREVIEW_CHARS)
+    x.docs.push(StoredDocument {
+        doc_id: id,
+        url: input.url,
+        domain,
+        title: input.title,
+        body_preview,
+        filetype,
+        timestamp_unix: input.timestamp_unix,
+        len_title,
+        len_heading,
+        len_url,
+        len_anchor,
+        len_body,
+        pagerank: 0.0,
+    })
+    id
+}
+
+/// The first `n` characters of `s`.
+pub fn first_chars(s: str, n: u64) -> str {
+    let at: u64 = 0
+    let seen: u64 = 0
+    while at < s.len() && seen < n {
+        at += 1
+        while at < s.len() && !s.is_char_boundary(at) { at += 1 }
+        seen += 1
+    }
+    let head: view str = s[0..at]
+    head.to_owned()
+}
+
+priv fn mark(mut m: std.SecureMap<str, bitmap.Roaring>, key: str, id: u32) {
+    let i = m.ensure_str(key, bitmap.Roaring.new())
+    m.with_value_mut(i) { mut r => { let _ = r.insert(id) } }
+}
+
+/// Counts one field's terms into the postings and returns how many there were.
+priv fn InvertedIndex.add_field(mut x: InvertedIndex, id: u32, text: str, field: Field) -> u32 {
+    let terms = tokenize(text)
+    for pos in 0..terms.len() {
+        let t = x.terms.ensure_str(terms[pos], ())
+        if t == x.postings.len() { x.postings.push(TermPostings { bitmap: bitmap.Roaring.new(), postings: [] }) }
+        add_hit(mut x.postings[t], id, field, pos.to_u32())
+    }
+    terms.len().to_u32()
+}
+
+priv fn add_hit(mut t: TermPostings, id: u32, field: Field, pos: u32) {
+    let n = t.postings.len()
+    if n == 0 || t.postings[n - 1].doc_id != id {
+        t.postings.push(DocPosting { doc_id: id })
+        let _ = t.bitmap.insert(id)
+    }
+    let last = t.postings.len() - 1
+    count(mut t.postings[last], field, pos)
+}
+
+priv fn count(mut p: DocPosting, field: Field, pos: u32) {
+    match field {
+        .Title => { p.tf_title = p.tf_title.saturating_add(1) }
+        .Heading => { p.tf_heading = p.tf_heading.saturating_add(1) }
+        .Url => { p.tf_url = p.tf_url.saturating_add(1) }
+        .Anchor => { p.tf_anchor = p.tf_anchor.saturating_add(1) }
+        .Body => {
+            p.tf_body = p.tf_body.saturating_add(1)
+            p.positions.push(pos)
+        }
+    }
+}
+
+/// Sorts the terms so autocomplete can see everything added so far.
+pub fn InvertedIndex.commit_lexicon(mut x: InvertedIndex) {
+    let ids: Vec<u32> = [i.to_u32() for i in 0..x.terms.len()]
+    let keys = x.terms.keys_view()
+    ids.sort_by({ a, b => std.Ord.cmp(keys[a.to_u64()], keys[b.to_u64()]) })
+    x.sorted = ids
+}
+
+/// Up to `limit` terms starting with `prefix`, alphabetically.
+pub fn InvertedIndex.autocomplete(x: InvertedIndex, prefix: str, limit: u64) -> Vec<str> {
+    let want = std.text.lower(prefix)
+    let keys = x.terms.keys_view()
+    let lo: u64 = 0
+    let hi = x.sorted.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if std.Ord.cmp(keys[x.sorted[mid].to_u64()], want) is .Less { lo = mid + 1 } else { hi = mid }
+    }
+    let out: Vec<str> = []
+    while lo < x.sorted.len() && out.len() < limit && keys[x.sorted[lo].to_u64()].starts_with(want) {
+        out.push(keys[x.sorted[lo].to_u64()].clone())
+        lo += 1
+    }
+    out
+}
+
+pub fn InvertedIndex.lookup_term(x: InvertedIndex, term: str) -> Option<view TermPostings> from { x } {
+    let .Some(i) = x.terms.index_of_str_opt(term) else { return .None }
+    x.postings.get_view(i)
+}
+
+/// Documents from `site:` `domain`.
+pub fn InvertedIndex.by_domain(x: InvertedIndex, domain: str) -> Option<view bitmap.Roaring> from { x } {
+    x.domains.get_view_str(std.text.lower(domain))
+}
+
+/// Documents matching `filetype:`.
+pub fn InvertedIndex.by_filetype(x: InvertedIndex, filetype: str) -> Option<view bitmap.Roaring> from { x } {
+    x.filetypes.get_view_str(std.text.lower(filetype))
+}
+
+pub fn InvertedIndex.set_pageranks(mut x: InvertedIndex, scores: Vec<f32>) {
+    for i in 0..std.num.min<u64>(x.docs.len(), scores.len()) { x.docs[i].pagerank = scores[i] }
+}

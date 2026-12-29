@@ -43,11 +43,23 @@ impl ShieldedClient {
         blocker: TrackerBlocker,
         doh_endpoint: &str,
     ) -> Result<Self, NetError> {
+        // Redirect targets are held to the same rules as the first address.
+        let redirect_blocker = blocker.clone();
+        let redirects = reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() > 5 {
+                attempt.error("too many redirects")
+            } else if redirect_blocker.should_block(attempt.url().as_str()) {
+                attempt.error("redirect to a blocked address")
+            } else {
+                attempt.follow()
+            }
+        });
+
         let mut builder = reqwest::Client::builder()
             .user_agent(FingerprintShield::STANDARD_USER_AGENT)
             .timeout(Duration::from_secs(15))
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::limited(5));
+            .redirect(redirects);
 
         if let RoutingPolicy::TorIsolated {
             ref socks5_addr,

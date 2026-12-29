@@ -1,0 +1,27 @@
+namespace opensearch.pir
+
+priv fn bytes(s: str) -> Vec<u8> {
+    let b: [u8] = s
+    b.to_vec()
+}
+
+test "two servers return the record and see masks that differ in one bit" {
+    provide { std.sys.Host } {
+        let names = ["dns:example.com=93.184.216.34", "dns:torproject.org=116.202.120.166", "dns:eff.org=173.239.79.196", "blocklist:tracker.doubleclick.net", "e", "f", "g", "h", "ninth"]
+        let records = [bytes(n) for n in names]
+        let db = Database.new(records)?
+        for i in 0..db.len() {
+            let m = masks(db.len(), i)?
+            let differing: u64 = 0
+            for k in 0..m.0.len() * 8 {
+                if ((m.0[k / 8] ^ m.1[k / 8]) >> (k % 8).to_u8()) & 1 == 1 { differing += 1 }
+            }
+            assert differing == 1
+            let got = combine(db.answer(m.0)?, db.answer(m.1)?)?
+            assert got.view_of().eq(db.record(i))
+            assert got.view_of()[0..records[i].len()].eq(records[i])
+        }
+        let outside: Option<(Vec<u8>, Vec<u8>)> = try masks(9, 9)
+        assert outside is .None
+    }
+}

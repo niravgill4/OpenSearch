@@ -1,0 +1,67 @@
+/// Private lookups from two servers that hold the same records and do not share notes. Each sees a
+/// uniformly random bit mask, so neither learns which record was read.
+namespace opensearch.pir
+
+pub enum PirError {
+    /// A database needs at least one record.
+    Empty
+    /// The record asked for does not exist.
+    OutOfRange { index: u64, records: u64 }
+    /// A mask or an answer has the wrong length.
+    BadLength { expected: u64, actual: u64 }
+}
+
+/// Records padded to one length, so an answer's size says nothing about the record.
+pub struct Database {
+    records: u64
+    record_len: u64
+    bytes: Vec<u8>
+}
+
+pub fn Database.new(raw: Vec<Vec<u8>>) -> Database fails { PirError } {
+    if raw.is_empty() { fail PirError.Empty }
+    let record_len: u64 = 1
+    for r in raw { record_len = std.num.max<u64>(record_len, r.len()) }
+    let bytes: Vec<u8> = Vec.filled(raw.len() * record_len, 0)
+    for i in 0..raw.len() {
+        let at = i * record_len
+        let _ = std.slice.copy_bytes(mut bytes.slice_mut(at, at + raw[i].len()), raw[i])
+    }
+    Database { records: raw.len(), record_len, bytes }
+}
+
+pub fn Database.len(db: Database) -> u64 { db.records }
+
+pub fn Database.record(db: Database, index: u64) -> [u8] from { db } requires index < db.records {
+    db.bytes.view_of()[index * db.record_len..(index + 1) * db.record_len]
+}
+
+/// What a server sends back for `mask`: the XOR of every record whose bit is set. It reads all the
+/// records either way, so its timing does not depend on the mask.
+pub fn Database.answer(db: Database, mask: [u8]) -> Vec<u8> fails { PirError } {
+    if mask.len != mask_len(db.records) { fail PirError.BadLength { expected: mask_len(db.records), actual: mask.len } }
+    let out: Vec<u8> = Vec.filled(db.record_len, 0)
+    for i in 0..db.records {
+        let keep = 0u8.wrapping_sub((mask[i / 8] >> (i % 8).to_u8()) & 1)
+        let r = db.record(i)
+        for j in 0..r.len { out[j] = out[j] ^ (r[j] & keep) }
+    }
+    out
+}
+
+/// One mask per server. They differ only in the bit for `index`.
+pub fn masks(records: u64, index: u64) -> (Vec<u8>, Vec<u8>) needs { std.sys.Random } fails { PirError, opensearch.vault.VaultError } {
+    if index >= records { fail PirError.OutOfRange { index, records } }
+    let a = opensearch.vault.random(mask_len(records))?
+    let b = a.clone()
+    b[index / 8] = b[index / 8] ^ (1 << (index % 8).to_u8())
+    (a, b)
+}
+
+/// The record, from both servers' answers.
+pub fn combine(a: [u8], b: [u8]) -> Vec<u8> fails { PirError } {
+    if a.len != b.len { fail PirError.BadLength { expected: a.len, actual: b.len } }
+    [a[i] ^ b[i] for i in 0..a.len]
+}
+
+pub fn mask_len(records: u64) -> u64 { (records + 7) / 8 }

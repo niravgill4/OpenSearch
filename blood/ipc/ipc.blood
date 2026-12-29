@@ -1,0 +1,192 @@
+/// Messages between a sandboxed tab and the broker, as length-prefixed frames. The layout is the
+/// Rust `opensearch-ipc` crate's.
+namespace opensearch.ipc
+
+/// The largest message, so a hostile tab cannot exhaust the broker's memory.
+pub const MAX_FRAME: u64 = 16777216
+
+@derive(Copy, Eq, Show)
+pub enum Routing { DirectShielded, TorIsolated }
+
+@derive(Eq, Show)
+pub struct Hit {
+    pub doc_id: u32
+    pub url: str
+    pub title: str
+    pub snippet: str
+    pub score: f32
+}
+
+@derive(Eq, Show)
+pub enum Request {
+    Ping
+    FetchUrl { tab_id: u64, url: str, top_level_site: str, routing: Routing }
+    SearchQuery { query: str, limit: u64 }
+    Autocomplete { prefix: str, limit: u64 }
+}
+
+@derive(Eq, Show)
+pub enum Response {
+    Pong
+    FetchedDocument { status: u16, content_type: Option<str>, body: str, preload_js: str }
+    Blocked { reason: str }
+    SearchResults { total_hits: u64, elapsed_micros: u64, results: Vec<Hit> }
+    Suggestions { words: Vec<str> }
+    Error { reason: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum IpcError {
+    TooLarge { len: u64 }
+    /// Cut short, or not a message.
+    Malformed
+}
+
+pub fn encode_request(r: Request) -> Vec<u8> fails { IpcError } {
+    let out = std.bytes.Bytes.new()
+    match r {
+        .Ping => out.push_u32_le(0)
+        .FetchUrl { tab_id, url, top_level_site, routing } => {
+            out.push_u32_le(1)
+            out.push_u64_le(tab_id)
+            opensearch.wire.put_str(mut out, url)
+            opensearch.wire.put_str(mut out, top_level_site)
+            out.push_u32_le(if routing is .DirectShielded { 0 } else { 1 })
+        }
+        .SearchQuery { query, limit } => {
+            out.push_u32_le(2)
+            opensearch.wire.put_str(mut out, query)
+            out.push_u64_le(limit)
+        }
+        .Autocomplete { prefix, limit } => {
+            out.push_u32_le(3)
+            opensearch.wire.put_str(mut out, prefix)
+            out.push_u64_le(limit)
+        }
+    }
+    framed(out)?
+}
+
+pub fn encode_response(r: Response) -> Vec<u8> fails { IpcError } {
+    let out = std.bytes.Bytes.new()
+    match r {
+        .Pong => out.push_u32_le(0)
+        .FetchedDocument { status, content_type, body, preload_js } => {
+            out.push_u32_le(1)
+            out.push_u16_le(status)
+            if content_type is .Some(t) {
+                out.push_byte(1)
+                opensearch.wire.put_str(mut out, t)
+            } else {
+                out.push_byte(0)
+            }
+            opensearch.wire.put_str(mut out, body)
+            opensearch.wire.put_str(mut out, preload_js)
+        }
+        .Blocked { reason } => {
+            out.push_u32_le(2)
+            opensearch.wire.put_str(mut out, reason)
+        }
+        .SearchResults { total_hits, elapsed_micros, results } => {
+            out.push_u32_le(3)
+            out.push_u64_le(total_hits)
+            out.push_u64_le(elapsed_micros)
+            out.push_u64_le(results.len())
+            for h in results {
+                out.push_u32_le(h.doc_id)
+                opensearch.wire.put_str(mut out, h.url)
+                opensearch.wire.put_str(mut out, h.title)
+                opensearch.wire.put_str(mut out, h.snippet)
+                opensearch.wire.put_f32(mut out, h.score)
+            }
+        }
+        .Suggestions { words } => {
+            out.push_u32_le(4)
+            out.push_u64_le(words.len())
+            for w in words { opensearch.wire.put_str(mut out, w) }
+        }
+        .Error { reason } => {
+            out.push_u32_le(5)
+            opensearch.wire.put_str(mut out, reason)
+        }
+    }
+    framed(out)?
+}
+
+pub fn decode_request(frame: [u8]) -> Request fails { IpcError } {
+    let b = payload(frame)?
+    read_request(b) catch { _ => fail IpcError.Malformed }
+}
+
+pub fn decode_response(frame: [u8]) -> Response fails { IpcError } {
+    let b = payload(frame)?
+    read_response(b) catch { _ => fail IpcError.Malformed }
+}
+
+priv fn read_request(b: [u8]) -> Request fails { opensearch.wire.BadWire } {
+    let r = opensearch.wire.Reader.new()
+    match r.take_u32(b)? {
+        0 => .Ping
+        1 => {
+            let tab_id = r.take_u64(b)?
+            let url = r.take_str(b)?
+            let top_level_site = r.take_str(b)?
+            let routing: Routing = match r.take_u32(b)? { 0 => .DirectShielded, 1 => .TorIsolated, _ => fail opensearch.wire.BadWire { at: r.at } }
+            .FetchUrl { tab_id, url, top_level_site, routing }
+        }
+        2 => .SearchQuery { query: r.take_str(b)?, limit: r.take_u64(b)? }
+        3 => .Autocomplete { prefix: r.take_str(b)?, limit: r.take_u64(b)? }
+        _ => fail opensearch.wire.BadWire { at: 0 }
+    }
+}
+
+priv fn read_response(b: [u8]) -> Response fails { opensearch.wire.BadWire } {
+    let r = opensearch.wire.Reader.new()
+    match r.take_u32(b)? {
+        0 => .Pong
+        1 => {
+            let status = r.take_u16(b)?
+            let content_type: Option<str> = match r.take_u8(b)? { 0 => .None, 1 => .Some(r.take_str(b)?), _ => fail opensearch.wire.BadWire { at: r.at } }
+            .FetchedDocument { status, content_type, body: r.take_str(b)?, preload_js: r.take_str(b)? }
+        }
+        2 => .Blocked { reason: r.take_str(b)? }
+        3 => {
+            let total_hits = r.take_u64(b)?
+            let elapsed_micros = r.take_u64(b)?
+            let results: Vec<Hit> = []
+            for _ in 0..r.take_len(b, 32)? {
+                results.push(Hit { doc_id: r.take_u32(b)?, url: r.take_str(b)?, title: r.take_str(b)?, snippet: r.take_str(b)?, score: r.take_f32(b)? })
+            }
+            .SearchResults { total_hits, elapsed_micros, results }
+        }
+        4 => {
+            let words: Vec<str> = []
+            for _ in 0..r.take_len(b, 8)? { words.push(r.take_str(b)?) }
+            .Suggestions { words }
+        }
+        5 => .Error { reason: r.take_str(b)? }
+        _ => fail opensearch.wire.BadWire { at: 0 }
+    }
+}
+
+priv fn framed(body: std.bytes.Bytes) -> Vec<u8> fails { IpcError } {
+    if body.len() > MAX_FRAME { fail IpcError.TooLarge { len: body.len() } }
+    let out = std.bytes.Bytes.with_capacity(body.len() + 4)
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body.view_of())
+    out.into_vec()
+}
+
+/// The length a frame's first four bytes announce, checked before anything is allocated.
+pub fn frame_len(head: [u8]) -> u64 fails { IpcError } {
+    if head.len < 4 { fail IpcError.Malformed }
+    let len = std.bytes.load_u32_le(head, 0).to_u64()
+    if len > MAX_FRAME { fail IpcError.TooLarge { len } }
+    len
+}
+
+priv fn payload(frame: [u8]) -> [u8] from { frame } fails { IpcError } {
+    let len = frame_len(frame)?
+    if frame.len - 4 < len { fail IpcError.Malformed }
+    frame[4..4 + len]
+}

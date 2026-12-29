@@ -1,0 +1,91 @@
+/// The hybrid post-quantum KEM: X25519 and ML-KEM-1024, combined with BLAKE3 so the shared
+/// secret holds as long as either one does. Byte-compatible with the Rust `hybrid_kem` module.
+namespace opensearch.vault
+
+/// X25519 public key, then the ML-KEM-1024 encapsulation key.
+pub const HYBRID_PK_LEN: u64 = 1600
+/// X25519 ephemeral key, then the ML-KEM-1024 ciphertext.
+pub const HYBRID_CT_LEN: u64 = 1600
+const HYBRID_CONTEXT: str = "opensearch-hybrid-kem-v1"
+
+pub struct HybridKeypair {
+    pub public: Vec<u8>
+    /// The X25519 scalar, then the ML-KEM-1024 decapsulation key.
+    priv secret: Vec<u8>
+}
+
+pub struct Encapsulated {
+    pub ciphertext: Vec<u8>
+    pub shared: [u8; 32]
+}
+
+/// A fresh keypair from the operating system's random source.
+pub fn HybridKeypair.generate() -> HybridKeypair needs { std.sys.Random } fails { VaultError } {
+    let seed = random(96)?
+    let kp = HybridKeypair.from_seed(seed)
+    wipe(mut seed)
+    kp
+}
+
+/// The keypair for 96 secret random bytes: the X25519 scalar, then ML-KEM's `d` and `z`.
+pub fn HybridKeypair.from_seed(seed: [u8]) -> HybridKeypair requires seed.len == 96 {
+    let x = arr32(seed[0..32])
+    let d = arr32(seed[32..64])
+    let z = arr32(seed[64..96])
+    let public: Vec<u8> = Vec.filled(HYBRID_PK_LEN, 0)
+    let secret: Vec<u8> = Vec.filled(32 + opensearch.vault.mlkem.DK_LEN, 0)
+    let _ = std.slice.copy_bytes(mut public.slice_mut(0, 32), std.crypto.x25519_public(x))
+    let _ = std.slice.copy_bytes(mut secret.slice_mut(0, 32), x)
+    opensearch.vault.mlkem.keygen(d, z, mut public.slice_mut(32, HYBRID_PK_LEN), mut secret.slice_mut(32, 32 + opensearch.vault.mlkem.DK_LEN))
+    std.mem.volatile_zero(mut x)
+    std.mem.volatile_zero(mut d)
+    std.mem.volatile_zero(mut z)
+    HybridKeypair { public, secret }
+}
+
+/// Encapsulates a fresh shared secret to `public`.
+pub fn encapsulate(public: [u8]) -> Encapsulated needs { std.sys.Random } fails { VaultError } {
+    let seed = random(64)?
+    defer wipe(mut seed)
+    encapsulate_from_seed(public, seed)?
+}
+
+/// Encapsulates with 64 secret random bytes: the ephemeral X25519 scalar, then ML-KEM's `m`.
+pub fn encapsulate_from_seed(public: [u8], seed: [u8]) -> Encapsulated fails { VaultError } requires seed.len == 64 {
+    if public.len != HYBRID_PK_LEN { fail .InvalidFormat }
+    let x = arr32(seed[0..32])
+    let m = arr32(seed[32..64])
+    let ciphertext: Vec<u8> = Vec.filled(HYBRID_CT_LEN, 0)
+    let _ = std.slice.copy_bytes(mut ciphertext.slice_mut(0, 32), std.crypto.x25519_public(x))
+    let pq = opensearch.vault.mlkem.encapsulate(public[32..HYBRID_PK_LEN], m, mut ciphertext.slice_mut(32, HYBRID_CT_LEN)) catch { _ => fail VaultError.KemFailed }
+    let classical = std.crypto.x25519_shared(x, arr32(public[0..32])) catch { _ => fail VaultError.KemFailed }
+    let shared = combine(classical, pq)
+    std.mem.volatile_zero(mut x)
+    std.mem.volatile_zero(mut m)
+    std.mem.volatile_zero(mut pq)
+    std.mem.volatile_zero(mut classical)
+    Encapsulated { ciphertext, shared }
+}
+
+/// Recovers the shared secret from a hybrid ciphertext.
+pub fn HybridKeypair.decapsulate(kp: HybridKeypair, ciphertext: [u8]) -> [u8; 32] fails { VaultError } {
+    if ciphertext.len != HYBRID_CT_LEN { fail .InvalidFormat }
+    let sk = kp.secret.view_of()
+    let pq = opensearch.vault.mlkem.decapsulate(sk[32..sk.len], ciphertext[32..HYBRID_CT_LEN]) catch { _ => fail VaultError.KemFailed }
+    let classical = std.crypto.x25519_shared(arr32(sk[0..32]), arr32(ciphertext[0..32])) catch { _ => fail VaultError.KemFailed }
+    let shared = combine(classical, pq)
+    std.mem.volatile_zero(mut pq)
+    std.mem.volatile_zero(mut classical)
+    shared
+}
+
+pub fn HybridKeypair.wipe(mut kp: HybridKeypair) { wipe(mut kp.secret) }
+
+priv fn combine(classical: [u8; 32], pq: [u8; 32]) -> [u8; 32] {
+    let ikm: [u8; 64] = [0; 64]
+    let _ = std.slice.copy_bytes(mut ikm[0..32], classical)
+    let _ = std.slice.copy_bytes(mut ikm[32..64], pq)
+    let key = std.hash.blake3_derive_key(HYBRID_CONTEXT, ikm)
+    std.mem.volatile_zero(mut ikm)
+    key
+}

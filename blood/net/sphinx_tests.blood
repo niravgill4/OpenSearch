@@ -1,0 +1,84 @@
+namespace opensearch.net
+
+struct Relay { id: [u8; 16], kp: opensearch.vault.HybridKeypair }
+
+fn relay(n: u8) -> Relay needs { std.sys.Random } fails { opensearch.vault.VaultError } {
+    Relay { id: [n; 16], kp: opensearch.vault.HybridKeypair.generate()? }
+}
+
+fn hop(r: Relay) -> sphinx.Hop { sphinx.Hop { id: r.id, public: r.kp.public.clone() } }
+
+test "three relays each peel one layer and learn only the next" {
+    provide { std.sys.Host } {
+        let a = relay(1)?
+        let b = relay(2)?
+        let c = relay(3)?
+        let route: Vec<sphinx.Hop> = [hop(a), hop(b), hop(c)]
+        let sent = sphinx.build(route, b"hello mix", false)?
+        assert sent.len() == sphinx.PACKET_LEN
+        let .Forward { next: n1, packet: p1 } = sphinx.peel(a.kp, sent)? else { fail sphinx.SphinxError.Corrupt }
+        assert n1 == b.id && p1.len() == sphinx.PACKET_LEN
+        let .Forward { next: n2, packet: p2 } = sphinx.peel(b.kp, p1)? else { fail sphinx.SphinxError.Corrupt }
+        assert n2 == c.id
+        let .Final { cover, payload } = sphinx.peel(c.kp, p2)? else { fail sphinx.SphinxError.Corrupt }
+        assert !cover && std.bytes.eq(payload, b"hello mix")
+
+        let wrong = try { let _ = sphinx.peel(b.kp, sent)?
+            true } catch { _ => false }
+        assert !wrong
+        sent[4000] = sent[4000] ^ 1
+        let altered = try { let _ = sphinx.peel(a.kp, sent)?
+            true } catch { _ => false }
+        assert !altered
+        let big: Vec<u8> = Vec.filled(sphinx.PACKET_LEN, 7)
+        let fits = try { let _ = sphinx.build(route, big, false)?
+            true } catch { _ => false }
+        assert !fits
+    }
+}
+
+test "the scheduler sends cover packets when nothing is queued" {
+    provide { std.sys.Host } {
+        let a = relay(9)?
+        let s = sphinx.CoverScheduler.new(0)
+        assert s.interval_ms == 10
+        s.enqueue(sphinx.build([hop(a)], b"real", false)?)
+        let .Final { cover: first, .. } = sphinx.peel(a.kp, s.next([hop(a)])?)? else { fail sphinx.SphinxError.Corrupt }
+        let .Final { cover: second, .. } = sphinx.peel(a.kp, s.next([hop(a)])?)? else { fail sphinx.SphinxError.Corrupt }
+        assert !first && second && s.real_sent == 1 && s.cover_sent == 1 && s.queued() == 0
+    }
+}
+
+test "all shares rebuild the routing state, fewer or altered ones do not" {
+    provide { std.sys.Host } {
+        let state = split_state.RoutingState { session_id: [5; 16], destination: [6; 32], epoch: 42, flags: 0x80000001 }
+        let key: [u8; 32] = [9; 32]
+        let shares = split_state.split(state, 3, key)?
+        assert split_state.join(shares, key)? == state
+        let other: [u8; 32] = [8; 32]
+        assert (try { let _ = split_state.join(shares, other)?
+            true } catch { _ => false }) == false
+        shares[1].bytes[0] = shares[1].bytes[0] ^ 1
+        assert (try { let _ = split_state.join(shares, key)?
+            true } catch { _ => false }) == false
+        let _ = shares.pop()?
+        assert (try { let _ = split_state.join(shares, key)?
+            true } catch { _ => false }) == false
+    }
+}
+
+test "replies fit one packet and noise is not a reply" {
+    provide { std.sys.Host } {
+        let key: [u8; 32] = [3; 32]
+        let body: Vec<u8> = Vec.filled(20000, 65)
+        let frame = exit.seal_reply(key, exit.ExitResponse { status: 200, body })?
+        assert frame.len() == sphinx.PACKET_LEN
+        let r = exit.open_reply(key, frame)?
+        assert r.status == 200 && r.body.len() == exit.MAX_BODY
+        assert (try { let _ = exit.open_reply(key, sphinx.noise()?)?
+            true } catch { _ => false }) == false
+        let q = exit.encode_request(key, exit.ExitRequest { method: "GET", url: "https://example.com/", body: [] })
+        let back = exit.decode_request(q.view_of()[32..q.len()])?
+        assert back.method == "GET" && back.url == "https://example.com/" && back.body.is_empty()
+    }
+}

@@ -1,0 +1,381 @@
+/// ML-KEM-1024 (FIPS 203), written for OpenSearch because Blood's standard library has no
+/// post-quantum KEM. Checked byte for byte against the Rust `ml-kem` crate in
+/// `hybrid_kem_tests.blood`. Unaudited, like all of `std.crypto`.
+namespace opensearch.vault.mlkem
+
+pub const EK_LEN: u64 = 1568
+pub const DK_LEN: u64 = 3168
+pub const CT_LEN: u64 = 1568
+pub const SS_LEN: u64 = 32
+
+const K: u64 = 4
+const Q: u32 = 3329
+const PKE_DK_LEN: u64 = 1536
+
+/// `17^bitrev7(i) mod 3329` (FIPS 203 Appendix A).
+const ZETAS: [u32; 128] = [
+    1, 1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746,
+    296, 2447, 1339, 1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821,
+    289, 331, 3253, 1756, 1197, 2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915,
+    2319, 1435, 807, 452, 1438, 2868, 1534, 2402, 2647, 2617, 1481, 648, 2474, 3110, 1227, 910,
+    17, 2761, 583, 2649, 1637, 723, 2288, 1100, 1409, 2662, 3281, 233, 756, 2156, 3015, 3050,
+    1703, 1651, 2789, 1789, 1847, 952, 1461, 2687, 939, 2308, 2437, 2388, 733, 2337, 268, 641,
+    1584, 2298, 2037, 3220, 375, 2549, 2090, 1645, 1063, 319, 2773, 757, 2099, 561, 2466, 2594,
+    2804, 1092, 403, 1026, 1143, 2150, 2775, 886, 1722, 1212, 1874, 1029, 2110, 2935, 885, 2154,
+]
+
+pub enum KemError {
+    /// Wrong length, or an encapsulation key holding a coefficient outside `0..3329`.
+    InvalidKey
+    InvalidCiphertext
+}
+
+
+/// `r - 3329` when `r >= 3329`, for `r < 6658`, without a branch.
+@inline
+@overflow(wrap)
+priv fn csubq(r: u32) -> u32 {
+    let t = r - Q
+    t + (Q & (0u32 - (t >> 31)))
+}
+
+/// `x mod 3329` for `x < 2^24` by Barrett reduction (no secret-dependent division).
+@inline
+@overflow(wrap)
+priv fn reduce(x: u32) -> u32 {
+    let q = ((x.to_u64() * 5039) >> 24).to_u32()
+    csubq(x - q * Q)
+}
+
+@inline
+@overflow(wrap)
+priv fn mul(a: u32, b: u32) -> u32 { reduce(a * b) }
+
+@overflow(wrap)
+priv fn ntt(mut f: [u32; 256]) {
+    let i: u64 = 1
+    let len: u64 = 128
+    while len >= 2 {
+        let start: u64 = 0
+        while start < 256 {
+            let zeta = ZETAS[i]
+            i += 1
+            for j in start..start + len {
+                let t = mul(zeta, f[j + len])
+                f[j + len] = csubq(f[j] + Q - t)
+                f[j] = csubq(f[j] + t)
+            }
+            start += 2 * len
+        }
+        len = len >> 1
+    }
+}
+
+@overflow(wrap)
+priv fn inv_ntt(mut f: [u32; 256]) {
+    let i: u64 = 127
+    let len: u64 = 2
+    while len <= 128 {
+        let start: u64 = 0
+        while start < 256 {
+            let zeta = ZETAS[i]
+            i -= 1
+            for j in start..start + len {
+                let t = f[j]
+                f[j] = csubq(t + f[j + len])
+                f[j + len] = mul(zeta, f[j + len] + Q - t)
+            }
+            start += 2 * len
+        }
+        len = len << 1
+    }
+    for j in 0..256 { f[j] = mul(f[j], 3303) }
+}
+
+/// Adds the base-case product of `a` and `b` (both in the NTT domain) into `acc`.
+@overflow(wrap)
+priv fn mul_acc(a: [u32; 256], b: [u32; 256], mut acc: [u32; 256]) {
+    for i in 0..64 {
+        let z = ZETAS[64 + i]
+        let p = 4 * i
+        base_case(a, b, p, z, mut acc)
+        base_case(a, b, p + 2, Q - z, mut acc)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn base_case(a: [u32; 256], b: [u32; 256], p: u64, gamma: u32, mut acc: [u32; 256]) {
+    let hi = mul(mul(a[p + 1], b[p + 1]), gamma)
+    acc[p] = csubq(acc[p] + reduce(a[p] * b[p] + hi))
+    acc[p + 1] = csubq(acc[p + 1] + reduce(a[p] * b[p + 1] + a[p + 1] * b[p]))
+}
+
+@overflow(wrap)
+priv fn add_into(mut a: [u32; 256], b: [u32; 256]) {
+    for i in 0..256 { a[i] = csubq(a[i] + b[i]) }
+}
+
+/// SampleNTT (Algorithm 7) over SHAKE128(rho || col || row). Works on public data only.
+priv fn sample_ntt(rho: [u8], col: u8, row: u8) -> [u32; 256] {
+    let h = std.crypto.Shake128.new()
+    h.update(rho)
+    let idx: [u8; 2] = [col, row]
+    h.update(idx)
+    let f: [u32; 256] = [0; 256]
+    let block: [u8; 168] = [0; 168]
+    let n: u64 = 0
+    while n < 256 {
+        h.squeeze(mut block)
+        let p: u64 = 0
+        while p < 168 && n < 256 {
+            let b0 = block[p].to_u32()
+            let b1 = block[p + 1].to_u32()
+            let b2 = block[p + 2].to_u32()
+            let d1 = b0 | ((b1 & 15) << 8)
+            let d2 = (b1 >> 4) | (b2 << 4)
+            if d1 < Q {
+                f[n] = d1
+                n += 1
+            }
+            if d2 < Q && n < 256 {
+                f[n] = d2
+                n += 1
+            }
+            p += 3
+        }
+    }
+    f
+}
+
+/// SamplePolyCBD with eta = 2 (Algorithm 8) over PRF(seed, nonce).
+@overflow(wrap)
+priv fn sample_noise(seed: [u8], nonce: u8) -> [u32; 256] {
+    let h = std.crypto.Shake256.new()
+    h.update(seed)
+    let nn: [u8; 1] = [nonce]
+    h.update(nn)
+    let buf: [u8; 128] = [0; 128]
+    h.finish_into_wipe(mut buf)
+    let f: [u32; 256] = [0; 256]
+    for i in 0..128 {
+        let b = buf[i].to_u32()
+        f[2 * i] = cbd2(b & 15)
+        f[2 * i + 1] = cbd2(b >> 4)
+    }
+    std.mem.volatile_zero(mut buf)
+    f
+}
+
+@inline
+@overflow(wrap)
+priv fn cbd2(b: u32) -> u32 {
+    let x = (b & 1) + ((b >> 1) & 1)
+    let y = ((b >> 2) & 1) + ((b >> 3) & 1)
+    csubq(x + Q - y)
+}
+
+/// ByteEncode_d: packs 256 `d`-bit values, least significant bit first.
+@overflow(wrap)
+priv fn encode_bits(f: [u32; 256], d: u64, mut out: [u8]) requires out.len == 32 * d {
+    let acc: u64 = 0
+    let bits: u64 = 0
+    let at: u64 = 0
+    for i in 0..256 {
+        acc = acc | (f[i].to_u64() << bits)
+        bits += d
+        while bits >= 8 {
+            out[at] = (acc & 255).to_u8()
+            at += 1
+            acc = acc >> 8
+            bits -= 8
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn decode_bits(b: [u8], d: u64) -> [u32; 256] requires b.len == 32 * d {
+    let f: [u32; 256] = [0; 256]
+    let mask: u64 = (1u64 << d) - 1
+    let acc: u64 = 0
+    let bits: u64 = 0
+    let at: u64 = 0
+    for i in 0..256 {
+        while bits < d {
+            acc = acc | (b[at].to_u64() << bits)
+            at += 1
+            bits += 8
+        }
+        f[i] = (acc & mask).to_u32()
+        acc = acc >> d
+        bits -= d
+    }
+    f
+}
+
+/// `round(2^d / q * x) mod 2^d`. `330282857 = floor(2^40 / q) + 1` is exact for these inputs.
+@inline
+@overflow(wrap)
+priv fn compress(x: u32, d: u64) -> u32 {
+    let n = (x.to_u64() << d) + 1664
+    (((n * 330282857) >> 40) & ((1u64 << d) - 1)).to_u32()
+}
+
+@inline
+@overflow(wrap)
+priv fn decompress(y: u32, d: u64) -> u32 {
+    ((y * Q + (1u32 << (d - 1).to_u32())) >> d.to_u32())
+}
+
+priv fn hash_g(a: [u8], b: [u8]) -> [u8; 64] {
+    let h = std.crypto.Sha3_512.new()
+    h.update(a)
+    h.update(b)
+    h.finish()
+}
+
+priv fn hash_h(a: [u8]) -> [u8; 32] {
+    let h = std.crypto.Sha3_256.new()
+    h.update(a)
+    h.finish()
+}
+
+/// ML-KEM.KeyGen_internal (Algorithm 16): fills `ek` (1568 bytes) and `dk` (3168 bytes).
+pub fn keygen(d: [u8; 32], z: [u8; 32], mut ek: [u8], mut dk: [u8])
+    requires ek.len == EK_LEN && dk.len == DK_LEN {
+    let kb: [u8; 1] = [4]
+    let g = hash_g(d, kb)
+    let s: [[u32; 256]; 4] = [[0; 256]; 4]
+    let e: [[u32; 256]; 4] = [[0; 256]; 4]
+    for i in 0..K {
+        s[i] = sample_noise(g[32..64], i.to_u8())
+        ntt(mut s[i])
+        e[i] = sample_noise(g[32..64], (K + i).to_u8())
+        ntt(mut e[i])
+    }
+    for i in 0..K {
+        let t: [u32; 256] = [0; 256]
+        for j in 0..K {
+            let a = sample_ntt(g[0..32], j.to_u8(), i.to_u8())
+            mul_acc(a, s[j], mut t)
+        }
+        add_into(mut t, e[i])
+        encode_bits(t, 12, mut ek[384 * i..384 * i + 384])
+        encode_bits(s[i], 12, mut dk[384 * i..384 * i + 384])
+    }
+    let _ = std.slice.copy_bytes(mut ek[1536..1568], g[0..32])
+    let _ = std.slice.copy_bytes(mut dk[1536..3104], ek)
+    let h = hash_h(ek)
+    let _ = std.slice.copy_bytes(mut dk[3104..3136], h)
+    let _ = std.slice.copy_bytes(mut dk[3136..3168], z)
+    std.mem.volatile_zero(mut g)
+    for i in 0..K {
+        std.mem.volatile_zero_slice(mut s[i])
+        std.mem.volatile_zero_slice(mut e[i])
+    }
+}
+
+/// K-PKE.Encrypt (Algorithm 14).
+priv fn pke_encrypt(ek: [u8], m: [u8], r: [u8], mut ct: [u8])
+    requires ek.len == EK_LEN && m.len == 32 && r.len == 32 && ct.len == CT_LEN {
+    let y: [[u32; 256]; 4] = [[0; 256]; 4]
+    for i in 0..K {
+        y[i] = sample_noise(r, i.to_u8())
+        ntt(mut y[i])
+    }
+    let rho = ek[1536..1568]
+    for i in 0..K {
+        let u: [u32; 256] = [0; 256]
+        for j in 0..K {
+            // Row and column swap places here: this is the transpose of the key's matrix.
+            let a = sample_ntt(rho, i.to_u8(), j.to_u8())
+            mul_acc(a, y[j], mut u)
+        }
+        inv_ntt(mut u)
+        let e1 = sample_noise(r, (K + i).to_u8())
+        add_into(mut u, e1)
+        for n in 0..256 { u[n] = compress(u[n], 11) }
+        encode_bits(u, 11, mut ct[352 * i..352 * i + 352])
+        std.mem.volatile_zero_slice(mut e1)
+    }
+    let v: [u32; 256] = [0; 256]
+    for i in 0..K {
+        let t = decode_bits(ek[384 * i..384 * i + 384], 12)
+        mul_acc(t, y[i], mut v)
+    }
+    inv_ntt(mut v)
+    let e2 = sample_noise(r, 8)
+    add_into(mut v, e2)
+    let mu = decode_bits(m, 1)
+    for n in 0..256 { v[n] = compress(csubq(v[n] + decompress(mu[n], 1)), 5) }
+    encode_bits(v, 5, mut ct[1408..1568])
+    std.mem.volatile_zero_slice(mut e2)
+    std.mem.volatile_zero_slice(mut mu)
+    for i in 0..K { std.mem.volatile_zero_slice(mut y[i]) }
+}
+
+/// K-PKE.Decrypt (Algorithm 15).
+@overflow(wrap)
+priv fn pke_decrypt(dk: [u8], ct: [u8]) -> [u8; 32] requires dk.len == PKE_DK_LEN && ct.len == CT_LEN {
+    let w: [u32; 256] = [0; 256]
+    for i in 0..K {
+        let u = decode_bits(ct[352 * i..352 * i + 352], 11)
+        for n in 0..256 { u[n] = decompress(u[n], 11) }
+        ntt(mut u)
+        let s = decode_bits(dk[384 * i..384 * i + 384], 12)
+        mul_acc(s, u, mut w)
+        std.mem.volatile_zero_slice(mut s)
+    }
+    inv_ntt(mut w)
+    let v = decode_bits(ct[1408..1568], 5)
+    for n in 0..256 { w[n] = compress(csubq(decompress(v[n], 5) + Q - w[n]), 1) }
+    let m: [u8; 32] = [0; 32]
+    encode_bits(w, 1, mut m)
+    std.mem.volatile_zero_slice(mut w)
+    m
+}
+
+/// The encapsulation key check of FIPS 203 §7.2: right length, every coefficient reduced.
+pub fn check_ek(ek: [u8]) -> bool {
+    if ek.len != EK_LEN { return false }
+    for i in 0..K {
+        let t = decode_bits(ek[384 * i..384 * i + 384], 12)
+        for n in 0..256 { if t[n] >= Q { return false } }
+    }
+    true
+}
+
+/// ML-KEM.Encaps_internal (Algorithm 17) with the caller's 32 random bytes `m`: fills `ct`
+/// (1568 bytes) and returns the shared secret.
+pub fn encapsulate(ek: [u8], m: [u8; 32], mut ct: [u8]) -> [u8; 32] fails { KemError }
+    requires ct.len == CT_LEN {
+    if !check_ek(ek) { fail .InvalidKey }
+    let h = hash_h(ek)
+    let g = hash_g(m, h)
+    pke_encrypt(ek, m, g[32..64], mut ct)
+    let ss: [u8; 32] = [0; 32]
+    let _ = std.slice.copy_bytes(mut ss, g[0..32])
+    std.mem.volatile_zero(mut g)
+    ss
+}
+
+/// ML-KEM.Decaps_internal (Algorithm 18). A ciphertext that was tampered with yields a
+/// pseudorandom secret instead of an error, chosen without a secret-dependent branch.
+pub fn decapsulate(dk: [u8], ct: [u8]) -> [u8; 32] fails { KemError } {
+    if dk.len != DK_LEN { fail .InvalidKey }
+    if ct.len != CT_LEN { fail .InvalidCiphertext }
+    let m = pke_decrypt(dk[0..1536], ct)
+    let g = hash_g(m, dk[3104..3136])
+    let ss: [u8; 32] = [0; 32]
+    let j = std.crypto.Shake256.new()
+    j.update(dk[3136..3168])
+    j.update(ct)
+    j.finish_into_wipe(mut ss)
+    let again: Vec<u8> = Vec.filled(CT_LEN, 0)
+    pke_encrypt(dk[1536..3104], m, g[32..64], mut again.slice_mut(0, CT_LEN))
+    let same: u8 = if std.crypto.ct_eq(again.view_of(), ct) { 1 } else { 0 }
+    std.crypto.ct_copy_if(same, mut ss, g[0..32])
+    std.mem.volatile_zero(mut m)
+    std.mem.volatile_zero(mut g)
+    ss
+}

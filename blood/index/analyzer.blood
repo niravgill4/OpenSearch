@@ -1,0 +1,48 @@
+/// Splits text into lowercase alphanumeric terms, for documents and queries alike.
+namespace opensearch.index
+
+/// One word of a text: its lowercase form, and where it sits in the text as bytes `from..to`.
+pub struct Word {
+    pub term: str
+    pub from: u64
+    pub to: u64
+}
+
+/// The next word of `text` at or after `at`, or `None` at the end. Continue from its `to`.
+pub fn next_word(text: str, at: u64) -> Option<Word> {
+    let b: [u8] = text
+    let from = at
+    while from < b.len && !word_char(b, from).0 { from += word_char(b, from).1 }
+    if from >= b.len { return .None }
+    let to = from
+    while to < b.len && b[to] < 128 && std.text.is_ascii_alnum(b[to]) { to += 1 }
+    if to == b.len || b[to] < 128 { return .Some(Word { term: std.text.lower(text[from..to]), from, to }) }
+
+    let term = std.text.lower(text[from..to])
+    while to < b.len && word_char(b, to).0 {
+        let d = std.bytes.decode_utf8_at(b, to) catch { _ => break }
+        // U+0130 is the one letter whose lowercase form is two characters.
+        let code: u32 = d.c
+        if code == 304 { term.push("i\u{307}") } else { term.push_char(std.text.lower_char(d.c)) }
+        to += d.len
+    }
+    .Some(Word { term, from, to })
+}
+
+/// Whether the character at `i` belongs to a word, and its length in bytes.
+priv fn word_char(b: [u8], i: u64) -> (bool, u64) {
+    if b[i] < 128 { return (std.text.is_ascii_alnum(b[i]), 1) }
+    let d = std.bytes.decode_utf8_at(b, i) catch { _ => return (false, 1) }
+    (std.text.is_alphanumeric(d.c), d.len)
+}
+
+/// The terms of `text`, in order. A term's place in the list is its position.
+pub fn tokenize(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while next_word(text, at) is .Some(w) {
+        at = w.to
+        out.push(w.term)
+    }
+    out
+}

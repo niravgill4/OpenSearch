@@ -1,0 +1,17 @@
+# The two things Blood has no library for: Tor (arti) and Windows DPAPI. The Blood browser starts
+# this program when it needs one of them. Its own workspace, so the main Rust build never sees it.
+[package]
+name = "opensearch-helper"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+opensearch-net = { path = "../../crates/opensearch-net" }
+opensearch-vault = { path = "../../crates/opensearch-vault" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[profile.release]
+strip = true
