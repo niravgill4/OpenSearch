@@ -20,9 +20,9 @@ pub fn age(message: Option<&str>, open: bool, store: &AgeStore, offer: Option<&O
         Some(offer) => {
             let pin = if offer.needs_pin { input("pin", "Code from the issuer", "", "") } else { String::new() };
             format!(
-                r#"<p>{} offers proofs of your age.</p><form data-send-all="age_get:">{pin}<button>Get them</button></form><div class="actions">{}</div>"#,
+                r#"<p>{} offers proofs of your age.</p><form data-send-all="age_get:">{pin}<div class="actions"><button>Get them</button>{}</div></form>"#,
                 escape_html(&host_of(&offer.issuer).unwrap_or_default()),
-                button("age_drop", "No, thanks"),
+                r#"<button type="button" data-send="age_drop">No, thanks</button>"#,
             )
         }
         None => field_form("age_offer", "Link from an issuer", "", "openid-credential-offer://…", "Read the offer"),
