@@ -22,6 +22,8 @@ fn home(saved: usize, words: &[String]) -> String {
         route: Route::Direct,
         vault: VaultState::Open,
         recent: &[],
+        stopped: 7,
+        web_search: true,
     })
 }
 
@@ -145,8 +147,8 @@ fn test_google_html_templates_and_snippet_normalization() {
         "Best cookie recipes, sugar cookies."
     );
     let home = home(42, &["cookies".to_string()]);
-    assert!(home.contains("Open<span>Search</span>"));
-    assert!(home.contains("42 pages"));
+    assert!(home.contains(r#"<p class="number">42</p>"#));
+    assert!(home.contains("pages in your library"));
 
     let images = vec![ImageResult {
         title: "Cookie Photo".to_string(),

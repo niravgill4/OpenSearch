@@ -162,6 +162,8 @@ impl OpenSearchApp {
             },
             vault: self.vault_state(),
             recent: &recent,
+            stopped: self.filters.stopped(),
+            web_search: self.settings.web_search,
         })
     }
 }
@@ -197,6 +199,7 @@ impl eframe::App for OpenSearchApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(fill))
             .show(ctx, |_| {});
-        self.show_page(ctx, frame, ctx.available_rect());
+        let area = chrome_ui::page_area(ctx, self.tab().is_website());
+        self.show_page(ctx, frame, area);
     }
 }

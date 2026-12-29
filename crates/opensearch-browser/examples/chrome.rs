@@ -57,7 +57,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "OpenSearch",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]),
+            viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]).with_decorations(false),
             ..Default::default()
         },
         Box::new(move |cc| {

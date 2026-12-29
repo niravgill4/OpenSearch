@@ -12,6 +12,9 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([720.0, 480.0])
+            // The window draws its own buttons beside the tabs.
+            .with_decorations(false)
             .with_title("OpenSearch"),
         ..Default::default()
     };
