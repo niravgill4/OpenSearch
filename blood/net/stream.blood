@@ -1,0 +1,97 @@
+/// Small helpers over TCP sockets.
+namespace opensearch.net.stream
+
+const CHUNK: u64 = 65536
+
+/// Reads exactly `n` bytes, and none beyond them.
+pub fn read_exact(fd: std.os.Fd, n: u64) -> Vec<u8> needs { std.sys.Net } fails { std.sys.IoError } {
+    let into = std.bytes.Bytes.with_capacity(n)
+    while into.len() < n {
+        if std.sys.Net.recv_upto(fd, mut into, n - into.len())? == 0 { fail std.sys.io(.UnexpectedEof, "socket") }
+    }
+    into.into_vec()
+}
+
+/// One direction of a tunnel. It reads again only once everything read before has been sent.
+struct Flow {
+    held: std.bytes.Bytes
+    sent: u64
+    ended: bool
+    closed: bool
+}
+
+priv fn Flow.new() -> Flow { Flow { held: std.bytes.Bytes.new(), sent: 0, ended: false, closed: false } }
+
+priv fn Flow.has_data(f: Flow) -> bool { f.sent < f.held.len() }
+
+priv fn Flow.fill(mut f: Flow, from: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    if f.has_data() || f.ended { return }
+    f.held.clear()
+    f.sent = 0
+    let got = std.sys.Net.recv_upto(from, mut f.held, CHUNK) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return
+        e => fail e
+    }
+    if got == 0 { f.ended = true }
+}
+
+priv fn Flow.drain(mut f: Flow, to: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    while f.has_data() {
+        f.sent += std.sys.Net.send_from(to, f.held, f.sent) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return
+            e => fail e
+        }
+    }
+    if f.ended && !f.closed {
+        f.closed = true
+        std.sys.Net.shutdown_write(to)?
+    }
+}
+
+/// Copies bytes both ways between `a` and `b` until both sides have finished, or one fails.
+pub fn tunnel(a: std.os.Fd, b: std.os.Fd) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(a, true)?
+    std.sys.Net.set_nonblocking(b, true)?
+    let up = Flow.new()
+    let down = Flow.new()
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let watched_a = std.sys.Interest.empty()
+    let watched_b = std.sys.Interest.empty()
+    let events: Vec<std.sys.PollEvent> = []
+    while !(up.closed && down.closed) {
+        watch(mut poller, a.borrow(), 0, mut watched_a, wanted(up, down))?
+        watch(mut poller, b.borrow(), 1, mut watched_b, wanted(down, up))?
+        let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+        for e in events {
+            if e.token.raw == 0 {
+                if e.readable || e.hangup || e.error { up.fill(a)? }
+            } else {
+                if e.readable || e.hangup || e.error { down.fill(b)? }
+            }
+        }
+        up.drain(b)?
+        down.drain(a)?
+    }
+}
+
+/// A socket is read while its outgoing flow is empty, and written while the other has data left.
+priv fn wanted(out: Flow, back: Flow) -> std.sys.Interest {
+    let i = std.sys.Interest.empty()
+    if !out.has_data() && !out.ended { i = i.with(.Readable) }
+    if back.has_data() { i = i.with(.Writable) }
+    i
+}
+
+priv fn watch(mut p: std.sys.Poller, fd: std.os.BorrowedFd, token: u64, mut now: std.sys.Interest, want: std.sys.Interest) needs { std.sys.Poll } fails { std.sys.IoError } {
+    if want == now { return }
+    let t = std.sys.Token { raw: token }
+    if want.is_empty() {
+        std.sys.Poll.deregister_fd(mut p, fd)?
+    } else if now.is_empty() {
+        std.sys.Poll.register_fd(mut p, fd, t, want)?
+    } else {
+        std.sys.Poll.modify_fd(mut p, fd, t, want)?
+    }
+    now = want
+}

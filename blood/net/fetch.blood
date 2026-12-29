@@ -1,0 +1,66 @@
+namespace opensearch.net
+
+const MAX_REDIRECTS: u64 = 5
+const MAX_PAGE_BYTES: u64 = 16777216
+
+@derive(Eq, Show)
+pub enum ShieldError {
+    /// A tracker or ad address, at the start or after a redirect.
+    Blocked { url: str }
+    BadUrl
+    /// Too many redirects, or one from `https` to `http`.
+    BadRedirect
+    Failed { reason: str }
+}
+
+/// Who is asking: the site in the address bar and the tab or profile. Cookies are kept per pair.
+pub struct Visitor {
+    pub top_site: str
+    pub profile: str
+}
+
+/// Fetches a page as a tab would. Every redirect is checked again, unlike in the Rust version,
+/// where a redirect could reach a blocked address.
+pub fn fetch_shielded(blocker: TrackerBlocker, mut jar: CookieJar, who: Visitor, url: str) -> opensearch.crawler.Fetched
+    needs { http.Client }
+    fails { ShieldError } {
+    let at = url.clone()
+    for _ in 0..MAX_REDIRECTS + 1 {
+        if blocker.blocks(at) { fail ShieldError.Blocked { url: at } }
+        let clean = sanitize_url(at)
+        let req = request(clean, jar.header(who.top_site, who.profile, clean))?
+        let got = http.Client.execute(req) catch { e => fail ShieldError.Failed { reason: "$e" } }
+        for c in got.headers.get_all("Set-Cookie") { let _ = jar.store(who.top_site, who.profile, clean, c) }
+        if !is_redirect(got.status) || got.header("Location") is .None {
+            return opensearch.crawler.Fetched {
+                status: got.status
+                content_type: got.header("Content-Type")
+                body: std.bytes.Bytes.from_vec(got.body).into_str_lossy()
+            }
+        }
+        let next = std.url.resolve(clean, got.header("Location").unwrap_or("")) catch { _ => fail ShieldError.BadRedirect }
+        if next.scheme != "https" && (next.scheme != "http" || clean.starts_with("https:")) { fail ShieldError.BadRedirect }
+        at = next.text
+    }
+    fail ShieldError.BadRedirect
+}
+
+priv fn is_redirect(status: u16) -> bool {
+    match status { 301 | 302 | 303 | 307 | 308 => true, _ => false }
+}
+
+priv fn request(url: str, cookies: Option<str>) -> http.ClientRequest fails { ShieldError } {
+    let r = http.ClientRequest.get(url).with_max_response_bytes(MAX_PAGE_BYTES).with_timeout(http.ClientTimeout { connect_ms: 5000, headers_ms: 15000, total_ms: 15000, idle_ms: 15000 })
+    let a = r.with_header("User-Agent", USER_AGENT) catch { _ => fail ShieldError.BadUrl }
+    let b = a.with_header("Accept-Language", ACCEPT_LANGUAGE) catch { _ => fail ShieldError.BadUrl }
+    let .Some(c) = cookies else { return b }
+    b.with_header("Cookie", c) catch { _ => fail ShieldError.BadUrl }
+}
+
+/// Gives the crawler the shielded path. It keeps no cookies.
+pub layer ShieldedPages(blocker: TrackerBlocker): opensearch.crawler.PageFetcher needs { http.Client } {
+    fn fetch(url: str) -> opensearch.crawler.Fetched fails { opensearch.crawler.FetchFailed } {
+        let jar = CookieJar.new()
+        fetch_shielded(blocker, mut jar, Visitor { top_site: "", profile: "" }, url) catch { _ => fail opensearch.crawler.FetchFailed {} }
+    }
+}

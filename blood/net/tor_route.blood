@@ -1,0 +1,44 @@
+namespace opensearch.net
+
+/// The first virtual address, 240.0.0.0. The range is reserved, so no real host has one.
+const VIRTUAL_NET: u32 = 0xf0000000
+
+/// The names given virtual addresses so far. One per isolation key; [[TorNames]] fills it and
+/// [[TorNet]] reads it.
+pub fn virtual_names() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> { std.sync.Shared.new_mutex([]) }
+
+/// Answers every lookup with a virtual address, so no name leaves this computer except to Tor.
+pub layer TorNames(known: std.sync.Shared<std.sync.Mutex<Vec<str>>>): http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        let index = known.with_mutex { mut n =>
+            let at: Option<u64> = try n.index_of(host)
+            if at is .Some(i) { i } else {
+                n.push(host.clone())
+                n.len() - 1
+            }
+        }
+        [std.sys.Ipv4Addr.from_bits(VIRTUAL_NET + index.to_u32()).text()]
+    }
+}
+
+/// Opens every connection through the SOCKS5 proxy on loopback port `port`, which is Tor's, and
+/// gives it the name instead of the virtual address. Different `isolation` keys use different
+/// circuits. Refuses every way to send that would go around the proxy.
+pub layer TorNet(known: std.sync.Shared<std.sync.Mutex<Vec<str>>>, port: u16, isolation: str): std.sys.Net needs { std.sys.Net } {
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        let host = addr.ip().text()
+        if addr.ip() is .V4(ip) && ip.bits() >= VIRTUAL_NET {
+            let index = (ip.bits() - VIRTUAL_NET).to_u64()
+            let found = known.with_mutex { mut n => if index < n.len() { Option.Some(n[index].clone()) } else { Option.None } }
+            let .Some(name) = found else { fail std.sys.io(.NotFound, "tor") }
+            host = name
+        }
+        opensearch.net.socks.connect(std.sys.SocketAddr.localhost(port), isolation, host, addr.port(), timeout)?
+    }
+
+    fn connect_start(_addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } { fail std.sys.io(.Denied, "tor") }
+    fn connect_fd(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError } { fail std.sys.io(.Denied, "tor") }
+    fn send_to(_fd: std.os.Fd, _addr: std.sys.SocketAddr, _bytes: [u8]) -> u64 fails { std.sys.IoError } { fail std.sys.io(.Denied, "tor") }
+
+    ..
+}

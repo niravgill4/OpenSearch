@@ -1,0 +1,18 @@
+url	https://www.google-analytics.com/collect?v=1	true	https://www.google-analytics.com/collect?v=1
+url	https://a.b.doubleclick.net/	true	https://a.b.doubleclick.net/
+url	https://notdoubleclick.net/	false	https://notdoubleclick.net/
+url	https://example.com/Pixel.gif?x	true	https://example.com/Pixel.gif?x=
+url	https://example.com/a?utm_source=x&b=2&FBCLID=y&a=1&si=2#sec	false	https://example.com/a?b=2&a=1#sec
+url	https://example.com/?q=a%20b&q=%C5%BC&z	false	https://example.com/?q=a+b&q=%C5%BC&z=
+url	https://example.com/?	false	https://example.com/
+url	https://example.com	false	https://example.com/
+url	https://user:pw@example.com:8443/p?igshid=1	false	https://user:pw@example.com:8443/p
+url	nonsense	false	nonsense
+url	https://cdn.example/gpt/pubads_impl.js	true	https://cdn.example/gpt/pubads_impl.js
+js	standard	28293c69d69d6860f68141707c23303b9786681db28afda6db656593acea97fe
+js	safer	edc859776d275adabe185669d666724ac8284615c9fa55b73a7667b9ddc922e4
+js	safest	edc859776d275adabe185669d666724ac8284615c9fa55b73a7667b9ddc922e4
+dns	example.com	000001000001000000000000076578616d706c6503636f6d0000010001
+share	0	b08cdf3481915f5a75b798df90427c636dc72ed7ffe64f174da4147194a33d3cf1e30dac044d23abcf637a45b824231399311f2bcf18b13ef58d08d6	67b5e42ca9d01d7e3317cd0e22842845e341aec699d6d3a344abbe1ae9e95e6c
+share	1	194561f189b3b71cd0f32692dcbf93982c32369d5567a1b4ac640bd0af94ef781ba501dba10f7661a563c80f7ce1da1ba78a8fd8c571f3c9ec758083	36c2a3ebc80eb22717f197055ad22821b6ad3b5eb35d3ec2ff078ad2eb5ac65f
+share	2	acccbbc00d27ed43a041bb4849f8eafe47f31e4cac87e8a5e7c619a73d31d442ec400a71a34453cc6c06b44cc2c3ff0e14bb90f30a6942f718f888d5	9d689f96386f80b773acb4f813ae8579f3b6ffd26d1fa90edcf87a7f7901b80c

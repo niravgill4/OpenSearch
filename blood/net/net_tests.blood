@@ -1,0 +1,108 @@
+namespace opensearch.net
+
+test "trackers are blocked, exceptions and look-alikes are not" {
+    provide { std.sys.Host } {
+        let t = TrackerBlocker.builtin()?
+        assert t.blocks("https://www.google-analytics.com/collect?v=1")
+        assert t.blocks("https://stats.g.doubleclick.net/x")
+        assert t.blocks("https://DOUBLECLICK.net./x")
+        assert t.blocks("https://example.com/assets/Pixel.gif?u=1")
+        assert !t.blocks("https://www.rust-lang.org/learn")
+        assert !t.blocks("https://notdoubleclick.net/")
+        assert !t.blocks("not a url")
+        assert t.blocks_host("ads.criteo.com") && t.blocks_host("criteo.com.") && !t.blocks_host("example.com")
+        let own = TrackerBlocker.from_rules("! note\n[Adblock]\n||ads.example^\n@@||good.ads.example^\n/track?")?
+        assert own.blocks("https://x.ads.example/") && !own.blocks("https://good.ads.example/track?x")
+        assert own.blocks("https://site.example/TRACK?id=1")
+    }
+}
+
+test "tracking parameters go, the rest stays in order" {
+    assert sanitize_url("https://example.com/p?utm_source=x&b=2&fbclid=abc&a=1&igshid=z#top") == "https://example.com/p?b=2&a=1#top"
+    assert sanitize_url("https://youtu.be/abc?si=xyz") == "https://youtu.be/abc"
+    assert sanitize_url("https://example.com/s?q=a%20b") == "https://example.com/s?q=a+b"
+    assert sanitize_url("not a url") == "not a url"
+}
+
+test "cookies stay with the site in the address bar" {
+    let jar = CookieJar.new()
+    assert jar.store("news.example", "tab-1", "https://www.news.example/login", "sid=abc; Path=/; HttpOnly")
+    assert jar.store("news.example", "tab-1", "https://news.example/", "theme=dark; Secure")
+    assert !jar.store("news.example", "tab-1", "https://tracker.example.org/p", "uid=1")
+    assert !jar.store("news.example", "tab-1", "https://news.example/", "=nameless")
+    assert jar.header("news.example", "tab-1", "https://news.example/a") == .Some("sid=abc; theme=dark")
+    assert jar.header("news.example", "tab-1", "http://news.example/a") == .Some("sid=abc")
+    assert jar.header("news.example", "tab-2", "https://news.example/a") == .None
+    assert jar.header("other.example", "tab-1", "https://news.example/a") == .None
+    assert jar.store("news.example", "tab-1", "https://news.example/", "sid=; Max-Age=0")
+    assert jar.header("news.example", "tab-1", "http://news.example/") == .None
+    jar.wipe_profile("tab-1")
+    assert jar.header("news.example", "tab-1", "https://news.example/") == .None
+}
+
+test "unrelated owners under one suffix are separate sites" {
+    assert site_of("https://a.b.example.com/x") == .Some("example.com")
+    assert site_of("https://shop.alice.co.uk/") == .Some("alice.co.uk")
+    assert site_of("https://bob.co.uk/") == .Some("bob.co.uk")
+    assert site_of("https://alice.github.io/") == .Some("alice.github.io")
+    assert site_of("http://127.0.0.1:80/") == .Some("127.0.0.1")
+    assert site_of("http://[::1]/") == .Some("[::1]")
+    assert site_of("http://localhost:3000/") == .Some("localhost")
+    assert site_of("nonsense") == .None
+}
+
+test "DNS messages follow RFC 1035 and broken ones are refused" {
+    let q = dns.query("example.com.")?
+    assert q.len() == 29 && q[12] == 7 && q[20] == 3
+    assert (try { let _ = dns.query("a..b")?
+        true } catch { _ => false }) == false
+    let reply = q.clone()
+    reply[7] = 2
+    for c in [0xc0u8, 12, 0, 5, 0, 1, 0, 0, 1, 0, 0, 2, 0xc0, 12] { reply.push(c) }
+    for c in [0xc0u8, 12, 0, 1, 0, 1, 0, 0, 1, 44, 0, 4, 93, 184, 216, 34] { reply.push(c) }
+    let a = dns.read_answer(reply)?
+    assert a.addresses == ["93.184.216.34"] && a.ttl_secs == 300
+    let b: [u8] = reply
+    for n in 0..b.len {
+        let whole = try { let _ = dns.read_answer(b[0..n])?
+            true } catch { _ => false }
+        assert !whole
+    }
+}
+
+test "the hardening script grows with the level" {
+    let s = preload_script(7, .Standard)
+    let safer = preload_script(7, .Safer)
+    assert s.contains("hardwareConcurrency") && s.contains("(7 & 1)") && !s.contains("@SEED@") && !s.contains("webgl")
+    assert safer.contains("webgl") && safer.contains("sendBeacon") && safer.ends_with("})();")
+}
+
+test "URLs, scripts, queries and state shares match the Rust version" {
+    provide { std.sys.Host } {
+        let t = TrackerBlocker.builtin()?
+        let wrong: Vec<str> = []
+        let shares: Vec<split_state.Share> = []
+        for line in std.text.lines(std.sys.Fs.read_text("interop/fixtures/rust_net.txt")?) {
+            let c = std.text.split(line, "\t")
+            let got = match c[0] {
+                "url" => "url\t${c[1]}\t${t.blocks(c[1])}\t${sanitize_url(c[1])}"
+                "js" => {
+                    let level: SecurityLevel = match c[1] { "standard" => .Standard, "safer" => .Safer, _ => .Safest }
+                    "js\t${c[1]}\t${std.enc.hex_str(std.hash.blake3(preload_script(12345, level)))}"
+                }
+                "dns" => "dns\t${c[1]}\t${std.enc.hex_str(dns.query(c[1])?)}"
+                _ => {
+                    let b = std.bytes.Bytes.new()
+                    let _ = b.push_hex_decoded(c[2])?
+                    let m = std.bytes.Bytes.new()
+                    let _ = m.push_hex_decoded(c[3])?
+                    shares.push(split_state.Share { index: shares.len(), total: 3, bytes: b.into_vec(), mac: opensearch.vault.arr32(m.view_of()) })
+                    line.clone()
+                }
+            }
+            if got != line { wrong.push("$line\n  got $got") }
+        }
+        assert wrong == []
+        assert split_state.join(shares, [9; 32])? == split_state.RoutingState { session_id: [5; 16], destination: [6; 32], epoch: 42, flags: 0x80000001 }
+    }
+}

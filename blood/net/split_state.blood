@@ -1,0 +1,90 @@
+/// Splits a session's routing state between relays that do not cooperate. Every share is needed
+/// to rebuild it, and any smaller set is uniformly random.
+namespace opensearch.net.split_state
+
+pub const STATE_LEN: u64 = 60
+
+@derive(Eq, Show)
+pub struct RoutingState {
+    pub session_id: [u8; 16]
+    pub destination: [u8; 32]
+    pub epoch: u64
+    pub flags: u32
+}
+
+pub struct Share {
+    pub index: u64
+    pub total: u64
+    pub bytes: Vec<u8>
+    pub mac: [u8; 32]
+}
+
+@derive(Copy, Eq, Show)
+pub enum SplitError {
+    /// Fewer than two shares, or not the full set.
+    WrongCount
+    /// A share is repeated, from another set, or altered.
+    BadShare
+    NoEntropy
+}
+
+pub fn RoutingState.encode(s: RoutingState) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(STATE_LEN, 0)
+    let _ = std.slice.copy_bytes(mut out.slice_mut(0, 16), s.session_id)
+    let _ = std.slice.copy_bytes(mut out.slice_mut(16, 48), s.destination)
+    let _ = std.slice.copy_bytes(mut out.slice_mut(48, 56), opensearch.vault.le64(s.epoch))
+    for i in 0..4 { out[56 + i] = ((s.flags >> (8 * i).to_u32()) & 255).to_u8() }
+    out
+}
+
+pub fn RoutingState.decode(b: [u8]) -> RoutingState requires b.len == STATE_LEN {
+    let session_id: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut session_id, b[0..16])
+    RoutingState {
+        session_id
+        destination: opensearch.vault.arr32(b[16..48])
+        epoch: std.bytes.load_u64_le(b, 48)
+        flags: std.bytes.load_u32_le(b, 56)
+    }
+}
+
+pub fn split(state: RoutingState, count: u64, key: [u8; 32]) -> Vec<Share> needs { std.sys.Random } fails { SplitError } {
+    if count < 2 { fail SplitError.WrongCount }
+    let rest = state.encode()
+    let out: Vec<Share> = []
+    for i in 0..count {
+        let bytes = if i + 1 == count { rest.clone() } else {
+            opensearch.vault.random(STATE_LEN) catch { _ => fail SplitError.NoEntropy }
+        }
+        if i + 1 < count { for j in 0..STATE_LEN { rest[j] = rest[j] ^ bytes[j] } }
+        out.push(Share { index: i, total: count, mac: mac(key, i, count, bytes), bytes })
+    }
+    opensearch.vault.wipe(mut rest)
+    out
+}
+
+/// Rebuilds the state from every share, in any order.
+pub fn join(shares: Vec<Share>, key: [u8; 32]) -> RoutingState fails { SplitError } {
+    let total = shares.len()
+    if total < 2 { fail SplitError.WrongCount }
+    let seen: Vec<bool> = Vec.filled(total, false)
+    let acc: Vec<u8> = Vec.filled(STATE_LEN, 0)
+    defer opensearch.vault.wipe(mut acc)
+    for s in shares {
+        if s.total != total { fail SplitError.WrongCount }
+        if s.index >= total || seen[s.index] || s.bytes.len() != STATE_LEN { fail SplitError.BadShare }
+        if !std.crypto.ct_eq(s.mac, mac(key, s.index, total, s.bytes)) { fail SplitError.BadShare }
+        seen[s.index] = true
+        for j in 0..STATE_LEN { acc[j] = acc[j] ^ s.bytes[j] }
+    }
+    RoutingState.decode(acc)
+}
+
+priv fn mac(key: [u8; 32], index: u64, total: u64, bytes: [u8]) -> [u8; 32] {
+    let h = std.hash.Blake3.keyed(key)
+    h.update(b"opensearch-oblivious-share-v1")
+    h.update(opensearch.vault.le64(index))
+    h.update(opensearch.vault.le64(total))
+    h.update(bytes)
+    h.finish()
+}

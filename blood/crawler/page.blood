@@ -46,7 +46,8 @@ priv fn resolve(base: str, href: str) -> Option<str> {
     if u is .Some(full) { canonical_url(full.text) } else { .None }
 }
 
-priv fn is_tracking(name: str) -> bool {
+/// Whether a query parameter (lowercase) only identifies the visitor or a campaign.
+pub fn is_tracking(name: str) -> bool {
     match name {
         "fbclid" | "gclid" | "dclid" | "msclkid" | "mc_cid" | "mc_eid" | "yclid" | "_hsenc" | "_hsmi" => true
         _ => name.starts_with("utm_")
@@ -54,7 +55,7 @@ priv fn is_tracking(name: str) -> bool {
 }
 
 @derive(Eq, Ord)
-struct Pair { key: str, value: str }
+pub struct Pair { pub key: str, pub value: str }
 
 /// One spelling for a web address: no fragment, no tracking parameters (`utm_*`, `fbclid`, ...)
 /// and the other parameters sorted. `None` for anything but `http` and `https`.
@@ -83,7 +84,7 @@ pub fn canonical_url(raw: str) -> Option<str> {
 }
 
 /// Decodes one `key=value`. A broken `%` escape leaves the piece as it is written.
-priv fn decode_pair(piece: str) -> Pair {
+pub fn decode_pair(piece: str) -> Pair {
     let at: u64 = 0
     let p: Option<std.url.Param> = try std.url.next_param(piece, mut at)
     if p is .Some(x) { return Pair { key: x.key, value: x.value } }

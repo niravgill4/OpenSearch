@@ -74,3 +74,10 @@ pub fn Reader.take_str(mut r: Reader, b: [u8]) -> str fails { BadWire } {
     let raw = r.take_bytes(b)?
     std.bytes.to_str(raw) catch { _ => fail BadWire { at: r.at } }
 }
+
+/// An owned copy of `b`.
+pub fn copy(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(b.len, 0)
+    let _ = std.slice.copy_bytes(mut out, b)
+    out
+}

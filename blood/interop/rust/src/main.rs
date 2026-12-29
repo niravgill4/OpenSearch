@@ -4,6 +4,9 @@ use opensearch_index::{DocumentInput, InvertedIndex};
 use opensearch_ranker::{CsrLinkGraph, Ranker};
 use opensearch_vault::{Argon2Params, HybridKeypair, Vault, PAGE_PAYLOAD_SIZE};
 use rand::{CryptoRng, RngCore};
+use opensearch_ipc::{encode_frame, BrokerRequest, BrokerResponse, SearchHitDto, TabRoutingMode};
+use opensearch_net::*;
+use std::{collections::HashMap, sync::Arc};
 use std::{env, fmt::Write as _, fs, path::Path};
 
 /// Emits 0, 1, 2, ... 250, 0, ... so the Blood side can replay the same "random" bytes.
@@ -46,6 +49,85 @@ fn fixtures(dir: &Path) {
     v.commit().unwrap();
     search_fixtures(dir);
     crawl_fixtures(dir);
+    net_fixtures(dir);
+    ipc_fixtures(dir);
+}
+
+fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+
+const NET_URLS: &[&str] = &[
+    "https://www.google-analytics.com/collect?v=1", "https://a.b.doubleclick.net/", "https://notdoubleclick.net/", "https://example.com/Pixel.gif?x",
+    "https://example.com/a?utm_source=x&b=2&FBCLID=y&a=1&si=2#sec", "https://example.com/?q=a%20b&q=%C5%BC&z", "https://example.com/?", "https://example.com",
+    "https://user:pw@example.com:8443/p?igshid=1", "nonsense", "https://cdn.example/gpt/pubads_impl.js",
+];
+
+fn net_fixtures(dir: &Path) {
+    let mut out = String::new();
+    let t = TrackerBlocker::with_builtin_rules();
+    for u in NET_URLS { writeln!(out, "url\t{u}\t{}\t{}", t.should_block(u), sanitize_url(u)).unwrap(); }
+    for (name, level) in [("standard", SecurityLevel::Standard), ("safer", SecurityLevel::Safer), ("safest", SecurityLevel::Safest)] {
+        let js = FingerprintShield::preload_hardening_js_with_level(12345, level);
+        writeln!(out, "js\t{name}\t{}", blake3::hash(js.as_bytes()).to_hex()).unwrap();
+    }
+    writeln!(out, "dns\texample.com\t{}", hex(&dns::build_dns_a_query("example.com").unwrap())).unwrap();
+    let state = SessionRoutingState { session_id: [5; 16], destination_hash: [6; 32], epoch: 42, route_flags: 0x8000_0001 };
+    for s in SplitStateCoordinator::split(&state, 3, &[9; 32]).unwrap() {
+        writeln!(out, "share\t{}\t{}\t{}", s.share_index, hex(&s.share_bytes), hex(&s.mac)).unwrap();
+    }
+    write(dir, "rust_net.txt", out.as_bytes());
+}
+
+fn ipc_fixtures(dir: &Path) {
+    let requests = [
+        BrokerRequest::Ping,
+        BrokerRequest::FetchUrl { tab_id: 7, url: "https://example.com/ż".into(), top_level_site: "https://example.com".into(), routing: TabRoutingMode::TorIsolated },
+        BrokerRequest::SearchQuery { query: "rust engine".into(), limit: 10 },
+        BrokerRequest::Autocomplete { prefix: "ru".into(), limit: 5 },
+    ];
+    let hit = |doc_id, url: &str, title: &str, snippet: &str, score| SearchHitDto { doc_id, url: url.into(), title: title.into(), snippet: snippet.into(), score };
+    let responses = [
+        BrokerResponse::Pong,
+        BrokerResponse::FetchedDocument { status: 200, content_type: Some("text/html".into()), body: "<p>hi</p>".into(), preload_js: "js".into() },
+        BrokerResponse::FetchedDocument { status: 404, content_type: None, body: String::new(), preload_js: String::new() },
+        BrokerResponse::Blocked { reason: "tracker".into() },
+        BrokerResponse::SearchResults { total_hits: 2, elapsed_micros: 99, results: vec![hit(3, "u", "t", "s", 1.5), hit(4, "", "", "", -0.25)] },
+        BrokerResponse::Suggestions(vec!["rust".into(), "ruby".into()]),
+        BrokerResponse::Error("no".into()),
+    ];
+    let mut out = String::new();
+    for r in &requests { writeln!(out, "{}", hex(&encode_frame(r).unwrap())).unwrap(); }
+    for r in &responses { writeln!(out, "{}", hex(&encode_frame(r).unwrap())).unwrap(); }
+    write(dir, "rust_ipc.txt", out.as_bytes());
+}
+
+/// Runs three Rust relays, the last one an exit, and prints `id port key` for each. Stops when
+/// standard input closes.
+fn serve_relays() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let directory = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
+    let blocker = Arc::new(TrackerBlocker::with_builtin_rules());
+    let mut servers = Vec::new();
+    for n in 1..=3u8 {
+        let s = MixNodeServer::start(rt.handle(), [n; 16], "127.0.0.1:0", directory.clone(), n == 3, blocker.clone(), reqwest::Client::new()).unwrap();
+        let i = s.info();
+        rt.block_on(async { directory.write().await.insert(i.id, i.addr); });
+        println!("{n} {} {}", i.addr.port(), hex(&i.public_key.to_bytes()));
+        servers.push(s);
+    }
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+
+/// Sends a tracker request through the relays a file lists as `id port key`, and prints the reply.
+/// The exit must refuse it, so nothing leaves this computer.
+fn ask_relays(path: &str) {
+    let route: Vec<MixRelayInfo> = fs::read_to_string(path).unwrap().lines().map(|l| {
+        let p: Vec<&str> = l.split(' ').collect();
+        let key: Vec<u8> = (0..p[2].len()).step_by(2).map(|i| u8::from_str_radix(&p[2][i..i + 2], 16).unwrap()).collect();
+        MixRelayInfo { id: [p[0].parse().unwrap(); 16], addr: format!("127.0.0.1:{}", p[1]).parse().unwrap(), public_key: opensearch_vault::HybridPublicKey::from_bytes(&key).unwrap() }
+    }).collect();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let r = rt.block_on(MixnetClient::send_request(&route, "GET", "https://ad.doubleclick.net/x", Vec::new())).unwrap();
+    println!("{} {}", r.status, String::from_utf8_lossy(&r.body));
 }
 
 const QUERIES: &[&str] = &[
@@ -165,6 +247,8 @@ fn main() {
         ["fixtures", dir] => fixtures(Path::new(dir)),
         ["read-vault", path, pass] => read_vault(path, pass),
         ["read-index", path, pass] => read_index(path, pass),
-        _ => { eprintln!("usage: fixtures DIR | read-vault PATH PASS | read-index PATH PASS"); std::process::exit(2) }
+        ["serve-relays"] => serve_relays(),
+        ["ask-relays", path] => ask_relays(path),
+        _ => { eprintln!("usage: fixtures DIR | read-vault PATH PASS | read-index PATH PASS | serve-relays | ask-relays PATH"); std::process::exit(2) }
     }
 }

@@ -1,0 +1,81 @@
+namespace opensearch.net
+
+fn info(r: relay.Relay, listener: std.os.Fd) -> relay.RelayInfo needs { std.sys.Net } fails { std.sys.IoError } {
+    relay.RelayInfo { id: r.id, address: std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), public: r.keys.public.clone() }
+}
+
+fn new_relay(n: u8, allow_exit: bool) -> relay.Relay needs { std.sys.Random } fails { opensearch.vault.VaultError } {
+    relay.Relay { id: [n; 16], keys: opensearch.vault.HybridKeypair.generate()?, allow_exit }
+}
+
+fn show(r: Result<exit.ExitResponse, relay.RelayError>) -> str {
+    match r {
+        .Ok { value } => "${value.status} ${std.bytes.to_str(value.body) ?? "?"}"
+        .Err { .. } => "refused"
+    }
+}
+
+fn get(url: str) -> exit.ExitRequest { exit.ExitRequest { method: "GET", url: url.clone(), body: [] } }
+
+test "a request crosses three relays, and the exit filters it" {
+    let config = http.ClientStubConfig { routes: [http.StubRoute.ok(.Get, .Url { url: "https://site.example/" }, 200, http.ClientHeaders.new(), std.bytes.of_str("through the mix"))] }
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.Client.Stub(move config) } {
+        let blocker = TrackerBlocker.builtin()?
+        let r1 = new_relay(1, false)?
+        let r2 = new_relay(2, false)?
+        let r3 = new_relay(3, true)?
+        let l1 = listen_local()?
+        defer std.sys.Net.close_quiet(move l1)
+        let l2 = listen_local()?
+        defer std.sys.Net.close_quiet(move l2)
+        let l3 = listen_local()?
+        defer std.sys.Net.close_quiet(move l3)
+        let route: Vec<relay.RelayInfo> = [info(r1, l1)?, info(r2, l2)?, info(r3, l3)?]
+        let got: Vec<str> = []
+        let covered = false
+        scope {
+            let a = fork { relay.serve(r1, l1, route, blocker, 2) }
+            let b = fork { relay.serve(r2, l2, route, blocker, 2) }
+            let c = fork { relay.serve(r3, l3, route, blocker, 2) }
+            for url in ["https://site.example/", "https://ad.doubleclick.net/x", "https://down.example/", "nonsense"] {
+                let r: Result<exit.ExitResponse, relay.RelayError> = try relay.send_request(route, get(url))
+                got.push(show(r))
+            }
+            let no_exit: Vec<relay.RelayInfo> = [relay.RelayInfo { id: r1.id, address: route[0].address, public: r1.keys.public.clone() }]
+            let r: Result<exit.ExitResponse, relay.RelayError> = try relay.send_request(no_exit, get("https://site.example/"))
+            got.push(show(r))
+            let c1: Option<()> = try relay.send_cover(route)
+            covered = c1 is .Some(_)
+            a.cancel()
+            b.cancel()
+            c.cancel()
+        }
+        assert got == ["200 through the mix", "403 blocked by OpenSearch TrackerBlocker", "502 exit fetch failed", "400 invalid url", "refused"]
+        assert covered
+    }
+}
+
+test "a record is read privately from two servers over HTTP" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.LiteralLookup } {
+        let records: Vec<Vec<u8>> = [std.bytes.of_str("alpha"), std.bytes.of_str("beta"), std.bytes.of_str("gamma-long")]
+        let l1 = listen_local()?
+        defer std.sys.Net.close_quiet(move l1)
+        let l2 = listen_local()?
+        defer std.sys.Net.close_quiet(move l2)
+        let a = "http://127.0.0.1:${std.sys.Net.local_port(l1)?}/pir"
+        let b = "http://127.0.0.1:${std.sys.Net.local_port(l2)?}/pir"
+        let db = opensearch.pir.Database.new(records)?
+        let got = ""
+        scope {
+            let s1 = fork { provide { pir_http.PirApp(db) } { http.serve_on(l1, http.ServeOptions {}, { _ => .Continue }) catch { _ => () } } }
+            let s2 = fork { provide { pir_http.PirApp(db) } { http.serve_on(l2, http.ServeOptions {}, { _ => .Continue }) catch { _ => () } } }
+            provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                let r: Option<Vec<u8>> = try pir_http.query(a, b, 3, 1)
+                got = std.bytes.to_str(r ?? []) ?? "?"
+            }
+            s1.cancel()
+            s2.cancel()
+        }
+        assert got == "beta\0\0\0\0\0\0"
+    }
+}

@@ -1,0 +1,155 @@
+/// The network side: tracker blocking, encrypted DNS, per-site cookies, proxies and the mixnet.
+namespace opensearch.net
+
+/// Blocks ads, trackers and telemetry before a socket opens. Reads three EasyList rule forms:
+/// `||domain^`, `@@||domain^` and plain substrings.
+pub struct TrackerBlocker {
+    priv blocked: std.SecureMap<str, bool>
+    priv allowed: std.SecureMap<str, bool>
+    priv patterns: Vec<str>
+}
+
+const BUILTIN_RULES: str = r"
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||adservice.google.com^
+||google-analytics.com^
+||googletagmanager.com^
+||connect.facebook.net^
+||pixel.facebook.com^
+||analytics.tiktok.com^
+||bat.bing.com^
+||scorecardresearch.com^
+||adnxs.com^
+||criteo.com^
+||taboola.com^
+||outbrain.com^
+||pubmatic.com^
+||rubiconproject.com^
+||openx.net^
+||casalemedia.com^
+||adsrvr.org^
+||bidswitch.net^
+||smartadserver.com^
+||amazon-adsystem.com^
+||moatads.com^
+||quantserve.com^
+||mediavine.com^
+||adthrive.com^
+||mgid.com^
+||revcontent.com^
+||popads.net^
+||popcash.net^
+||propellerads.com^
+||adsterra.com^
+||exoclick.com^
+||juicyads.com^
+||mixpanel.com^
+||segment.io^
+||hotjar.com^
+||chartbeat.com^
+/pixel.gif
+/beacon.js
+/pagead/
+/popunder
+/adserver
+/gpt/pubads
+"
+
+pub fn TrackerBlocker.builtin() -> TrackerBlocker needs { std.sys.Random } fails { std.sys.IoError } {
+    TrackerBlocker.from_rules(BUILTIN_RULES)?
+}
+
+/// Reads one rule per line. Lines starting with `!` or `[` are comments.
+pub fn TrackerBlocker.from_rules(rules: str) -> TrackerBlocker needs { std.sys.Random } fails { std.sys.IoError } {
+    let blocked: std.SecureMap<str, bool> = std.SecureMap.new()?
+    let allowed: std.SecureMap<str, bool> = std.SecureMap.new()?
+    let patterns: Vec<str> = []
+    for raw in std.text.lines(rules) {
+        let line = std.text.lower(std.text.trim(raw))
+        if line.is_empty() || line.starts_with("!") || line.starts_with("[") { continue }
+        if line.starts_with("@@||") {
+            let d = rule_domain(line, 4)
+            if !d.is_empty() { allowed.insert(d, true) }
+        } else if line.starts_with("||") {
+            let d = rule_domain(line, 2)
+            if !d.is_empty() { blocked.insert(d, true) }
+        } else {
+            patterns.push(line)
+        }
+    }
+    TrackerBlocker { blocked, allowed, patterns }
+}
+
+priv fn rule_domain(line: str, from: u64) -> str {
+    let to = line.len()
+    let b: [u8] = line
+    while to > from && b[to - 1] == '^' { to -= 1 }
+    std.text.concat("", line[from..to])
+}
+
+/// Whether a connection to `host` must be refused. This is all a proxy can see.
+pub fn TrackerBlocker.blocks_host(t: TrackerBlocker, host: str) -> bool {
+    let h = plain_host(host)
+    !covers(t.allowed, h) && covers(t.blocked, h)
+}
+
+/// Whether a request for `url` must be refused.
+pub fn TrackerBlocker.blocks(t: TrackerBlocker, url: str) -> bool {
+    let u: Option<std.url.Url> = try std.url.parse(url)
+    let .Some(full) = u else { return false }
+    if full.host.is_empty() { return false }
+    let h = plain_host(full.host)
+    if covers(t.allowed, h) { return false }
+    if covers(t.blocked, h) { return true }
+    let text = std.text.lower(url)
+    for p in t.patterns { if text.contains(p) { return true } }
+    false
+}
+
+/// Lowercase without the final dot, so `Doubleclick.net.` is the same host.
+priv fn plain_host(host: str) -> str {
+    let h = std.text.lower(host)
+    if h.ends_with(".") { std.text.concat("", h[0..h.len() - 1]) } else { h }
+}
+
+/// Whether `host` or a parent domain of it is in `set`.
+priv fn covers(set: std.SecureMap<str, bool>, host: str) -> bool {
+    let at: u64 = 0
+    while true {
+        if set.contains_str(host[at..host.len()]) { return true }
+        let .Some(dot) = std.text.find_byte_from(host, at) { c => c == '.' } else { return false }
+        at = dot + 1
+    }
+    false
+}
+
+/// Removes tracking parameters (`utm_*`, `fbclid`, ...) and keeps the rest in order. Text that is
+/// not a URL comes back unchanged.
+pub fn sanitize_url(raw: str) -> str {
+    let parsed: Option<std.url.Url> = try std.url.parse(raw)
+    let .Some(u) = parsed else { return raw.clone() }
+    let .Some(query) = u.query else { return u.text }
+    let to = std.text.find_byte_from(u.text, 0) { c => c == '?' }
+    let out = std.text.concat("", u.text[0..to ?? u.text.len()])
+    let first = true
+    for piece in std.text.split(query, "&") {
+        if piece.is_empty() { continue }
+        let p = opensearch.crawler.decode_pair(piece)
+        if is_tracking_param(std.text.lower(p.key)) { continue }
+        out.push(if first { "?" } else { "&" })
+        first = false
+        std.url.encode_form(mut out, p.key)
+        out.push("=")
+        std.url.encode_form(mut out, p.value)
+    }
+    if u.fragment is .Some(f) {
+        out.push("#")
+        out.push(f)
+    }
+    out
+}
+
+/// The crawler's list, and the share identifiers of Instagram and YouTube.
+priv fn is_tracking_param(name: str) -> bool { name == "igshid" || name == "si" || opensearch.crawler.is_tracking(name) }

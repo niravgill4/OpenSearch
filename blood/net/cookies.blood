@@ -1,0 +1,97 @@
+namespace opensearch.net
+
+/// Two-label suffixes under which unrelated owners register names. The full Public Suffix List
+/// has thousands; these are the ones most people meet. The Rust version has none, so there
+/// `a.co.uk` and `b.co.uk` count as one site.
+priv fn is_shared_suffix(two: str) -> bool {
+    match two {
+        "co.uk" | "org.uk" | "ac.uk" | "gov.uk" | "me.uk" | "net.uk" | "ltd.uk" | "plc.uk" | "nhs.uk" => true
+        "com.au" | "net.au" | "org.au" | "edu.au" | "gov.au" | "id.au" => true
+        "co.nz" | "org.nz" | "net.nz" | "govt.nz" | "ac.nz" => true
+        "co.jp" | "ne.jp" | "or.jp" | "ac.jp" | "go.jp" => true
+        "com.br" | "net.br" | "org.br" | "gov.br" => true
+        "co.in" | "net.in" | "org.in" | "gov.in" | "ac.in" | "firm.in" | "gen.in" | "ind.in" => true
+        "com.cn" | "net.cn" | "org.cn" | "gov.cn" | "edu.cn" => true
+        "co.za" | "org.za" | "gov.za" | "co.kr" | "or.kr" | "go.kr" | "com.mx" | "com.ar" | "com.tr" | "com.tw" => true
+        "com.hk" | "com.sg" | "com.my" | "com.pk" | "com.bd" | "com.ng" | "com.eg" | "com.sa" | "com.ua" | "com.vn" => true
+        "com.ph" | "com.co" | "com.pe" | "com.pl" | "net.pl" | "org.pl" | "co.id" | "or.id" | "co.il" | "org.il" | "co.th" | "co.ke" => true
+        "github.io" | "gitlab.io" | "pages.dev" | "workers.dev" | "vercel.app" | "netlify.app" | "web.app" | "firebaseapp.com" => true
+        "herokuapp.com" | "blogspot.com" | "wordpress.com" | "tumblr.com" | "myshopify.com" | "azurewebsites.net" | "cloudfront.net" | "appspot.com" => true
+        _ => false
+    }
+}
+
+/// The site a URL belongs to: the registrable domain, or the whole host for an IP address.
+/// `None` when there is no host, which is never first-party to anything.
+pub fn site_of(url: str) -> Option<str> {
+    let parsed: Option<std.url.Url> = try std.url.parse(url)
+    let .Some(u) = parsed else { return .None }
+    let host = u.host
+    if host.ends_with(".") { host = std.text.concat("", host[0..host.len() - 1]) }
+    if host.is_empty() { return .None }
+    let ip: Option<std.sys.Ipv4Addr> = try std.sys.Ipv4Addr.parse(host)
+    if ip is .Some(_) || host.starts_with("[") { return .Some(host) }
+    let labels = std.text.split(host, ".")
+    let n = labels.len()
+    if n <= 2 { return .Some(host) }
+    let two = "${labels[n - 2]}.${labels[n - 1]}"
+    .Some(if is_shared_suffix(two) { "${labels[n - 3]}.$two" } else { two })
+}
+
+struct Cookie {
+    site: str
+    profile: str
+    name: str
+    value: str
+    /// Only for `https`.
+    secure: bool
+}
+
+/// Cookies kept apart by the site in the address bar and by profile. Third-party cookies are
+/// never stored or sent.
+pub struct CookieJar { priv cookies: Vec<Cookie> }
+
+pub fn CookieJar.new() -> CookieJar { CookieJar { cookies: [] } }
+
+/// Stores a `Set-Cookie` header that answered `request_url` while the tab showed `top_site`.
+/// `false` when it was refused as third-party or malformed.
+pub fn CookieJar.store(mut jar: CookieJar, top_site: str, profile: str, request_url: str, header: str) -> bool {
+    if !is_first_party(top_site, request_url) { return false }
+    let parts = std.text.split(header, ";")
+    let halves: Option<std.text.Pair> = try std.text.split_once(parts[0], "=")
+    let .Some(nv) = halves else { return false }
+    let name = std.text.concat("", std.text.trim(nv.before))
+    if name.is_empty() { return false }
+    let value = std.text.concat("", std.text.trim(nv.after))
+    let secure = false
+    let expired = false
+    for i in 1..parts.len() {
+        let a = std.text.lower(std.text.trim(parts[i]))
+        if a == "secure" { secure = true }
+        if a == "max-age=0" || a.starts_with("max-age=-") { expired = true }
+    }
+    jar.cookies.retain { c => !(c.site == top_site && c.profile == profile && c.name == name) }
+    if !expired { jar.cookies.push(Cookie { site: top_site.clone(), profile: profile.clone(), name, value, secure }) }
+    true
+}
+
+/// The `Cookie` header for `request_url`, or `None` when there is nothing to send.
+pub fn CookieJar.header(jar: CookieJar, top_site: str, profile: str, request_url: str) -> Option<str> {
+    if !is_first_party(top_site, request_url) { return .None }
+    let encrypted = request_url.starts_with("https:")
+    let pairs: Vec<str> = []
+    for c in jar.cookies {
+        if c.site == top_site && c.profile == profile && (encrypted || !c.secure) { pairs.push("${c.name}=${c.value}") }
+    }
+    if pairs.is_empty() { return .None }
+    pairs.sort()
+    .Some(std.text.join(pairs, "; "))
+}
+
+/// Forgets a profile, as when a private tab closes.
+pub fn CookieJar.wipe_profile(mut jar: CookieJar, profile: str) { jar.cookies.retain { c => c.profile != profile } }
+
+priv fn is_first_party(top_site: str, request_url: str) -> bool {
+    let .Some(s) = site_of(request_url) else { return false }
+    s == top_site
+}

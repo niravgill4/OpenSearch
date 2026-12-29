@@ -1,0 +1,135 @@
+namespace opensearch.net
+
+fn listen_local() -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 16 })?
+}
+
+/// Answers one request with its own request line and host, so a test sees what arrived.
+fn answer_once(listener: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let c = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move c)
+    let got = std.bytes.Bytes.new()
+    while !text_of(got).contains("\r\n\r\n") {
+        if std.sys.Net.recv_upto(c, mut got, 4096)? == 0 { return }
+    }
+    let lines = std.text.split(text_of(got), "\r\n")
+    let body = lines[0].clone()
+    for l in lines { if std.text.lower(l).starts_with("host:") || std.text.lower(l).starts_with("cookie:") { body.push("|$l") } }
+    std.sys.Net.send(c, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")?
+}
+
+fn text_of(b: std.bytes.Bytes) -> str { b.to_str() ?? "" }
+
+/// Two names, one public in spirit and one that points at the local machine.
+priv layer TestNames: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        match host {
+            "site.test" | "rebind.test" | "127.0.0.1" => ["127.0.0.1"]
+            _ => fail http.FetchError.NoAddress { host: host.clone() }
+        }
+    }
+}
+
+fn code_for(proxy: u16, host: str, port: u16) -> bool needs { std.sys.Net } {
+    let fd: Option<std.os.Fd> = try socks.connect(std.sys.SocketAddr.localhost(proxy), "tab-1", host, port, .None)
+    match fd {
+        .Some(f) => {
+            std.sys.Net.close_quiet(move f)
+            true
+        }
+        .None => false
+    }
+}
+
+test "the proxy tunnels, and refuses trackers, private addresses and everything when offline" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, TestNames } {
+        let blocker = TrackerBlocker.builtin()?
+        let offline = std.sync.Atomic.new(false)
+        let site = listen_local()?
+        defer std.sys.Net.close_quiet(move site)
+        let open = listen_local()?
+        defer std.sys.Net.close_quiet(move open)
+        let strict = listen_local()?
+        defer std.sys.Net.close_quiet(move strict)
+        let at = std.sys.Net.local_port(site)?
+        let open_port = std.sys.Net.local_port(open)?
+        let strict_port = std.sys.Net.local_port(strict)?
+        let seen: Vec<bool> = []
+        let page = ""
+        scope {
+            let a = fork { proxy.serve(open, blocker, offline, proxy.ProxyConfig { workers: 4, allow_local: true }) }
+            let b = fork { proxy.serve(strict, blocker, offline, proxy.ProxyConfig { workers: 2 }) }
+            let s = fork { let _ = try answer_once(site) }
+            let known = virtual_names()
+            defer std.sync.Shared.release_mutex(move known)
+            provide { std.sys.Net = TorNet(known, open_port, "tab-1"), http.HostLookup = TorNames(known) } {
+                provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                    let jar = CookieJar.new()
+                    let got: Option<opensearch.crawler.Fetched> = try fetch_shielded(blocker, mut jar, Visitor { top_site: "site.test", profile: "p" }, "http://site.test:$at/a?utm_source=x&b=1")
+                    if got is .Some(f) { page = f.body }
+                }
+            }
+            s.join_ok()
+            seen.push(code_for(open_port, "ads.doubleclick.net", 443))
+            seen.push(code_for(open_port, "unknown.test", 80))
+            seen.push(code_for(strict_port, "rebind.test", at))
+            seen.push(code_for(strict_port, "localhost", at))
+            offline.store(true, .Relaxed)
+            seen.push(code_for(open_port, "site.test", at))
+            a.cancel()
+            b.cancel()
+        }
+        assert page == "GET /a?b=1 HTTP/1.1|Host: site.test:$at"
+        assert seen == [false, false, false, false, false]
+    }
+}
+
+fn dns_reply(a: u8) -> Vec<u8> {
+    let r = dns.query("example.com") ?? []
+    r[7] = 1
+    for c in [0xc0u8, 12, 0, 1, 0, 1, 0, 0, 0, 5, 0, 4, 93, 184, 216, a] { r.push(c) }
+    r
+}
+
+test "names are looked up over HTTPS, cached, and never fall back" {
+    let config = http.ClientStubConfig { routes: [http.StubRoute.ok(.Post, .Url { url: DEFAULT_DOH }, 200, http.ClientHeaders.new(), dns_reply(34))] }
+    provide { std.sys.Random.Live, std.sys.Clock.Live, http.Client.Stub(move config) } {
+        provide { EncryptedDns(DEFAULT_DOH) } {
+            assert http.HostLookup.resolve("Example.com")? == ["93.184.216.34"]
+            http.ClientStubCtrl.clear_routes()
+            assert http.HostLookup.resolve("example.com")? == ["93.184.216.34"]
+            assert http.HostLookup.resolve("[::1]")? == ["::1"]
+            let miss: Option<Vec<str>> = try http.HostLookup.resolve("other.example")
+            assert miss is .None
+        }
+    }
+}
+
+test "redirects are checked like first requests, and cookies stay first-party" {
+    let to_tracker = http.ClientHeaders.new()
+    to_tracker.append("Location", "https://ad.doubleclick.net/x")?
+    let down = http.ClientHeaders.new()
+    down.append("Location", "http://site.example/plain")?
+    let hop = http.ClientHeaders.new()
+    hop.append("Location", "/end?fbclid=1")?
+    hop.append("Set-Cookie", "sid=1")?
+    let config = http.ClientStubConfig {
+        routes: [
+            http.StubRoute.ok(.Get, .Url { url: "https://site.example/t" }, 302, move to_tracker, [])
+            http.StubRoute.ok(.Get, .Url { url: "https://site.example/d" }, 302, move down, [])
+            http.StubRoute.ok(.Get, .Url { url: "https://site.example/h" }, 302, move hop, [])
+            http.StubRoute.ok(.Get, .Url { url: "https://site.example/end" }, 200, http.ClientHeaders.new(), std.bytes.of_str("done"))
+        ]
+    }
+    provide { std.sys.Host, http.Client.Stub(move config) } {
+        let blocker = TrackerBlocker.builtin()?
+        let jar = CookieJar.new()
+        let who = Visitor { top_site: "site.example", profile: "p" }
+        let t: Result<opensearch.crawler.Fetched, ShieldError> = try fetch_shielded(blocker, mut jar, who, "https://site.example/t")
+        assert t is .Err { error: .Blocked { .. } }
+        let d: Result<opensearch.crawler.Fetched, ShieldError> = try fetch_shielded(blocker, mut jar, who, "https://site.example/d")
+        assert d is .Err { error: .BadRedirect }
+        assert fetch_shielded(blocker, mut jar, who, "https://site.example/h")?.body == "done"
+        assert jar.header("site.example", "p", "https://site.example/") == .Some("sid=1")
+    }
+}

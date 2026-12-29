@@ -1,0 +1,59 @@
+namespace opensearch.net
+
+/// Quad9's resolver by address, so not even its own name is looked up in the clear. Its
+/// certificate covers the address.
+pub const DEFAULT_DOH: str = "https://9.9.9.9/dns-query"
+
+const MIN_TTL_SECS: u32 = 60
+const MAX_TTL_SECS: u32 = 3600
+const MAX_CACHED: u64 = 4096
+const NS_PER_SEC: u64 = 1000000000
+
+struct Cached { addresses: Vec<str>, until_ns: u64 }
+
+/// Looks names up over HTTPS (RFC 8484) and never asks the operating system. The client it sends
+/// through must resolve with `http.LiteralLookup`, so `endpoint` has to name an address.
+pub layer EncryptedDns(endpoint: str): http.HostLookup needs { http.Client, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let cache: std.sync.Mutex<std.SecureMap<str, Cached>> = new_cache()?
+    defer close_cache(move cache)
+
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        let bare = if host.starts_with("[") && host.ends_with("]") { std.text.concat("", host[1..host.len() - 1]) } else { host.clone() }
+        if http.parse_ip(bare) is .Some(_) { return [bare] }
+        let name = std.text.lower(host)
+        let now = std.sys.Clock.now()
+        let known = cache.with { mut c => fresh(c, name, now) }
+        if known is .Some(addresses) { return addresses }
+        let answer = ask(endpoint, name) catch { _ => fail http.FetchError.NoAddress { host: name } }
+        if answer.addresses.is_empty() { fail http.FetchError.NoAddress { host: name } }
+        let ttl = std.num.min<u32>(std.num.max<u32>(answer.ttl_secs, MIN_TTL_SECS), MAX_TTL_SECS).to_u64()
+        cache.with { mut c =>
+            if c.len() >= MAX_CACHED { c.clear() }
+            c.insert(name.clone(), Cached { addresses: answer.addresses.clone(), until_ns: now + ttl * NS_PER_SEC })
+        }
+        answer.addresses
+    }
+}
+
+priv fn new_cache() -> std.sync.Mutex<std.SecureMap<str, Cached>> needs { std.sys.Random } fails { std.sys.IoError } {
+    let empty: std.SecureMap<str, Cached> = std.SecureMap.new()?
+    std.sync.Mutex.new(move empty)
+}
+
+priv fn close_cache(move cache: std.sync.Mutex<std.SecureMap<str, Cached>>) { let _ = std.sync.Mutex.into_inner(move cache) }
+
+priv fn fresh(c: std.SecureMap<str, Cached>, name: str, now: u64) -> Option<Vec<str>> {
+    if c.get_cloned_str(name) is .Some(hit) && hit.until_ns > now { .Some(hit.addresses) } else { .None }
+}
+
+struct LookupFailed {}
+
+priv fn ask(endpoint: str, name: str) -> dns.Answer needs { http.Client } fails { LookupFailed } {
+    let q = dns.query(name) catch { _ => fail LookupFailed {} }
+    let r = http.ClientRequest.post(endpoint).with_bytes_body(move q).with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 4000, total_ms: 4000, idle_ms: 4000 }).with_max_response_bytes(65536)
+    let r2 = r.with_header("Content-Type", "application/dns-message") catch { _ => fail LookupFailed {} }
+    let r3 = r2.with_header("Accept", "application/dns-message") catch { _ => fail LookupFailed {} }
+    let got = http.Client.execute(r3) catch { _ => fail LookupFailed {} }
+    if got.status != 200 { fail LookupFailed {} }
+    dns.read_answer(got.body) catch { _ => fail LookupFailed {} }
+}

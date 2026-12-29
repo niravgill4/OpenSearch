@@ -1,0 +1,62 @@
+namespace opensearch.ipc
+
+fn requests() -> Vec<Request> {
+    [
+        .Ping
+        .FetchUrl { tab_id: 7, url: "https://example.com/ż", top_level_site: "https://example.com", routing: .TorIsolated }
+        .SearchQuery { query: "rust engine", limit: 10 }
+        .Autocomplete { prefix: "ru", limit: 5 }
+    ]
+}
+
+fn responses() -> Vec<Response> {
+    [
+        .Pong
+        .FetchedDocument { status: 200, content_type: .Some("text/html"), body: "<p>hi</p>", preload_js: "js" }
+        .FetchedDocument { status: 404, content_type: .None, body: "", preload_js: "" }
+        .Blocked { reason: "tracker" }
+        .SearchResults { total_hits: 2, elapsed_micros: 99, results: [Hit { doc_id: 3, url: "u", title: "t", snippet: "s", score: 1.5 }, Hit { doc_id: 4, url: "", title: "", snippet: "", score: -0.25 }] }
+        .Suggestions { words: ["rust", "ruby"] }
+        .Error { reason: "no" }
+    ]
+}
+
+/// The Rust version's frames for the same messages, one hex line each.
+test "messages have the Rust version's bytes and read back" {
+    provide { std.sys.Host } {
+        let lines = std.text.lines(std.sys.Fs.read_text("interop/fixtures/rust_ipc.txt")?)
+        let i: u64 = 0
+        for r in requests() {
+            let f = encode_request(r)?
+            assert std.enc.hex_str(f) == lines[i]
+            assert decode_request(f)? == r
+            i += 1
+        }
+        for r in responses() {
+            let f = encode_response(r)?
+            assert std.enc.hex_str(f) == lines[i]
+            assert decode_response(f)? == r
+            i += 1
+        }
+        assert i == lines.len()
+    }
+}
+
+test "cut, oversized and altered frames are refused without a trap" {
+    for r in responses() {
+        let f = encode_response(r)?
+        let b: [u8] = f
+        for n in 0..b.len {
+            let cut: Option<Response> = try decode_response(b[0..n])
+            assert cut is .None
+        }
+        for i in 4..b.len {
+            let bent = f.clone()
+            bent[i] = bent[i] ^ 0xff
+            let _ = try decode_response(bent)
+            let _ = try decode_request(bent)
+        }
+    }
+    let huge: Result<u64, IpcError> = try frame_len([0, 0, 0, 255])
+    assert huge is .Err { error: .TooLarge { .. } }
+}

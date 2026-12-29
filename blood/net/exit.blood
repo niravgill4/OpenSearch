@@ -1,0 +1,65 @@
+/// What travels inside the innermost onion layer: one web request, and its sealed answer.
+namespace opensearch.net.exit
+
+/// The most of a web page that fits in one reply packet.
+pub const MAX_BODY: u64 = opensearch.net.sphinx.PACKET_LEN - 128
+const REPLY_HEADER: u64 = 26
+
+pub struct ExitRequest {
+    pub method: str
+    pub url: str
+    pub body: Vec<u8>
+}
+
+pub struct ExitResponse {
+    pub status: u16
+    pub body: Vec<u8>
+}
+
+/// A key for the reply, then the request.
+pub fn encode_request(reply_key: [u8; 32], r: ExitRequest) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(reply_key)
+    opensearch.wire.put_str(mut out, r.method)
+    opensearch.wire.put_str(mut out, r.url)
+    opensearch.wire.put_bytes(mut out, r.body)
+    out.into_vec()
+}
+
+/// Reads what follows the reply key.
+pub fn decode_request(b: [u8]) -> ExitRequest fails { opensearch.wire.BadWire } {
+    let r = opensearch.wire.Reader.new()
+    ExitRequest { method: r.take_str(b)?, url: r.take_str(b)?, body: opensearch.wire.copy(r.take_bytes(b)?) }
+}
+
+/// Seals a reply into one packet-sized frame, shortening the body to fit.
+pub fn seal_reply(key: [u8; 32], r: ExitResponse) -> Vec<u8> needs { std.sys.Random } fails { opensearch.net.sphinx.SphinxError } {
+    let plain = std.bytes.Bytes.new()
+    plain.push_u16_le(r.status)
+    let body: [u8] = r.body
+    opensearch.wire.put_bytes(mut plain, body[0..std.num.min<u64>(body.len, MAX_BODY)])
+    let p = plain.view_of()
+    let frame = opensearch.net.sphinx.noise()?
+    let len = p.len + opensearch.vault.xchacha.TAG_LEN
+    frame[24] = (len >> 8).to_u8()
+    frame[25] = (len & 255).to_u8()
+    let nonce = opensearch.wire.copy(frame.view_of()[0..24])
+    opensearch.vault.xchacha.seal_into(key, nonce, b"", p, mut frame.slice_mut(REPLY_HEADER, REPLY_HEADER + len)) catch { _ => fail opensearch.net.sphinx.SphinxError.TooLarge }
+    frame
+}
+
+/// Opens a reply. A relay that refused answers with noise, which fails here as `Corrupt`.
+pub fn open_reply(key: [u8; 32], frame: [u8]) -> ExitResponse fails { opensearch.net.sphinx.SphinxError } {
+    if frame.len != opensearch.net.sphinx.PACKET_LEN { fail opensearch.net.sphinx.SphinxError.Corrupt }
+    let len = (frame[24].to_u64() << 8) | frame[25].to_u64()
+    let tag = opensearch.vault.xchacha.TAG_LEN
+    if len < tag || REPLY_HEADER + len > frame.len { fail opensearch.net.sphinx.SphinxError.Corrupt }
+    let plain: Vec<u8> = Vec.filled(len - tag, 0)
+    opensearch.vault.xchacha.open_into(key, frame[0..24], b"", frame[REPLY_HEADER..REPLY_HEADER + len], mut plain) catch { _ => fail opensearch.net.sphinx.SphinxError.Corrupt }
+    read_response(plain) catch { _ => fail opensearch.net.sphinx.SphinxError.Corrupt }
+}
+
+priv fn read_response(b: [u8]) -> ExitResponse fails { opensearch.wire.BadWire } {
+    let r = opensearch.wire.Reader.new()
+    ExitResponse { status: r.take_u16(b)?, body: opensearch.wire.copy(r.take_bytes(b)?) }
+}
