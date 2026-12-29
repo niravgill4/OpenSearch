@@ -8,6 +8,7 @@ records the network card, outside of the browsers, and the names in the opening 
 encrypted connection are counted. It cannot see what is inside the connections.
 """
 
+import base64
 import collections, ctypes, datetime, html, json, os, pathlib, shutil, struct, subprocess, sys, tempfile, threading, time, urllib.request
 
 SITES = [
@@ -238,11 +239,26 @@ def browsers(opensearch):
     edge, chrome = installed("Microsoft/Edge/Application/msedge.exe"), installed("Google/Chrome/Application/chrome.exe")
     quiet = ["--no-first-run", "--no-default-browser-check"]
     return {
-        "OpenSearch": (opensearch, lambda folder: [], lambda folder: {"OPENSEARCH_DATA": folder}),
+        "OpenSearch": (opensearch, lambda folder: skip(folder, ".opensearch.onboarded", "1"), lambda folder: {"OPENSEARCH_DATA": folder}),
         "Edge": (edge, lambda folder: [f"--user-data-dir={folder}", *quiet], lambda _: {}),
         "Chrome": (chrome, lambda folder: [f"--user-data-dir={folder}", *quiet], lambda _: {}),
-        "Firefox": (installed("Mozilla Firefox/firefox.exe"), lambda folder: ["-no-remote", "-profile", folder], lambda _: {}),
+        "Firefox": (installed("Mozilla Firefox/firefox.exe"), lambda folder: [*skip(folder, "user.js", WELCOME), "-no-remote", "-profile", folder], lambda _: {}),
     }
+
+
+# Firefox's welcome and terms, which cover the window until somebody answers them.
+WELCOME = "".join(f'user_pref("{name}", {value});\n' for name, value in [
+    ("termsofuse.bypassNotification", "true"),
+    ("datareporting.policy.dataSubmissionPolicyBypassNotification", "true"),
+    ("browser.preonboarding.enabled", "false"),
+    ("browser.aboutwelcome.enabled", "false"),
+])
+
+
+def skip(folder, name, text):
+    """Leaves out a browser's welcome, as --no-first-run does for Edge and Chrome."""
+    (pathlib.Path(folder) / name).write_text(text)
+    return []
 
 
 def version(path):
@@ -282,7 +298,7 @@ def measure(name, path, arguments, environment, folder):
             recording.mark(site)
             address(f"https://{site}/", enter=True)
             time.sleep(SECONDS["site"])
-        picture(folder / f"{name}.png")
+            picture(folder / f"{name}-{site}.jpg")
         members = family(browser.pid)
         stop.set()
         watcher.join()
@@ -293,10 +309,14 @@ def measure(name, path, arguments, environment, folder):
 
 
 def picture(path):
+    """A small picture of the screen, also in the log for readers who cannot download files."""
     run("powershell", "-NoProfile", "-Command", f"""
         Add-Type -AssemblyName System.Windows.Forms, System.Drawing
         $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object System.Drawing.Bitmap $s.Width, $s.Height
-        [System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save('{path}')""", check=False)
+        [System.Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size)
+        (New-Object System.Drawing.Bitmap $b, 480, 360).Save('{path}', [System.Drawing.Imaging.ImageFormat]::Jpeg)""", check=False)
+    if path.exists():
+        print("PICTURE", path.stem, base64.b64encode(path.read_bytes()).decode())
 
 
 # The results
@@ -382,7 +402,7 @@ def main(opensearch, folder):
     today = datetime.date.today().isoformat()
     about = [
         f"Measured on {today} by the makers of OpenSearch, on a computer of GitHub, so this is not an independent test. Anyone can repeat it with .github/scoreboard.py.",
-        "Every browser started with a new profile and its own defaults. Nobody answered questions about cookies on the websites, so they load less than they would for a visitor who agrees.",
+        "Every browser started with a new profile and its own defaults, without its welcome. Nobody answered questions about cookies on the websites, so they load less than they would for a visitor who agrees.",
         f"The websites: {', '.join(SITES)}. A domain counts as tracking if DuckDuckGo's public list blocks it. Websites change with every visit, so small differences mean nothing.",
     ]
     (folder / "scoreboard.json").write_text(json.dumps({"date": today, "sites": SITES, "versions": versions, "results": results}, indent=1))
