@@ -157,3 +157,33 @@ fn test_10k_docs_sub_5ms_search_and_autocomplete() {
     // In debug mode allow generous headroom, while still verifying fast execution
     assert!(q_elapsed.as_millis() < 50, "query took {:?}", q_elapsed);
 }
+
+#[test]
+fn test_removed_documents_are_not_found_and_the_rest_still_are() {
+    let mut index = InvertedIndex::new();
+    for (site, body) in [("a.example", "secret clinic visit"), ("b.example", "garden plan visit")] {
+        index.add_document(DocumentInput {
+            url: format!("https://{site}/"),
+            domain: site.to_string(),
+            title: site.to_string(),
+            headings: String::new(),
+            anchor_text: String::new(),
+            body: body.to_string(),
+            filetype: "html".to_string(),
+            timestamp_unix: 1,
+        });
+    }
+    index.commit_lexicon().unwrap();
+    assert_eq!(index.remove_documents(|d| d.domain == "a.example"), [0]);
+
+    assert!(Ranker::search(&index, "clinic", 10).results.is_empty());
+    assert!(index.autocomplete("clin", 5).is_empty());
+    let left = Ranker::search(&index, "visit", 10).results;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].url, "https://b.example/");
+    assert_eq!(index.live_docs().count(), 1);
+    let bytes = index.to_bytes().unwrap();
+    assert!(!bytes.windows(6).any(|w| w == b"clinic"), "a removed word is still stored");
+    let reloaded = InvertedIndex::from_bytes(&bytes).unwrap();
+    assert_eq!(Ranker::search(&reloaded, "garden", 10).results.len(), 1);
+}

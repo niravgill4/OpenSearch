@@ -1,6 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aes_gcm::{Aes256Gcm, Nonce as AesNonce};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -28,6 +28,7 @@ const FORMAT_VERSION: u32 = 1;
 
 /// Encrypted 64 KiB page-aligned local vault (`.osvault`).
 pub struct Vault {
+    path: PathBuf,
     file: File,
     kek: Option<LockedKey>,
     keyring: Option<Keyring>,
@@ -60,9 +61,10 @@ impl Vault {
             .read(true)
             .write(true)
             .create_new(true)
-            .open(path)?;
+            .open(&path)?;
 
         let mut vault = Self {
+            path: path.as_ref().to_path_buf(),
             file,
             kek: Some(kek),
             keyring: Some(keyring),
@@ -86,7 +88,7 @@ impl Vault {
     ) -> Result<Self, VaultError> {
         harden_process_memory();
 
-        let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+        let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
         let mut sb = [0u8; SUPERBLOCK_SIZE];
         file.seek(SeekFrom::Start(0))?;
         file.read_exact(&mut sb).map_err(|_| VaultError::InvalidFormat)?;
@@ -152,6 +154,7 @@ impl Vault {
         }
 
         Ok(Self {
+            path: path.as_ref().to_path_buf(),
             file,
             kek: Some(kek),
             keyring: Some(keyring),
@@ -322,6 +325,57 @@ impl Vault {
         self.write_superblock()?;
         self.file.sync_all()?;
         Ok(())
+    }
+
+    /// Replaces everything in the vault with `contents`. The new data is written to a second file
+    /// that then takes the first one's place, so a crash part-way leaves the old vault whole.
+    pub fn replace_contents(&mut self, contents: &[u8]) -> Result<(), VaultError> {
+        self.ensure_unlocked()?;
+        let mut next_path = self.path.clone().into_os_string();
+        next_path.push(".new");
+        let next_path = PathBuf::from(next_path);
+        let next_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&next_path)?;
+
+        let old_file = std::mem::replace(&mut self.file, next_file);
+        let old_pages = (self.page_count, std::mem::take(&mut self.page_hashes));
+        if let Err(e) = self.write_all_pages(contents) {
+            self.file = old_file;
+            (self.page_count, self.page_hashes) = old_pages;
+            let _ = std::fs::remove_file(&next_path);
+            return Err(e);
+        }
+        // Windows does not replace a file that is open.
+        drop(old_file);
+        self.file = File::open(&next_path)?;
+        std::fs::rename(&next_path, &self.path)?;
+        self.file = OpenOptions::new().read(true).write(true).open(&self.path)?;
+        Ok(())
+    }
+
+    fn write_all_pages(&mut self, contents: &[u8]) -> Result<(), VaultError> {
+        let chunks = contents.chunks(PAGE_PAYLOAD_SIZE);
+        self.page_count = chunks.len() as u64;
+        self.page_hashes = vec![[0u8; 32]; chunks.len()];
+        for (page_id, chunk) in chunks.enumerate() {
+            let mut page = Zeroizing::new([0u8; PAGE_PAYLOAD_SIZE]);
+            page[..chunk.len()].copy_from_slice(chunk);
+            self.write_page(page_id as u64, &page)?;
+        }
+        self.commit()
+    }
+
+    /// Every page's plaintext in order, padded with zeros to a whole number of pages.
+    pub fn read_contents(&mut self) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let mut out = Zeroizing::new(Vec::with_capacity(self.page_count as usize * PAGE_PAYLOAD_SIZE));
+        for page_id in 0..self.page_count {
+            out.extend_from_slice(self.read_page(page_id)?.as_slice());
+        }
+        Ok(out)
     }
 
     /// Locks the vault, zeroizing all keys in RAM.

@@ -145,6 +145,26 @@ impl ShieldedClient {
     }
 }
 
+impl ShieldedClient {
+    /// Sends `body` to a service the user has an account with. Cookies are neither sent nor kept.
+    pub async fn post(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: String,
+    ) -> Result<(u16, Vec<u8>), NetError> {
+        if self.blocker.should_block(url) {
+            return Err(NetError::BlockedByShield { url: url.to_string() });
+        }
+        let mut request = self.http.post(url).body(body);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = request.send().await?;
+        Ok((response.status().as_u16(), response.bytes().await?.to_vec()))
+    }
+}
+
 impl PageFetcher for ShieldedClient {
     fn fetch<'a>(
         &'a self,

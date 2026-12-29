@@ -3,9 +3,10 @@ use std::time::Duration;
 
 use opensearch_browser::search_page::{
     normalize_snippet, render_home_html, render_index_html, render_scriptless_page_html,
-    render_serp_html, render_vault_html, render_welcome_html, ImageResult,
+    render_serp_html, render_vault_html, render_welcome_html, HomeView, ImageResult, ResultsView,
+    Route, VaultState,
 };
-use opensearch_browser::ui::letterbox_bounds;
+use opensearch_browser::chrome::letterbox_bounds;
 use opensearch_browser::{BrowserBroker, JobSandbox, RenderNode, RenderTree, SandboxConfig};
 use opensearch_ranker::{SearchResponse, SearchResult};
 use opensearch_index::{DocumentInput, InvertedIndex};
@@ -13,6 +14,31 @@ use opensearch_ipc::{
     decode_frame, encode_frame, BrokerRequest, BrokerResponse, IpcError, TabRoutingMode,
     MAX_FRAME_BYTES,
 };
+
+fn home(saved: usize, words: &[String]) -> String {
+    render_home_html(&HomeView {
+        saved,
+        words,
+        route: Route::Direct,
+        vault: VaultState::Open,
+        recent: &[],
+    })
+}
+
+fn results(query: &str, response: &SearchResponse, images: &[ImageResult], tab: &str, more: bool) -> String {
+    render_serp_html(&ResultsView {
+        query,
+        response,
+        images,
+        excerpts: None,
+        tab,
+        saved: 42,
+        more,
+        page: 1,
+        searching: false,
+        web: true,
+    })
+}
 
 #[test]
 fn test_ipc_framing_roundtrip_and_size_limit() {
@@ -50,7 +76,7 @@ fn test_render_tree_strips_scripts_and_extracts_nodes() {
           </body>
         </html>
     "#;
-    let tree = RenderTree::from_html(html);
+    let tree = RenderTree::from_html("https://example.com/", html);
     assert_eq!(tree.title, "Test Page");
     assert!(tree.nodes.contains(&RenderNode::Heading {
         level: 1,
@@ -61,7 +87,7 @@ fn test_render_tree_strips_scripts_and_extracts_nodes() {
         .contains(&RenderNode::Paragraph("Local pure-Rust rendering.".to_string())));
     assert!(tree.nodes.contains(&RenderNode::Link {
         text: "Example".to_string(),
-        href: "https://example.com".to_string()
+        href: "https://example.com/".to_string()
     }));
 }
 
@@ -118,9 +144,9 @@ fn test_google_html_templates_and_snippet_normalization() {
         normalize_snippet("Best   cookie  recipes , sugar  cookies ."),
         "Best cookie recipes, sugar cookies."
     );
-    let home = render_home_html(42, &["cookies".to_string()], false);
-    assert!(home.contains("OpenSearch"));
-    assert!(home.contains("42 documents cached locally"));
+    let home = home(42, &["cookies".to_string()]);
+    assert!(home.contains("Open<span>Search</span>"));
+    assert!(home.contains("42 pages"));
 
     let images = vec![ImageResult {
         title: "Cookie Photo".to_string(),
@@ -130,9 +156,7 @@ fn test_google_html_templates_and_snippet_normalization() {
         domain: "example.com".to_string(),
     }];
 
-    let serp = render_serp_html(
-        "cookie recipes",
-        &SearchResponse {
+    let serp = results("cookie recipes", &SearchResponse {
             total_hits: 1,
             elapsed_micros: 1200,
             results: vec![SearchResult {
@@ -142,34 +166,18 @@ fn test_google_html_templates_and_snippet_normalization() {
                 snippet: "Try chewy chocolate chip cookie recipes.".to_string(),
                 score: 10.0,
             }],
-        },
-        &images,
-        None,
-        "all",
-        42,
-        true,
-        1,
-    );
+        }, &images, "all", true);
     assert!(serp.contains("Best Cookie Recipes"));
-    assert!(serp.contains("<b>cookie</b>"));
+    assert!(serp.contains("<mark>cookie</mark>"));
     assert!(serp.contains("Next"));
     // Asking a result's site for its icon would tell it who is searching.
     assert!(!serp.contains("favicon.ico"));
 
-    let img_serp = render_serp_html(
-        "cookie recipes",
-        &SearchResponse {
+    let img_serp = results("cookie recipes", &SearchResponse {
             total_hits: 1,
             elapsed_micros: 1200,
             results: Vec::new(),
-        },
-        &images,
-        None,
-        "images",
-        42,
-        false,
-        1,
-    );
+        }, &images, "images", false);
     assert!(img_serp.contains("cookie_thumb.jpg"));
 
     // Letterboxing snaps 1234x765 to 1200x700 centered
@@ -178,23 +186,24 @@ fn test_google_html_templates_and_snippet_normalization() {
     assert_eq!((lx, ly), (17.0, 82.5));
 
     // Scriptless Safest mode strips <script>
-    let tree = RenderTree::from_html("<html><head><title>Safe</title><script>evil()</script></head><body><p>Hello</p></body></html>");
+    let tree = RenderTree::from_html("https://example.com/", "<html><head><title>Safe</title><script>evil()</script></head><body><p>Hello</p></body></html>");
     let safest_html = render_scriptless_page_html("https://example.com", &tree);
     assert!(!safest_html.contains("evil()"));
-    assert!(safest_html.contains("Safest Mode"));
+    assert!(safest_html.contains("set to Safest"));
 
     let welcome = render_welcome_html(false, "Safer", false);
-    assert!(welcome.contains("Beta 0.1"));
-    assert!(welcome.contains("Direct Shielded"));
-    assert!(welcome.contains("Tor Anonymous"));
+    assert!(welcome.contains("beta 0.1"));
+    assert!(welcome.contains("set_mode:direct"));
+    assert!(welcome.contains("set_mode:tor"));
     assert!(welcome.contains("finish_onboarding"));
 
     let vault_page = render_vault_html(false, false, true, 12, None);
-    assert!(vault_page.contains("Create Encrypted Vault"));
-    assert!(vault_page.contains("vault_submit:"));
+    assert!(vault_page.contains("Create vault"));
+    // A passphrase is sent as typed, spaces included, whether or not it is shown.
+    assert!(vault_page.contains(r#"data-send="vault_submit:" data-exact"#));
 
     let index_page = render_index_html(12, "https://example.com", "C:\\docs", None);
-    assert!(index_page.contains("Index Local Folder"));
+    assert!(index_page.contains("index_folder:"));
 }
 
 #[test]
@@ -211,32 +220,54 @@ fn test_addresses_and_terms_never_become_script() {
             score: 1.0,
         }],
     };
-    let serp = render_serp_html("q", &resp, &[], None, "all", 1, false, 1);
-    for handler in serp.split("onclick=\"").skip(1) {
-        let script = &handler[..handler.find('"').unwrap()];
-        assert!(!script.contains("example.com"), "address in script: {script}");
+    let serp = results("q", &resp, &[], "all", false);
+    assert!(!serp.contains("onclick"));
+    for script in serp.split("<script>").skip(1) {
+        let script = &script[..script.find("</script>").unwrap()];
+        assert!(!script.contains("example.com"), "address in script");
     }
 
-    let tree = RenderTree::from_html("<body><a href=\"https://example.com/x'+alert(1)+'\">x</a></body>");
+    let tree = RenderTree::from_html("https://example.com/", "<body><a href=\"https://example.com/x'+alert(1)+'\">x</a></body>");
     let page = render_scriptless_page_html("https://example.com", &tree);
-    assert!(page.contains("osSend('nav:' + this.getAttribute('href'))"));
+    assert!(page.contains(r#"<a href="https://example.com/x'+alert(1)+'" data-nav>"#));
     assert!(!page.contains("nav:https"));
 
-    let home = render_home_html(1, &["</script><b>".to_string()], false);
+    let home = home(1, &["</script><b>".to_string()]);
     assert!(!home.contains("</script><b>"));
 }
 
 #[test]
 fn test_pages_send_commands_only_through_the_sealed_channel_and_wipe_asks_first() {
     let vault = render_vault_html(true, true, true, 1, None);
-    assert!(vault.contains("if (confirm("));
+    assert!(vault.contains(r#"data-send="vault_wipe" data-ask="#) && vault.contains("if (confirm(ask))"));
     for page in [
         vault,
-        render_home_html(1, &[], false),
+        home(1, &[]),
         render_welcome_html(false, "Safer", false),
         render_index_html(1, "u", "f", None),
     ] {
         assert!(page.contains("osSend("));
         assert!(!page.contains("window.ipc"));
     }
+}
+
+#[test]
+fn test_found_words_are_marked_without_breaking_the_markup() {
+    let hit = |snippet: &str| SearchResponse {
+        total_hits: 1,
+        elapsed_micros: 1,
+        results: vec![SearchResult {
+            doc_id: 0,
+            url: "https://example.com/".to_string(),
+            title: "t".to_string(),
+            snippet: snippet.to_string(),
+            score: 1.0,
+        }],
+    };
+    // A query that matches the markup or an escape must not end up inside either.
+    let page = results("mark amp", &hit("A mark & more"), &[], "all", false);
+    assert!(page.contains("A <mark>mark</mark> &amp; more"));
+    // Letters whose lower case is longer than they are.
+    let page = results("stanbul", &hit("\u{130}\u{130} stanbul"), &[], "all", false);
+    assert!(page.contains("\u{130}\u{130} <mark>stanbul</mark>"));
 }

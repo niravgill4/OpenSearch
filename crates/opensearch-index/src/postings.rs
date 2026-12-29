@@ -68,6 +68,17 @@ impl TermPostings {
         });
     }
 
+    /// The same postings less those of the documents in `gone`.
+    pub fn without(self, gone: &RoaringBitmap) -> Self {
+        let mut kept = Self::default();
+        for posting in self.blocks.into_iter().flat_map(|b| b.postings) {
+            if !gone.contains(posting.doc_id) {
+                kept.push(posting);
+            }
+        }
+        kept
+    }
+
     /// Iterates over all postings in ascending `doc_id` order.
     pub fn iter(&self) -> impl Iterator<Item = &DocPosting> {
         self.blocks.iter().flat_map(|b| b.postings.iter())

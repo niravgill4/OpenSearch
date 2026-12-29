@@ -4,6 +4,10 @@ use opensearch_index::Analyzer;
 pub trait Embedder: Send + Sync {
     fn dim(&self) -> usize;
     fn embed(&self, text: &str) -> Vec<f32>;
+    /// The similarity from which two texts are about the same thing.
+    fn threshold(&self) -> f32 {
+        0.25
+    }
 }
 
 /// Zero-dependency, sub-millisecond CPU embedder using BLAKE3 feature hashing over

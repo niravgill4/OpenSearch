@@ -1,12 +1,34 @@
+pub mod app;
+#[cfg(test)]
+mod app_tests;
 pub mod broker;
+pub mod chrome;
+pub mod chrome_ui;
+mod features;
+mod filters;
 pub mod ipc_guard;
+mod library;
+pub mod pages;
+mod paths;
+mod private_data;
 pub mod renderer;
 pub mod sandbox;
+mod saving;
+mod search;
 pub mod search_page;
-pub mod ui;
+mod settings;
+mod tabs;
+mod web_results;
 pub mod webview_args;
+#[cfg(windows)]
+mod webview_windows;
+#[cfg(windows)]
+mod windows_connections;
+#[cfg(windows)]
+mod windows_hello;
+mod webviews;
 
+pub use app::OpenSearchApp;
 pub use broker::{BrowserBroker, BrowserTab};
 pub use renderer::{RenderNode, RenderTree};
 pub use sandbox::{JobSandbox, SandboxConfig, SandboxError};
-pub use ui::OpenSearchApp;

@@ -1,0 +1,34 @@
+[package]
+name = "opensearch-assist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local AI: meaning-based search, local models, page help, the step-by-step assistant and add-ons"
+
+[dependencies]
+opensearch-ai = { path = "../opensearch-ai" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+psl = "2.1"
+sha2 = "0.10"
+zstd = "0.14"
+# No WASI and no text format: add-ons are plain binary modules.
+wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
+# Only stored and deflated archives, both in pure Rust.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+wat = "1"
+proptest = "1"
+sha2 = "0.10"
+url.workspace = true
+serde_json.workspace = true

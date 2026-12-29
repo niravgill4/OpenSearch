@@ -12,32 +12,58 @@ const SUPPORTED_EXTS: &[&str] = &[
     "md", "txt", "rs", "toml", "py", "js", "ts", "json", "html", "htm",
 ];
 
+/// Files larger than this are data rather than something to read.
+const MAX_BYTES: u64 = 20 * 1024 * 1024;
+
 /// Recursively ingests local text, Markdown, code, and HTML files into `index`.
 pub fn ingest_local_dir(
     root: &Path,
     index: &mut InvertedIndex,
     dedup: &mut ContentDeduplicator,
 ) -> Result<usize, CrawlerError> {
-    let mut count = 0;
-    ingest_recursive(root, index, dedup, &mut count)?;
+    fs::read_dir(root)?;
+    let documents = collect_local_dir(root, dedup, &|_| None);
+    let count = documents.len();
+    for document in documents {
+        index.add_document(document);
+    }
     Ok(count)
 }
 
-fn ingest_recursive(
-    dir: &Path,
-    index: &mut InvertedIndex,
+/// The readable files under `root`. Anything that cannot be opened is passed over.
+/// `read_other` gives the title and text of files that are not plain text, such as PDFs, or
+/// `None` for those it cannot read.
+pub fn collect_local_dir(
+    root: &Path,
     dedup: &mut ContentDeduplicator,
-    count: &mut usize,
-) -> Result<(), CrawlerError> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+    read_other: &dyn Fn(&Path) -> Option<(String, String)>,
+) -> Vec<DocumentInput> {
+    let mut found = Vec::new();
+    collect(root, dedup, read_other, &mut found);
+    found
+}
+
+fn collect(
+    dir: &Path,
+    dedup: &mut ContentDeduplicator,
+    read_other: &dyn Fn(&Path) -> Option<(String, String)>,
+    found: &mut Vec<DocumentInput>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        // Links are not followed, because they can lead back to where they came from.
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
             let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if matches!(name, ".git" | "target" | "node_modules") {
-                continue;
+            if !matches!(name, "target" | "node_modules") && !name.starts_with('.') {
+                collect(&path, dedup, read_other, found);
             }
-            ingest_recursive(&path, index, dedup, count)?;
+            continue;
+        }
+        if !kind.is_file() {
             continue;
         }
 
@@ -46,36 +72,22 @@ fn ingest_recursive(
             .and_then(|e| e.to_str())
             .map(|e| e.to_lowercase())
             .unwrap_or_default();
-        if !SUPPORTED_EXTS.contains(&ext.as_str()) {
-            continue;
-        }
+        let slashed = path.to_string_lossy().replace('\\', "/");
+        let url = format!("file://{}{slashed}", if slashed.starts_with('/') { "" } else { "/" });
 
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
-        };
-        if raw.trim().is_empty() {
-            continue;
-        }
-
-        let (title, headings, body) = if ext == "html" || ext == "htm" {
-            let extracted = extract_html(&format!("file://{}", path.display()), &raw);
-            let title = if extracted.title.is_empty() {
-                path.file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Untitled")
-                    .to_string()
-            } else {
-                extracted.title
-            };
-            (title, extracted.headings, extracted.body)
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("Untitled").to_string();
+        let (title, headings, body) = if !SUPPORTED_EXTS.contains(&ext.as_str()) {
+            let Some((title, text)) = read_other(&path) else { continue };
+            (if title.is_empty() { name } else { title }, String::new(), text)
         } else {
-            let title = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Untitled")
-                .to_string();
-            (title, String::new(), raw)
+            let too_large = entry.metadata().map_or(true, |m| m.len() > MAX_BYTES);
+            let Some(raw) = (!too_large).then(|| fs::read(&path).ok()).flatten() else { continue };
+            let raw = String::from_utf8_lossy(&raw);
+            read_text(&url, &ext, name, raw.trim_start_matches('\u{feff}'))
         };
+        if body.trim().is_empty() {
+            continue;
+        }
 
         if dedup.is_duplicate_and_record(&body) {
             continue;
@@ -89,8 +101,8 @@ fn ingest_recursive(
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        index.add_document(DocumentInput {
-            url: format!("file://{}", path.to_string_lossy().replace('\\', "/")),
+        found.push(DocumentInput {
+            url,
             domain: "local".to_string(),
             title,
             headings,
@@ -99,7 +111,14 @@ fn ingest_recursive(
             filetype: ext,
             timestamp_unix: ts,
         });
-        *count += 1;
     }
-    Ok(())
+}
+
+/// The title, headings and text of a plain text or HTML file called `name`.
+fn read_text(url: &str, ext: &str, name: String, raw: &str) -> (String, String, String) {
+    if ext != "html" && ext != "htm" {
+        return (name, String::new(), raw.to_string());
+    }
+    let page = extract_html(url, raw);
+    (if page.title.is_empty() { name } else { page.title }, page.headings, page.body)
 }

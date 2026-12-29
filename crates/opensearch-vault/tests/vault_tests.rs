@@ -255,3 +255,23 @@ fn test_os_cascade_roundtrip_and_tamper() {
 
     let _ = fs::remove_file(&path);
 }
+
+#[test]
+fn test_replacing_contents_shrinks_reopens_and_leaves_no_second_file() {
+    let dir = std::env::temp_dir().join(format!("osv_replace_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v.osvault");
+    let mut vault = Vault::create(&path, b"pass", Argon2Params::testing(), None).unwrap();
+    let long = vec![7u8; PAGE_PAYLOAD_SIZE * 3 + 5];
+    vault.replace_contents(&long).unwrap();
+    assert_eq!(vault.page_count(), 4);
+    assert_eq!(&vault.read_contents().unwrap()[..long.len()], &long[..]);
+    vault.replace_contents(b"short").unwrap();
+    drop(vault);
+
+    let mut again = Vault::open(&path, b"pass", None).unwrap();
+    assert_eq!(again.page_count(), 1);
+    assert_eq!(&again.read_contents().unwrap()[..5], b"short");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

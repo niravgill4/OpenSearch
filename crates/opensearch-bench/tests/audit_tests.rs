@@ -7,7 +7,7 @@ use opensearch_browser::RenderTree;
 use opensearch_crawler::{canonicalize_url, extract_html, RobotsRules};
 use opensearch_index::{DocumentInput, InvertedIndex};
 use opensearch_ipc::{decode_frame, BrokerRequest};
-use opensearch_net::{parse_dns_a_response, TrackerBlocker};
+use opensearch_net::{parse_dns_response, TrackerBlocker};
 use opensearch_ranker::ParsedQuery;
 use opensearch_vault::{Argon2Params, Vault};
 use rand::rngs::StdRng;
@@ -28,7 +28,7 @@ fn fuzz_ipc_and_dns_parsers_never_panic() {
     for len in 0..512 {
         rng.fill_bytes(&mut buf[..len]);
         let _ = decode_frame::<BrokerRequest>(&buf[..len]);
-        let _ = parse_dns_a_response(&buf[..len]);
+        let _ = parse_dns_response(&buf[..len]);
     }
 }
 
@@ -49,7 +49,7 @@ fn fuzz_html_query_and_url_parsers_never_panic() {
         let _ = canonicalize_url(input);
         let _ = RobotsRules::parse(input);
         let _ = extract_html("https://audit.local/", input);
-        let tree = RenderTree::from_html(input);
+        let tree = RenderTree::from_html("https://example.com/", input);
         assert!(!format!("{:?}", tree.nodes).contains("alert(1)"));
     }
 }

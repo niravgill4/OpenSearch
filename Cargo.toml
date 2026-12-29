@@ -9,6 +9,10 @@ members = [
     "crates/opensearch-ipc",
     "crates/opensearch-browser",
     "crates/opensearch-ai",
+    "crates/opensearch-docs",
+    "crates/opensearch-guard",
+    "crates/opensearch-identity",
+    "crates/opensearch-assist",
     "crates/opensearch-bench",
 ]
 
@@ -56,5 +60,12 @@ windows-sys = { version = "0.59", features = [
 [profile.release]
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# A damaged document must not be able to close the whole browser.
+panic = "unwind"
 strip = true
+
+# Unlocking a vault is slow by design, and unbearably so without optimisation.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

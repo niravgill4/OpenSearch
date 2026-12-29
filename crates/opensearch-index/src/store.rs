@@ -43,6 +43,26 @@ pub struct StoredDocument {
     pub pagerank: f32,
 }
 
+impl StoredDocument {
+    fn emptied(doc_id: u32) -> Self {
+        Self {
+            doc_id,
+            url: String::new(),
+            domain: String::new(),
+            title: String::new(),
+            body_preview: String::new(),
+            filetype: String::new(),
+            timestamp_unix: 0,
+            len_title: 0,
+            len_heading: 0,
+            len_url: 0,
+            len_anchor: 0,
+            len_body: 0,
+            pagerank: 0.0,
+        }
+    }
+}
+
 /// Average field lengths across the corpus for BM25F normalization.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CorpusStats {
@@ -254,8 +274,56 @@ impl InvertedIndex {
         }
     }
 
-    /// Serializes the entire index into encrypted 64 KiB pages inside `vault`.
-    pub fn save_to_vault(&self, vault: &mut Vault) -> Result<(), IndexError> {
+    /// Removes every document that `matches`, with its words, and returns their ids.
+    ///
+    /// Ids are positions in `docs`, so an emptied entry stays behind to keep the others valid.
+    pub fn remove_documents(&mut self, matches: impl Fn(&StoredDocument) -> bool) -> Vec<u32> {
+        let mut gone = RoaringBitmap::new();
+        for doc in self.docs.iter_mut().filter(|d| !d.url.is_empty()) {
+            if !matches(doc) {
+                continue;
+            }
+            gone.insert(doc.doc_id);
+            self.stats.total_docs -= 1;
+            self.stats.sum_title -= doc.len_title as u64;
+            self.stats.sum_heading -= doc.len_heading as u64;
+            self.stats.sum_url -= doc.len_url as u64;
+            self.stats.sum_anchor -= doc.len_anchor as u64;
+            self.stats.sum_body -= doc.len_body as u64;
+            *doc = StoredDocument::emptied(doc.doc_id);
+        }
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        let terms = std::mem::take(&mut self.terms);
+        let postings = std::mem::take(&mut self.postings);
+        self.term_to_id.clear();
+        for (term, old) in terms.into_iter().zip(postings) {
+            let kept = if old.bitmap.is_disjoint(&gone) { old } else { old.without(&gone) };
+            if kept.doc_freq > 0 {
+                self.term_to_id.insert(term.clone(), self.terms.len() as u64);
+                self.terms.push(term);
+                self.postings.push(kept);
+            }
+        }
+        for bitmaps in [&mut self.domain_bitmaps, &mut self.filetype_bitmaps] {
+            bitmaps.retain(|_, docs| {
+                *docs -= &gone;
+                !docs.is_empty()
+            });
+        }
+        // The old lexicon still names removed words and has stale ids.
+        self.lexicon = Lexicon::empty();
+        let _ = self.commit_lexicon();
+        gone.iter().collect()
+    }
+
+    /// The documents that have not been removed.
+    pub fn live_docs(&self) -> impl DoubleEndedIterator<Item = &StoredDocument> {
+        self.docs.iter().filter(|d| !d.url.is_empty())
+    }
+
+    pub fn to_bytes(&self) -> Result<Zeroizing<Vec<u8>>, IndexError> {
         let snapshot = SerializedIndex {
             stats: self.stats.clone(),
             docs: self.docs.clone(),
@@ -265,25 +333,17 @@ impl InvertedIndex {
             filetype_bitmaps: self.filetype_bitmaps.clone(),
             lexicon_bytes: self.lexicon.as_bytes().to_vec(),
         };
-        let payload = Zeroizing::new(bincode::serialize(&snapshot)?);
-        let total_len = payload.len() as u64;
+        Ok(Zeroizing::new(bincode::serialize(&snapshot)?))
+    }
 
+    /// Serializes the entire index into encrypted 64 KiB pages inside `vault`.
+    pub fn save_to_vault(&self, vault: &mut Vault) -> Result<(), IndexError> {
+        let payload = self.to_bytes()?;
         let mut framed = Zeroizing::new(Vec::with_capacity(12 + payload.len()));
         framed.extend_from_slice(INDEX_MAGIC);
-        framed.extend_from_slice(&total_len.to_le_bytes());
+        framed.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         framed.extend_from_slice(&payload);
-
-        let needed_pages = framed.len().div_ceil(PAGE_PAYLOAD_SIZE);
-        while (vault.page_count() as usize) < needed_pages {
-            vault.allocate_page()?;
-        }
-
-        for (page_idx, chunk) in framed.chunks(PAGE_PAYLOAD_SIZE).enumerate() {
-            let mut page_buf = Zeroizing::new([0u8; PAGE_PAYLOAD_SIZE]);
-            page_buf[..chunk.len()].copy_from_slice(chunk);
-            vault.write_page(page_idx as u64, &page_buf)?;
-        }
-        vault.commit()?;
+        vault.replace_contents(&framed)?;
         Ok(())
     }
 
@@ -310,7 +370,11 @@ impl InvertedIndex {
             framed.extend_from_slice(page.as_slice());
         }
 
-        let snapshot: SerializedIndex = bincode::deserialize(&framed[12..12 + total_len])?;
+        Self::from_bytes(&framed[12..12 + total_len])
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, IndexError> {
+        let snapshot: SerializedIndex = bincode::deserialize(bytes)?;
         let mut term_to_id = HashMap::with_capacity(snapshot.terms.len());
         for (i, t) in snapshot.terms.iter().enumerate() {
             term_to_id.insert(t.clone(), i as u64);

@@ -1,0 +1,18 @@
+[package]
+name = "opensearch-guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Privacy decisions: ad blocking, privacy receipts, site reports, scam alerts, and per-site rules"
+
+[dependencies]
+# `single-thread` (on by default) is left off so the engine is Send + Sync.
+adblock = { version = "0.14", default-features = false, features = ["css-validation", "embedded-domain-resolver", "full-regex-handling"] }
+idna = "1"
+psl = "2.1"
+regex = "1"
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true

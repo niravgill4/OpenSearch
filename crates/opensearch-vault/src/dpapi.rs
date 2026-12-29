@@ -24,6 +24,12 @@ pub fn load_or_create_device_secret<P: AsRef<Path>>(path: P) -> Result<LockedKey
     Ok(LockedKey::new(*raw))
 }
 
+/// Seals a secret from a recovery kit or travel copy for this Windows user.
+pub fn store_device_secret<P: AsRef<Path>>(path: P, secret: &[u8; 32]) -> Result<LockedKey, VaultError> {
+    fs::write(path, seal_bytes(secret)?)?;
+    Ok(LockedKey::new(*secret))
+}
+
 fn seal_bytes(plaintext: &[u8]) -> Result<Vec<u8>, VaultError> {
     #[cfg(windows)]
     unsafe {

@@ -153,6 +153,7 @@ async fn test_async_crawler_end_to_end_mock_site() {
             request_timeout: Duration::from_secs(2),
             user_agent: "OpenSearchTest/0.1".to_string(),
             respect_robots: true,
+            same_host: false,
         },
     );
 

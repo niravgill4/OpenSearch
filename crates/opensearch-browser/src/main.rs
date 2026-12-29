@@ -1,22 +1,34 @@
-use std::sync::{Arc, RwLock};
+// No console window behind the browser.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use opensearch_browser::OpenSearchApp;
-use opensearch_index::InvertedIndex;
 
 fn main() -> eframe::Result<()> {
     opensearch_vault::harden_process_memory();
 
-    let index = Arc::new(RwLock::new(InvertedIndex::new()));
+    #[cfg(target_os = "linux")]
+    gtk::init().expect("GTK is needed to show pages");
+
     let native_options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
-            .with_title("OpenSearch — Encrypted Local Search & Browser"),
+            .with_title("OpenSearch"),
         ..Default::default()
     };
 
-    eframe::run_native(
+    let ended = eframe::run_native(
         "OpenSearch",
         native_options,
-        Box::new(|_cc| Ok(Box::new(OpenSearchApp::new(index)))),
-    )
+        Box::new(|_cc| Ok(Box::new(OpenSearchApp::new()))),
+    );
+    // There is no console to print to, and closing without a word looks like nothing happened.
+    #[cfg(windows)]
+    if let Err(e) = &ended {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("OpenSearch could not start")
+            .set_description(format!("Updating your graphics driver may help.\n\n{e}"))
+            .show();
+    }
+    ended
 }

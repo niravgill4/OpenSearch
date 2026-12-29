@@ -100,6 +100,10 @@ impl Sq8VectorIndex {
         Ok(())
     }
 
+    pub fn remove(&mut self, doc_ids: &[u32]) {
+        self.entries.retain(|e| !doc_ids.contains(&e.doc_id));
+    }
+
     /// Returns top-`k` `(doc_id, cosine_similarity)` pairs.
     pub fn search(&self, query: &[f32], top_k: usize) -> Result<Vec<(u32, f32)>, AiError> {
         if query.len() != self.dim {
