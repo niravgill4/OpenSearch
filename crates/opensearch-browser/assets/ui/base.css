@@ -199,10 +199,11 @@ button.tile:hover .go .ph { transform: translateX(4px); }
 .places button[aria-current] { background: #ffd43b; color: #17181c; font-weight: 600; }
 /* Takes the room that is left in the window, and shows its tile when there is enough. */
 .fill { flex: 1 1 0; min-height: 0; container: fill / size; }
-.fill > .tile { display: none; position: absolute; inset: 0; width: 100%; }
+/* Hidden rather than left out, so that it does not come in again whenever the window changes. */
+.fill > .tile { visibility: hidden; position: absolute; inset: 0; width: 100%; }
 .column > .fill > .tile { inset: var(--gap) 0 0; }
 .fill { position: relative; }
-@container fill (min-height: 8rem) { .fill > .tile { display: flex; } }
+@container fill (min-height: 8rem) { .fill > .tile { visibility: visible; } }
 .fill > .tile > .ph { position: absolute; right: -3%; bottom: -14%; font-size: min(46rem, 122cqh, 88cqw); }
 .filled { min-height: calc(100vh - 16px); grid-template-rows: auto auto minmax(0, 1fr); }
 .filled:not(:has(> .whole ~ .fill)):not(.results) { grid-template-rows: auto minmax(0, 1fr); }
