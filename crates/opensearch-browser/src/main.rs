@@ -6,6 +6,9 @@ use opensearch_browser::OpenSearchApp;
 fn main() -> eframe::Result<()> {
     opensearch_vault::harden_process_memory();
 
+    #[cfg(target_os = "linux")]
+    gtk::init().expect("GTK is needed to show pages");
+
     let native_options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])

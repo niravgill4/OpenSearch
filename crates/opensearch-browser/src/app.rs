@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use eframe::egui;
 use opensearch_crawler::FetchedPage;
 use opensearch_ai::{Embedder, LocalHashEmbedder};
+use opensearch_guard::rules::{Access, Permission, Setting, SitePermissions};
 use opensearch_net::{
     ConnectionEvent, Outcome, Dial, DohResolver, EmbeddedTorProxy, Gate, IsolationPartition, RoutingPolicy, SecurityLevel,
     ShieldedClient, ShieldedSocksProxy, TorStatus,
@@ -28,7 +29,7 @@ use crate::paths::{new_session_folder, Paths};
 use crate::private_data::{PrivateData, Visit};
 use crate::settings::Settings;
 use crate::tabs::{self, host_of, is_web_url, Route, Tab, Typed, HOME};
-use crate::webviews::{ContainerKey, NavigationRules, Pane, Port, Stop, WebEvent, WebViews};
+use crate::webviews::{Answer, ContainerKey, NavigationRules, Pane, Port, Stop, WebEvent, WebViews};
 
 /// Work to do on the window's thread when something slow has finished.
 pub type Job = Box<dyn FnOnce(&mut OpenSearchApp) + Send>;
@@ -57,6 +58,16 @@ pub fn letterbox_bounds(
     let x = min_x + ((w - snapped_w) * 0.5).max(0.0);
     let y = min_y + ((h - snapped_h) * 0.5).max(0.0);
     (x as f64, y as f64, snapped_w as f64, snapped_h as f64)
+}
+
+/// A website's request to use the camera and the like, waiting for the user.
+pub(crate) struct Question {
+    tab: u64,
+    visit: u64,
+    url: String,
+    permission: Permission,
+    pub(crate) text: String,
+    answer: Answer,
 }
 
 pub struct OpenSearchApp {
@@ -97,12 +108,14 @@ pub struct OpenSearchApp {
     /// After erasing everything: the files that could not be deleted.
     pub(crate) wipe_result: Option<Vec<PathBuf>>,
     changed_at: Option<Instant>,
+    questions: Vec<Question>,
 
     /// The last addresses typed on the library page, offered again.
     pub(crate) crawl_address: String,
     pub(crate) folder: String,
     pub(crate) status: String,
     pub(crate) theme_applied: bool,
+    window_title: String,
 }
 
 impl Default for OpenSearchApp {
@@ -113,8 +126,11 @@ impl Default for OpenSearchApp {
 
 impl OpenSearchApp {
     pub fn new() -> Self {
+        Self::with_paths(Paths::locate())
+    }
+
+    pub(crate) fn with_paths(paths: Paths) -> Self {
         let runtime = tokio::runtime::Runtime::new().expect("the system can start threads");
-        let paths = Paths::locate();
         let settings = Settings::load(&paths.settings);
         let session_folder = new_session_folder();
 
@@ -178,10 +194,12 @@ impl OpenSearchApp {
             vault_epoch: 0,
             wipe_result: None,
             changed_at: None,
+            questions: Vec::new(),
             crawl_address: String::new(),
             folder: String::new(),
             status: String::new(),
             theme_applied: false,
+            window_title: String::new(),
             settings,
             runtime,
         };
@@ -378,7 +396,10 @@ impl OpenSearchApp {
                 Ok(client) => client
                     .fetch_shielded(&url, &IsolationPartition::new(&url, &identity))
                     .await
-                    .map_err(|e| format!("The page could not be fetched: {e}")),
+                    .map_err(|_| {
+                        let host = host_of(&url).unwrap_or_default();
+                        format!("{host} did not answer. Check your connection, or try again in a moment.")
+                    }),
                 Err(e) => Err(e),
             };
             Box::new(move |app: &mut Self| then(app, result)) as Job
@@ -552,19 +573,33 @@ impl OpenSearchApp {
         if self.ctx.is_none() {
             self.ctx = Some(ctx.clone());
         }
+        #[cfg(target_os = "linux")]
+        {
+            while gtk::is_initialized_main_thread() && gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
         while let Ok(job) = self.job_rx.try_recv() {
             job(self);
         }
+        // Before the events, so that a new page's title is not given to the page before it.
+        self.follow_webview();
         while let Ok(event) = self.web_events.try_recv() {
             self.web_event(event);
         }
         while let Ok(event) = self.connections.try_recv() {
             self.connection(event);
         }
+        self.drop_old_questions();
+        let title = format!("{} - OpenSearch", self.tab().title());
+        if title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
         if let Ok(library) = self.library.try_read() {
             self.saved = library.len();
         }
-        self.follow_webview();
         if matches!(self.tor_proxy.as_ref().map(|t| t.status()), Some(TorStatus::Bootstrapping(_))) {
             ctx.request_repaint_after(Duration::from_millis(300));
         }
@@ -631,7 +666,79 @@ impl OpenSearchApp {
                     self.tab_mut().container = container;
                 }
             }
+            WebEvent::Shortcut(command) => self.shortcut(command),
+            WebEvent::Permission { tab, url, permission, answer } => {
+                self.permission_asked(tab, &url, permission, answer);
+            }
             WebEvent::Stopped { tab, url, reason } => self.stopped(tab, &url, reason),
+        }
+    }
+
+    fn shortcut(&mut self, command: &str) {
+        let step = match command {
+            "close_tab" => return self.close_tab(self.tab().id),
+            "edit_address" => {
+                self.command("focus_chrome");
+                if let Some(ctx) = &self.ctx {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("address")));
+                }
+                return;
+            }
+            "next_tab" => 1,
+            "previous_tab" => self.tabs.len() - 1,
+            _ => return self.command(command),
+        };
+        self.active = (self.active + step) % self.tabs.len();
+    }
+
+    /// Answers from what the user decided before, or asks.
+    fn permission_asked(&mut self, tab: u64, url: &str, permission: Permission, answer: Answer) {
+        let visit = self.tab_by_id(tab).map_or(0, |t| t.visit);
+        match self.private.permissions.check(url, permission, visit, now()) {
+            Access::Allow => answer(true),
+            Access::Block => answer(false),
+            Access::Ask => match SitePermissions::prompt_sentence(url, permission) {
+                Some(text) => {
+                    self.questions.push(Question { tab, visit, url: url.to_string(), permission, text, answer });
+                }
+                None => answer(false),
+            },
+        }
+    }
+
+    /// The question to show now: one about the current page.
+    pub(crate) fn question(&self) -> Option<&Question> {
+        let tab = self.tab();
+        self.questions.iter().find(|q| q.tab == tab.id && q.visit == tab.visit)
+    }
+
+    fn answer_question(&mut self, choice: &str) {
+        let tab = self.tab();
+        let (id, visit) = (tab.id, tab.visit);
+        let Some(at) = self.questions.iter().position(|q| q.tab == id && q.visit == visit) else {
+            return;
+        };
+        let question = self.questions.remove(at);
+        let setting = match choice {
+            "visit" => Setting::AllowVisit { visit },
+            "always" => Setting::Allow,
+            "never" => Setting::Block,
+            _ => Setting::Ask,
+        };
+        (question.answer)(matches!(choice, "visit" | "always"));
+        self.private.permissions.set(&question.url, question.permission, setting);
+        self.changed();
+    }
+
+    /// Refuses what was asked by pages that are no longer open.
+    fn drop_old_questions(&mut self) {
+        let open: Vec<(u64, u64)> = self.tabs.iter().map(|t| (t.id, t.visit)).collect();
+        let (current, old) = std::mem::take(&mut self.questions)
+            .into_iter()
+            .partition(|q| open.contains(&(q.tab, q.visit)));
+        self.questions = current;
+        for question in old {
+            (question.answer)(false);
         }
     }
 
@@ -750,6 +857,7 @@ impl OpenSearchApp {
                     }
                 }
             }
+            "permission" => self.answer_question(value),
             "dismiss" => self.tab_mut().error = None,
             "open_insecure" => self.open_insecure(value),
 
@@ -850,6 +958,13 @@ impl OpenSearchApp {
 
 impl Drop for OpenSearchApp {
     fn drop(&mut self) {
+        // A vault still being opened has yet to receive what was gathered before.
+        while self.vault_busy {
+            match self.job_rx.recv_timeout(Duration::from_secs(20)) {
+                Ok(job) => job(self),
+                Err(_) => break,
+            }
+        }
         self.save_vault_now();
         self.forget_session();
         let _ = std::fs::remove_dir_all(&self.session_folder);

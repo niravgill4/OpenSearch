@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use opensearch_ai::Embedder;
+use opensearch_guard::rules::SitePermissions;
 use opensearch_vault::Vault;
 use serde::{Deserialize, Serialize};
 
@@ -33,16 +34,18 @@ pub struct Visit {
 #[serde(default)]
 pub struct PrivateData {
     pub history: Vec<Visit>,
+    pub permissions: SitePermissions,
 }
 
 impl PrivateData {
     pub fn is_empty(&self) -> bool {
-        self.history.is_empty()
+        self.history.is_empty() && self.permissions.sites.is_empty()
     }
 
     /// Adds what was gathered before the vault was opened.
     pub fn merge(&mut self, newer: PrivateData) {
         self.history.extend(newer.history);
+        self.permissions.sites.extend(newer.permissions.sites);
     }
 }
 
@@ -136,6 +139,7 @@ mod tests {
         let mut library = Library::new(embedder());
         library.add_all(vec![document("https://a.example/")]);
         let private = PrivateData {
+            permissions: Default::default(),
             history: vec![Visit { url: "u".into(), title: "t".into(), time: 9 }],
         };
         Snapshot::take(&library, &private).unwrap().write(&mut vault).unwrap();

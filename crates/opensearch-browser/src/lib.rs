@@ -1,4 +1,6 @@
 pub mod app;
+#[cfg(test)]
+mod app_tests;
 pub mod broker;
 pub mod chrome;
 pub mod chrome_ui;
@@ -17,6 +19,8 @@ mod settings;
 mod tabs;
 mod web_results;
 pub mod webview_args;
+#[cfg(windows)]
+mod webview_windows;
 mod webviews;
 
 pub use app::OpenSearchApp;

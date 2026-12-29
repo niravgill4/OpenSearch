@@ -1,0 +1,72 @@
+# Starts the browser, uses it with the keyboard and checks what it leaves behind.
+# Each step saves a picture in `screenshots`.
+param([string]$Browser)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class Win {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int v, bool r);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+  public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero); }
+}
+'@
+
+New-Item -ItemType Directory -Force screenshots | Out-Null
+$data = Join-Path $env:RUNNER_TEMP 'os-data'
+$notes = Join-Path $env:RUNNER_TEMP 'os-notes'
+New-Item -ItemType Directory -Force $data, $notes | Out-Null
+Set-Content (Join-Path $notes 'tides.md') 'High water at Dover is at four in the morning.'
+Set-Content (Join-Path $data '.opensearch.onboarded') '1'
+$env:OPENSEARCH_DATA = $data
+$env:RUST_BACKTRACE = '1'
+
+function Start-Browser {
+  $script:app = Start-Process $Browser -PassThru -RedirectStandardError "screenshots/errors-$([guid]::NewGuid().ToString('N').Substring(0,4)).txt"
+  for ($i = 0; $i -lt 60 -and $script:app.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $script:app.Refresh() }
+  if ($script:app.HasExited -or $script:app.MainWindowHandle -eq 0) { throw 'The browser did not open a window.' }
+  [Win]::MoveWindow($script:app.MainWindowHandle, 0, 0, 1000, 740, $true) | Out-Null
+  [Win]::SetForegroundWindow($script:app.MainWindowHandle) | Out-Null
+  Start-Sleep 5
+}
+function Send([string]$keys, [double]$wait = 1) {
+  [System.Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep $wait
+  $script:app.Refresh(); if ($script:app.HasExited) { throw "The browser stopped after '$keys' ($($script:app.ExitCode))." }
+}
+function Go([string]$address, [double]$wait = 6) { Send '^l' 0.7; Send '^a' 0.3; Send "$address{ENTER}" $wait }
+$script:n = 0
+function Shot([string]$name) {
+  $script:n++
+  $b = New-Object System.Drawing.Bitmap 1024, 768
+  $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
+  $b.Save((Join-Path (Get-Location) ("screenshots/{0:d2}-{1}.png" -f $script:n, $name))); $g.Dispose(); $b.Dispose()
+}
+function Title { $script:app.Refresh(); $script:app.MainWindowTitle }
+function Expect([string]$pattern, [string]$what) {
+  $title = Title
+  if ($title -notmatch $pattern) { $script:failures += "$what (the window is called '$title')" ; Write-Host "FAIL $what : $title" } else { Write-Host "ok   $what : $title" }
+}
+$script:failures = @()
+
+Start-Browser; Shot 'home'
+Go 'https://example.com/'; Shot 'website'; Expect 'Example Domain' 'a website opens'
+Go 'https://www.rust-lang.org/' 10; Shot 'second-website'; Expect 'Rust' 'a second website opens'
+Send '%{LEFT}' 5; Shot 'back'; Expect 'Example Domain' 'Alt+Left goes back while a page has the keyboard'
+Send '^t' 3; Shot 'new-tab'; Expect 'Home' 'Ctrl+T opens a tab'
+Go 'opensearch://index' 2
+Send '{TAB}' 0.2
+Go 'weather in dover' 8; Shot 'search'; Expect 'dover' 'a search opens'
+Send '^{TAB}' 3; Shot 'other-tab'; Expect 'Example Domain' 'Ctrl+Tab returns to the first tab'
+Go 'opensearch://vault' 3; Shot 'vault'; Expect 'Vault' 'the vault page opens'
+
+$sessions = Join-Path $env:TEMP 'opensearch_session_*'
+if (-not (Test-Path $sessions)) { $failures += 'no session folder was found while running' }
+$app.CloseMainWindow() | Out-Null
+if (-not $app.WaitForExit(30000)) { $failures += 'the browser did not close'; $app.Kill() }
+else { Write-Host "closed with $($app.ExitCode)" }
+Start-Sleep 3
+if (Test-Path $sessions) { $failures += 'website data was left behind after closing' }
+Get-Content screenshots/errors-*.txt | Select-Object -First 60
+if ($failures) { $failures | ForEach-Object { Write-Host "::error::$_" }; exit 1 }

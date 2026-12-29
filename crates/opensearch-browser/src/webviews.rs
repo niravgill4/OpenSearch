@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+use opensearch_guard::rules::Permission;
 use opensearch_net::{FingerprintShield, IsolatedListener, ProxyPort, SecurityLevel};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{PageLoadEvent, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView, WebViewBuilder};
@@ -28,7 +29,13 @@ pub enum WebEvent {
     NewTab { from: u64, url: String },
     /// The page tried to go to `url`, which was stopped for the reason given.
     Stopped { tab: u64, url: String, reason: Stop },
+    /// A browser shortcut pressed while a page had the keyboard.
+    Shortcut(&'static str),
+    /// A website asks to use something, and waits for the answer.
+    Permission { tab: u64, url: String, permission: Permission, answer: Answer },
 }
+
+pub type Answer = Box<dyn FnOnce(bool)>;
 
 pub enum Stop {
     Offline,
@@ -197,19 +204,32 @@ impl WebViews {
             repaint.request_repaint();
         };
         builder = match pane {
-            Pane::Own => own_page_handlers(builder, tab, send),
+            Pane::Own => own_page_handlers(builder, tab, send.clone()),
             Pane::Web => {
                 let seed = tab as u32;
                 builder = builder.with_initialization_script(
                     &FingerprintShield::preload_hardening_js_with_level(seed, level),
                 );
-                website_handlers(builder, tab, key.site().to_string(), self.rules.clone(), send)
+                website_handlers(builder, tab, key.site().to_string(), self.rules.clone(), send.clone())
             }
         };
 
         let webview = builder
             .build_as_child(frame)
             .map_err(|e| format!("The page could not be shown: {e}"))?;
+        #[cfg(windows)]
+        {
+            use crate::webview_windows::{ask_for_permissions, block_requests, forward_shortcuts};
+            let added = forward_shortcuts(&webview, send.clone()).and_then(|()| match pane {
+                Pane::Own => Ok(()),
+                Pane::Web => block_requests(&webview, Arc::clone(&self.rules.filters))
+                    .and_then(|()| ask_for_permissions(&webview, tab, send)),
+            });
+            // Without these a website could show ads or use the camera unasked.
+            added.map_err(|e| format!("The page could not be protected, so it was not opened: {e}"))?;
+        }
+        #[cfg(not(windows))]
+        drop(send);
         self.panes.insert(
             (tab, pane),
             Pagelet { webview, _context: context, container: key.clone(), level, bounds, shown: false },
@@ -225,14 +245,16 @@ impl WebViews {
     pub fn show_only(&mut self, tab: u64, pane: Pane, bounds: Area) {
         for (key, pagelet) in &mut self.panes {
             let wanted = *key == (tab, pane);
-            if wanted && pagelet.bounds != bounds {
-                let _ = pagelet.webview.set_bounds(rect(bounds));
-                pagelet.bounds = bounds;
-            }
+            let appears = wanted && !pagelet.shown;
             if pagelet.shown != wanted {
                 let _ = pagelet.webview.set_visible(wanted);
                 pagelet.shown = wanted;
                 rest_or_wake(&pagelet.webview, wanted);
+            }
+            // A new size does not always reach a page that is hidden.
+            if wanted && (appears || pagelet.bounds != bounds) {
+                let _ = pagelet.webview.set_bounds(rect(bounds));
+                pagelet.bounds = bounds;
             }
         }
     }

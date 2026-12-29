@@ -1,6 +1,7 @@
 //! Where the browser keeps its files.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The files of one installation.
 #[derive(Debug, Clone)]
@@ -86,7 +87,9 @@ const SESSION_PREFIX: &str = "opensearch_session_";
 /// A folder for this run's website data, which is deleted at exit.
 pub fn new_session_folder() -> PathBuf {
     remove_abandoned_sessions();
-    let folder = std::env::temp_dir().join(format!("{SESSION_PREFIX}{}", std::process::id()));
+    static STARTED: AtomicU32 = AtomicU32::new(0);
+    let run = STARTED.fetch_add(1, Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!("{SESSION_PREFIX}{}_{run}", std::process::id()));
     let _ = std::fs::create_dir_all(&folder);
     folder
 }
@@ -98,7 +101,7 @@ fn remove_abandoned_sessions() {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let pid = name.to_str().and_then(|n| n.strip_prefix(SESSION_PREFIX)?.parse::<u32>().ok());
+        let pid = name.to_str().and_then(|n| n.strip_prefix(SESSION_PREFIX)?.split('_').next()?.parse::<u32>().ok());
         if pid.is_some_and(|pid| !process_is_running(pid)) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
@@ -111,9 +114,6 @@ fn process_is_running(pid: u32) -> bool {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
     };
-    if pid == std::process::id() {
-        return false;
-    }
     // SAFETY: the handle is checked before use and closed once.
     unsafe {
         let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
@@ -128,7 +128,7 @@ fn process_is_running(pid: u32) -> bool {
 
 #[cfg(not(windows))]
 fn process_is_running(pid: u32) -> bool {
-    pid != std::process::id() && Path::new(&format!("/proc/{pid}")).exists()
+    Path::new(&format!("/proc/{pid}")).exists()
 }
 
 #[cfg(test)]

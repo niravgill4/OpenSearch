@@ -62,3 +62,9 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Unlocking a vault is slow by design, and unbearably so without optimisation.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

@@ -30,7 +30,12 @@ zstd = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+# The versions wry uses, whose types it hands out.
+webview2-com = "0.33"
+windows = { version = "0.58", features = ["Win32_System_WinRT", "Win32_UI_Input_KeyboardAndMouse"] }
 
 # Lets the browser build on Linux, where winit needs a window system chosen.
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { workspace = true, features = ["x11"] }
+# WebViews on Linux are GTK widgets, whose events the window loop has to pass on.
+gtk = "0.18"

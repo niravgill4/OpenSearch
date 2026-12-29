@@ -5,7 +5,7 @@ use eframe::egui;
 use opensearch_net::TorStatus;
 
 pub use crate::app::{letterbox_bounds, OpenSearchApp};
-use crate::chrome_ui::{self, ChromeView, TabView};
+use crate::chrome_ui::{self, ChromeView, Prompt, TabView};
 use crate::pages;
 use crate::search_page::{self, HomeView, ResultsView, SavedPage, VaultState};
 use crate::tabs::{file_path, Route};
@@ -45,7 +45,17 @@ impl OpenSearchApp {
             saved: self.saved,
             error: tab.error.clone(),
             alert: tab.alert.clone(),
-            prompt: None,
+            prompt: self.question().map(|question| Prompt {
+                text: question.text.clone(),
+                choices: [
+                    ("Allow for this visit", "permission:visit"),
+                    ("Always allow", "permission:always"),
+                    ("Not now", "permission:once_no"),
+                    ("Never", "permission:never"),
+                ]
+                .map(|(label, command)| (label.to_string(), command.to_string()))
+                .to_vec(),
+            }),
             website: tab.is_website(),
             bookmarked: false,
             vpn: !self.settings.vpn_proxy.is_empty(),
