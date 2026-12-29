@@ -8,8 +8,15 @@ using System; using System.Runtime.InteropServices; using System.Text;
 public static class Win {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int v, bool r);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, int[] r);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+  public static void Drag(int x, int y, int dx, int dy) {
+    SetCursorPos(x, y); System.Threading.Thread.Sleep(400); mouse_event(2,0,0,0,UIntPtr.Zero);
+    for (int i = 1; i <= 10; i++) { System.Threading.Thread.Sleep(60); SetCursorPos(x + dx * i / 10, y + dy * i / 10); }
+    System.Threading.Thread.Sleep(300); mouse_event(4,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(700);
+  }
   public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero); }
 }
 '@
@@ -71,6 +78,25 @@ function Outside {
 Start-Browser; Shot 'home'
 $early = @(Outside)
 if ($early) { $failures += "it contacted $($early -join ', ') before anything was opened" } else { Pass 'nothing is contacted before the user asks' }
+
+# The window has no system frame, so it moves, resizes and fills the screen by itself.
+function Place { $r = [int[]]::new(4); [Win]::GetWindowRect($script:app.MainWindowHandle, $r) | Out-Null; "$($r[0]),$($r[1]) $($r[2] - $r[0])x$($r[3] - $r[1])" }
+function Check([bool]$good, [string]$what) {
+  if ($good) { Write-Host "ok   $what : $(Place)" } else { $script:failures += "$what (the window is at $(Place))"; Write-Host "FAIL $what : $(Place)" }
+}
+$window = $app.MainWindowHandle
+[Win]::Drag(600, 25, 15, 20); Check ((Place) -eq '15,20 1000x740') 'the space beside the tabs moves the window'
+[Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
+[Win]::Drag(997, 400, -100, 0); Check ((Place) -match '^0,0 (89\d|90\d)x740$') 'the right edge resizes the window'
+[Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
+[Win]::Click(600, 25); Start-Sleep -Milliseconds 80; [Win]::Click(600, 25); Start-Sleep 2; Shot 'maximised'
+$free = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+Write-Host "     the screen leaves $($free.X),$($free.Y) $($free.Width)x$($free.Height)"
+Check ([Win]::IsZoomed($window)) 'two clicks beside the tabs maximise the window'
+[Win]::Click(600, 25); Start-Sleep -Milliseconds 80; [Win]::Click(600, 25); Start-Sleep 2
+Check (-not [Win]::IsZoomed($window)) 'two more restore it'
+[Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
+
 Go 'https://example.com/'; Shot 'website'; Expect 'Example Domain' 'a website opens'
 Go 'https://www.rust-lang.org/' 10; Shot 'second-website'; Expect 'Rust' 'a second website opens'
 Send '%{LEFT}' 5; Shot 'back'; Expect 'Example Domain' 'Alt+Left goes back while a page has the keyboard'
