@@ -52,9 +52,11 @@ function Go([string]$address, [double]$wait = 6) { Send '^l' 0.7; Send '^a' 0.3;
 function Title { $script:app.Refresh(); $script:app.MainWindowTitle }
 function Expect([string]$pattern, [string]$what) {
   $title = Title
-  if ($title -notmatch $pattern) { $script:failures += "$what (the window is called '$title')" ; Write-Host "FAIL $what : $title" } else { Write-Host "ok   $what : $title" }
+  if ($title -notmatch $pattern) { $script:failures += "$what (the window is called '$title')" ; Write-Host "FAIL $what : $title" } else { Pass $what }
 }
 $script:failures = @()
+$script:passed = @()
+function Pass([string]$what) { $script:passed += $what; Write-Host "ok   $what" }
 
 # Connections of the browser and everything it started, other than those within this computer.
 function Outside {
@@ -68,12 +70,12 @@ function Outside {
 
 Start-Browser; Shot 'home'
 $early = @(Outside)
-if ($early) { $failures += "it contacted $($early -join ', ') before anything was opened" } else { Write-Host 'ok   nothing is contacted before the user asks' }
+if ($early) { $failures += "it contacted $($early -join ', ') before anything was opened" } else { Pass 'nothing is contacted before the user asks' }
 Go 'https://example.com/'; Shot 'website'; Expect 'Example Domain' 'a website opens'
 Go 'https://www.rust-lang.org/' 10; Shot 'second-website'; Expect 'Rust' 'a second website opens'
 Send '%{LEFT}' 5; Shot 'back'; Expect 'Example Domain' 'Alt+Left goes back while a page has the keyboard'
 $direct = @(Outside | Where-Object { $_ -match 'msedgewebview2' })
-if ($direct) { $failures += "pages went round the proxy to $($direct -join ', ')" } else { Write-Host 'ok   pages connect only through the proxy' }
+if ($direct) { $failures += "pages went round the proxy to $($direct -join ', ')" } else { Pass 'pages connect only through the proxy' }
 Send '^t' 3; Shot 'new-tab'; Expect 'Home' 'Ctrl+T opens a tab'
 Go 'opensearch://index' 2
 Send '{TAB}' 0.2
@@ -81,7 +83,7 @@ Go 'weather in dover' 8; Shot 'search'; Expect 'dover' 'a search opens'
 Send '^{TAB}' 3; Shot 'other-tab'; Expect 'Example Domain' 'Ctrl+Tab returns to the first tab'
 Go 'opensearch://vault' 3; Shot 'vault'; Expect 'Vault' 'the vault page opens'
 
-foreach ($page in 'settings', 'passwords', 'memory', 'receipt', 'leaks', 'offline', 'import', 'nearby', 'personas') { Go "opensearch://$page" 1.5; Shot $page }
+foreach ($page in 'settings', 'passwords', 'memory', 'receipt', 'leaks', 'offline', 'import', 'nearby', 'personas', 'ask', 'assistant', 'model', 'addons') { Go "opensearch://$page" 1.5; Shot $page }
 
 $sessions = Join-Path $env:TEMP 'opensearch_session_*'
 if (-not (Test-Path $sessions)) { $failures += 'no session folder was found while running' }
@@ -89,6 +91,12 @@ $app.CloseMainWindow() | Out-Null
 if (-not $app.WaitForExit(30000)) { $failures += 'the browser did not close'; $app.Kill() }
 else { Write-Host "closed with $($app.ExitCode)" }
 Start-Sleep 3
-if (Test-Path $sessions) { $failures += 'website data was left behind after closing' }
+if (Test-Path $sessions) { $failures += 'website data was left behind after closing' } else { Pass 'website data is deleted when the browser closes' }
 Get-Content screenshots/errors-*.txt | Select-Object -First 60
+if ($env:GITHUB_STEP_SUMMARY) {
+  $lines = @('## What this build did on a new Windows computer', '', '| Check | Result |', '| --- | --- |')
+  $lines += $passed | ForEach-Object { "| $_ | Passed |" }
+  $lines += $failures | ForEach-Object { "| $_ | **Failed** |" }
+  $lines -join "`n" | Add-Content $env:GITHUB_STEP_SUMMARY
+}
 if ($failures) { $failures | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
