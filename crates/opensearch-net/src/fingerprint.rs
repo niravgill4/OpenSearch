@@ -3,10 +3,13 @@
 pub enum SecurityLevel {
     /// WebRTC relay-only, spoofed hardwareConcurrency/deviceMemory, disabled getBattery, Canvas noise.
     Standard,
-    /// Standard + blocks WebGL, AudioContext fingerprinting, and navigator.sendBeacon.
+    /// Standard + hides the graphics card and changes computed sound. Websites keep working.
     Safer,
-    /// Safer + disables external JavaScript/WASM execution (renders external sites scriptless).
+    /// Safer + runs scripts without compiling them, because the compiler is a common way in for
+    /// attacks on browsers. Websites keep working, and heavy ones are slower.
     Safest,
+    /// No scripts at all: the browser fetches pages itself and shows their text.
+    TextOnly,
 }
 
 impl SecurityLevel {
@@ -15,6 +18,7 @@ impl SecurityLevel {
             Self::Standard => "Standard",
             Self::Safer => "Safer",
             Self::Safest => "Safest",
+            Self::TextOnly => "Text only",
         }
     }
 }
@@ -37,27 +41,47 @@ impl FingerprintShield {
 
     /// Generates a pre-document JavaScript hardening script tailored to `level`.
     pub fn preload_hardening_js_with_level(session_seed: u32, level: SecurityLevel) -> String {
-        let extra_safer = if matches!(level, SecurityLevel::Safer | SecurityLevel::Safest) {
+        let extra_safer = if level != SecurityLevel::Standard {
             r#"
-  const blockCtor = (name) => {
-    if (typeof window[name] !== 'undefined') {
-      window[name] = function() { throw new DOMException('Blocked by OpenSearch Security Level', 'SecurityError'); };
-    }
-  };
-  blockCtor('AudioContext');
-  blockCtor('webkitAudioContext');
-  blockCtor('OfflineAudioContext');
-  if (typeof HTMLCanvasElement !== 'undefined') {
-    const origGetCtx = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function(type, ...rest) {
-      if (typeof type === 'string' && type.toLowerCase().includes('webgl')) {
-        return null;
+  // Websites draw and play as usual, but do not learn which graphics card and sound system do it.
+  const VENDOR = 37445, RENDERER = 37446;
+  for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {
+    const proto = window[name]?.prototype;
+    if (!proto) continue;
+    const getParameter = proto.getParameter;
+    proto.getParameter = function(what) {
+      const value = getParameter.apply(this, arguments);
+      if (value !== null && what === VENDOR) return 'Google Inc. (Intel)';
+      if (value !== null && what === RENDERER) {
+        return 'ANGLE (Intel, Intel(R) UHD Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)';
       }
-      return origGetCtx.apply(this, [type, ...rest]);
+      return value;
     };
   }
-  if ('sendBeacon' in navigator) {
-    navigator.sendBeacon = () => false;
+  // Sound computed out of hearing serves to tell computers apart, so it gets a little noise.
+  const changed = new WeakSet();
+  const change = (buffer) => {
+    if (!buffer || changed.has(buffer)) return buffer;
+    changed.add(buffer);
+    for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+      const samples = buffer.getChannelData(channel);
+      for (let i = 0; i < samples.length; i += 97) samples[i] += noise;
+    }
+    return buffer;
+  };
+  if (typeof OfflineAudioContext !== 'undefined') {
+    const render = OfflineAudioContext.prototype.startRendering;
+    OfflineAudioContext.prototype.startRendering = function() {
+      return render.apply(this, arguments).then(change);
+    };
+    const Original = OfflineAudioContext;
+    window.OfflineAudioContext = new Proxy(Original, {
+      construct(target, args, self) {
+        const context = Reflect.construct(target, args, self);
+        context.addEventListener('complete', (event) => change(event.renderedBuffer));
+        return context;
+      }
+    });
   }
 "#
         } else {
@@ -105,8 +129,10 @@ impl FingerprintShield {
     }}
     return origToDataURL.apply(this, args);
   }};
-  // Per-session farbling (ClientRects, TextMetrics, Timezone -> UTC)
+  // Small changes that differ in every session. The time zone is left alone: hiding its name but
+  // not its offset stood out, and made calendars show the wrong hours.
   const eps = (({session_seed} % 7) + 1) * 0.0001;
+  const noise = eps * 0.001;
   if (typeof Element !== 'undefined') {{
     const origRect = Element.prototype.getBoundingClientRect;
     Element.prototype.getBoundingClientRect = function() {{
@@ -120,14 +146,6 @@ impl FingerprintShield {
       const m = origMeasure.apply(this, arguments);
       try {{ Object.defineProperty(m, 'width', {{ value: m.width + eps }}); }} catch (_) {{}}
       return m;
-    }};
-  }}
-  if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {{
-    const origResolved = Intl.DateTimeFormat.prototype.resolvedOptions;
-    Intl.DateTimeFormat.prototype.resolvedOptions = function() {{
-      const opts = origResolved.apply(this, arguments);
-      opts.timeZone = 'UTC';
-      return opts;
     }};
   }}
   // Windows a page opens by itself are blocked; ones the user clicked for open as tabs.

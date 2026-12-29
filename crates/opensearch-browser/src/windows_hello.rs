@@ -1,7 +1,7 @@
 //! Asks Windows to check that the person at the computer is its user.
 
 use windows::core::{factory, HSTRING};
-use windows::Foundation::IAsyncOperation;
+use windows_future::IAsyncOperation;
 use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
@@ -18,5 +18,5 @@ pub fn confirm(window: isize, reason: &str) -> windows::core::Result<bool> {
     let answer: IAsyncOperation<UserConsentVerificationResult> = unsafe {
         verifier.RequestVerificationForWindowAsync(HWND(window as *mut _), &HSTRING::from(reason))?
     };
-    Ok(answer.get()? == UserConsentVerificationResult::Verified)
+    Ok(answer.join()? == UserConsentVerificationResult::Verified)
 }

@@ -77,7 +77,7 @@ pub fn settings(view: &SettingsView) -> String {
             tor = switch("tor_default", settings.tor_for_new_tabs, "Open new tabs in Tor"),
             strict = switch("strict_sites", settings.strict_sites, "Keep every website fully apart, even when one links to another (some sign-ins stop working)"),
             vpn = input("vpn_proxy", "Your VPN’s proxy", &settings.vpn_proxy, "127.0.0.1:1080"),
-            level = choice("set_sec", "Level", &[("standard", "Standard: websites work normally"), ("safer", "Safer: risky features off"), ("safest", "Safest: text only")], &settings.security),
+            level = choice("set_sec", "Level", &[("standard", "Standard: websites work normally"), ("safer", "Safer: also hides your graphics card and sound system"), ("safest", "Safest: also runs scripts a slower, safer way"), ("text", "Text only: no scripts, and many websites do not work")], &settings.security),
             letterbox = switch("letterbox", settings.letterbox, "Hide the exact size of the window from websites"),
             update = button("ads_update", "Download the full lists"),
             device = switch("device_first", settings.device_first, "Skip the web when this computer has enough results"),

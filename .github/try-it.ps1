@@ -2,7 +2,8 @@
 # Each step saves a picture in `screenshots`.
 # A released browser does not let this script look into pages, so -Released leaves out the steps that
 # need it. The check of every change does them.
-param([string]$Browser, [switch]$Released)
+# -Sites opens well-known websites at the Safest level instead, and says how each one did.
+param([string]$Browser, [switch]$Released, [switch]$Sites)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
@@ -108,6 +109,51 @@ function Outside {
     ForEach-Object { "$($_.RemoteAddress):$($_.RemotePort) by $((Get-Process -Id $_.OwningProcess).ProcessName)" }
 }
 
+# A small sheet of every picture, in the log for readers who cannot download the pictures.
+function Show-Pictures {
+  $pictures = @(Get-ChildItem screenshots/*.png | Sort-Object Name)
+  $rows = [math]::Ceiling($pictures.Count / 5)
+  $sheet = New-Object System.Drawing.Bitmap 2000, ([int](300 * $rows))
+  $g = [System.Drawing.Graphics]::FromImage($sheet); $g.InterpolationMode = 'HighQualityBicubic'
+  for ($i = 0; $i -lt $pictures.Count; $i++) {
+    $p = [System.Drawing.Image]::FromFile($pictures[$i].FullName)
+    $g.DrawImage($p, 400 * ($i % 5), 300 * [math]::Floor($i / 5), 396, 297); $p.Dispose()
+  }
+  $g.Dispose()
+  $jpeg = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+  $quality = New-Object System.Drawing.Imaging.EncoderParameters 1
+  $quality.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 60L
+  $sheet.Save((Join-Path (Get-Location) 'screenshots/sheet.jpg'), $jpeg, $quality); $sheet.Dispose()
+  $text = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path (Get-Location) 'screenshots/sheet.jpg')))
+  Write-Host '::group::Pictures as text'
+  for ($i = 0; $i -lt $text.Length; $i += 4000) { Write-Host "SHEET $($text.Substring($i, [math]::Min(4000, $text.Length - $i)))" }
+  Write-Host '::endgroup::'
+}
+function Set-Level([string]$level) { Go 'opensearch://settings' 3; Ask 'Settings' "osSend('set_sec:$level')" | Out-Null; Start-Sleep 2 }
+
+if ($Sites) {
+  Start-Browser
+  Set-Level 'safest'
+  # Websites answer build machines differently from people, so this only reports.
+  $list = 'https://www.google.com/search?q=tides', 'https://accounts.google.com/', 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+    'https://www.google.com/maps/@51.5,-0.12,14z', 'https://github.com/rust-lang/rust', 'https://www.reddit.com/', 'https://x.com/',
+    'https://www.amazon.com/', 'https://www.netflix.com/login', 'https://discord.com/login', 'https://open.spotify.com/',
+    'https://www.twitch.tv/', 'https://www.figma.com/', 'https://squoosh.app/', 'https://www.photopea.com/', 'https://chatgpt.com/',
+    'https://login.microsoftonline.com/', 'https://www.paypal.com/signin', 'https://www.openstreetmap.org/', 'https://www.bbc.com/',
+    'https://bitmovin.com/demos/drm/', 'https://webglsamples.org/aquarium/aquarium.html', 'https://meet.google.com/', 'https://www.linkedin.com/', 'https://stripe.com/'
+  $tell = "(async () => { const v = document.querySelector('video'); const t = v?.currentTime; await new Promise(r => setTimeout(r, 1500)); return JSON.stringify({ title: document.title.slice(0, 60), words: document.body.innerText.split(/\s+/).length, controls: document.querySelectorAll('button,input,a').length, canvas: document.querySelectorAll('canvas').length, video: v ? (v.currentTime > t ? 'plays' : 'still ' + v.readyState) : '', text: document.body.innerText.replace(/\s+/g, ' ').slice(0, 90) }) })()"
+  foreach ($site in $list) {
+    Go $site 13
+    $name = ([uri]$site).Host
+    Write-Host "SITE $name"
+    Ask ([regex]::Escape(($name -replace '^(www|open|login|accounts)\.', ''))) $tell | Out-Null
+    Shot $name
+  }
+  Show-Pictures
+  $app.CloseMainWindow() | Out-Null
+  exit 0
+}
+
 Start-Browser; Shot 'home'; Start-Sleep 10; Shot 'home-later'
 # vctip reports how the Visual Studio compiler of this build machine is used. The build starts it, and
 # Windows can have given its parent's number to a program of the browser since.
@@ -174,6 +220,31 @@ if (-not $Released) {
   Ask 'offline' "[...document.querySelectorAll('a')].find(a => /Lisbon/.test(a.textContent)).click()" | Out-Null
   Start-Sleep 6; Shot 'map'
 
+  # The Safest level: scripts run without being compiled, and websites still work.
+  Set-Level 'safest'
+  Go 'https://example.com/' 8
+  $lines = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object { $_.CommandLine -match 'type=renderer' -and $_.CommandLine -match '--jitless' })
+  if ($lines) { Pass 'Safest runs scripts without compiling them' } else { $failures += 'Safest runs scripts without compiling them (no page was started that way)' }
+  # A module whose `f` adds up the numbers to its argument.
+  $wasm = "(async () => { const bytes = [0,97,115,109,1,0,0,0,1,6,1,96,1,127,1,127,3,2,1,0,7,5,1,1,102,0,0,10,27,1,25,1,1,127,3,64,32,1,32,0,106,33,1,32,0,65,1,107,34,0,13,0,11,32,1,11]; const t = performance.now(); const { instance } = await WebAssembly.instantiate(new Uint8Array(bytes)); return 'adds up to ' + instance.exports.f(1000) + ' in ' + Math.round(performance.now() - t) + ' ms' })()"
+  Until 'example.com' $wasm 'adds up to 500500' 'WebAssembly works at Safest' 3
+  Until 'example.com' "(() => { const g = document.createElement('canvas').getContext('webgl'); const e = g.getExtension('WEBGL_debug_renderer_info'); return e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'drawn, card not told' })()" 'UHD Graphics Direct3D11 vs_5_0|not told' '3D graphics work and hide the graphics card' 3
+  Ask 'example.com' "(async () => { let s = 0; const t = performance.now(); for (let i = 0; i < 3e7; i++) s = (s + i * 7) | 0; const js = Math.round(performance.now() - t); const has = async (k) => { try { await navigator.requestMediaKeySystemAccess(k, [{ initDataTypes: ['cenc'], videoCapabilities: [{ contentType: 'video/mp4; codecs=\u0022avc1.42E01E\u0022' }] }]); return true } catch (e) { return String(e).slice(0, 60) } }; return JSON.stringify({ js, widevine: await has('com.widevine.alpha'), playready: await has('com.microsoft.playready.recommendation'), agent: navigator.userAgent, brands: navigator.userAgentData?.brands.map((b) => b.brand) }) })()" | Out-Null
+
+  Until 'example.com' "navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{ initDataTypes: ['cenc'], videoCapabilities: [{ contentType: 'video/mp4; codecs=\u0022avc1.42E01E\u0022' }] }]).then(() => 'can play', String)" '^can play$' 'protected films can play' 3
+  # A window that a page opens, as signing in with another account does.
+  Ask 'example.com' "addEventListener('message', (m) => { window.heard = m.data }); window.child = window.open('https://example.org/', 'signin', 'width=500,height=600'); child ? 'opened' : 'refused'" | Out-Null
+  Start-Sleep 8; Shot 'window-of-a-page'
+  Until 'example.org' "window.opener ? (opener.postMessage('signed in', '*'), 'joined') : 'alone'" '^joined$' 'a window opened by a page can talk to it' 3
+  Until 'example.com' 'window.heard' '^signed in$' 'the page hears from its window' 3
+  Ask 'example.org' "setTimeout(() => close(), 500), 'closing'" | Out-Null
+  Start-Sleep 4; Shot 'window-closed'
+  Until 'example.com' "String(child.closed) + document.visibilityState" '^truevisible$' 'the window closes and its page is shown again' 3
+  Set-Level 'standard'
+  Go 'opensearch://receipt' 3; Shot 'receipt-of-all'
+  $told = Ask 'receipt' "[...document.querySelectorAll('td')].map((d) => d.innerText.trim()).filter((t) => /microsoft|skype|msedge|127\.0\.0\.1/i.test(t)).join()"
+  if ($told -match 'microsoft|skype|msedge') { $failures += "the engine contacted its maker ($told)" } else { Pass 'the engine does not contact its maker' }
+
   # A window of Firefox's engine.
   Go 'opensearch://masked' 3; Shot 'masked'
   Ask 'masked' "(() => { document.getElementById('masked_open').value = 'example.com'; document.querySelector('form').requestSubmit() })()" | Out-Null
@@ -196,24 +267,7 @@ Get-Content screenshots/errors-*.txt | Where-Object { $_ -notmatch '^timing: ' }
 Write-Host '::group::How long things took'
 Get-Content screenshots/errors-*.txt | Where-Object { $_ -match '^timing: ' } | Write-Host
 Write-Host '::endgroup::'
-# A small sheet of every picture, in the log for readers who cannot download the pictures.
-$pictures = @(Get-ChildItem screenshots/*.png | Sort-Object Name)
-$rows = [math]::Ceiling($pictures.Count / 5)
-$sheet = New-Object System.Drawing.Bitmap 2000, ([int](300 * $rows))
-$g = [System.Drawing.Graphics]::FromImage($sheet); $g.InterpolationMode = 'HighQualityBicubic'
-for ($i = 0; $i -lt $pictures.Count; $i++) {
-  $p = [System.Drawing.Image]::FromFile($pictures[$i].FullName)
-  $g.DrawImage($p, 400 * ($i % 5), 300 * [math]::Floor($i / 5), 396, 297); $p.Dispose()
-}
-$g.Dispose()
-$jpeg = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
-$quality = New-Object System.Drawing.Imaging.EncoderParameters 1
-$quality.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 60L
-$sheet.Save((Join-Path (Get-Location) 'screenshots/sheet.jpg'), $jpeg, $quality); $sheet.Dispose()
-$text = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path (Get-Location) 'screenshots/sheet.jpg')))
-Write-Host '::group::Pictures as text'
-for ($i = 0; $i -lt $text.Length; $i += 4000) { Write-Host "SHEET $($text.Substring($i, [math]::Min(4000, $text.Length - $i)))" }
-Write-Host '::endgroup::'
+Show-Pictures
 if ($env:GITHUB_STEP_SUMMARY) {
   $lines = @('## What this build did on a new Windows computer', '', '| Check | Result |', '| --- | --- |')
   $lines += $passed | ForEach-Object { "| $_ | Passed |" }

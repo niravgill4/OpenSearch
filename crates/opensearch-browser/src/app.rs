@@ -55,7 +55,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// Where the browser's own pages are kept, one place for each tab on Tor.
 fn own_container(route: Route, tab: u64) -> ContainerKey {
     let name = if route == Route::Tor { format!("#{tab}") } else { String::new() };
-    ContainerKey { route, name }
+    ContainerKey { route, name, interpreted: false }
 }
 
 /// Snaps a website's area to steps of 200 by 100 pixels, centred, so that sites do not learn the
@@ -111,6 +111,7 @@ pub struct OpenSearchApp {
     pub(crate) offline: Arc<AtomicBool>,
     strict_sites: Arc<AtomicBool>,
     insecure_hosts: Arc<Mutex<HashSet<String>>>,
+    routed_sites: Arc<Mutex<HashSet<String>>>,
     pub(crate) filters: Arc<Filters>,
     pub(crate) records: Records,
     /// What the site report's counter is called inside websites, different in every run.
@@ -208,6 +209,7 @@ impl OpenSearchApp {
 
         let strict_sites = Arc::new(AtomicBool::new(settings.strict_sites));
         let insecure_hosts = Arc::default();
+        let routed_sites = Arc::default();
         let (event_tx, web_events) = mpsc::channel();
         let signals_name = format!("s{}", new_token());
         let passkeys_name = format!("p{}", new_token());
@@ -220,6 +222,7 @@ impl OpenSearchApp {
                 strict_sites: Arc::clone(&strict_sites),
                 filters: Arc::clone(&filters),
                 insecure_hosts: Arc::clone(&insecure_hosts),
+                routed_sites: Arc::clone(&routed_sites),
             },
         );
         let (job_tx, job_rx) = mpsc::channel();
@@ -244,6 +247,7 @@ impl OpenSearchApp {
             offline,
             strict_sites,
             insecure_hosts,
+            routed_sites,
             filters,
             records,
             signals_name,
@@ -337,11 +341,16 @@ impl OpenSearchApp {
             return;
         };
         self.webviews.close_tab(id);
-        self.tabs.remove(at);
+        let closed = self.tabs.remove(at);
         if self.tabs.is_empty() {
             self.active = 0;
             let route = self.default_route();
             self.add_first_tab(route, HOME);
+        } else if let (true, Some(opener)) = (
+            at == self.active,
+            closed.opener.and_then(|opener| self.tabs.iter().position(|t| t.id == opener)),
+        ) {
+            self.active = opener;
         } else if at < self.active || self.active == self.tabs.len() {
             self.active -= 1;
         }
@@ -437,7 +446,7 @@ impl OpenSearchApp {
         let tab = self.tab();
         if let (Some(query), true) = (tabs::search_query(tab.url()), tab.search.is_none()) {
             self.start_search(&query);
-        } else if tab.is_website() && self.settings.security_level() == SecurityLevel::Safest {
+        } else if tab.is_website() && self.settings.security_level() == SecurityLevel::TextOnly {
             self.fetch_without_scripts();
         }
     }
@@ -464,7 +473,7 @@ impl OpenSearchApp {
         }
     }
 
-    /// At the Safest level the browser fetches the page itself and shows only its text.
+    /// At the "Text only" level the browser fetches the page itself and shows only its text.
     fn fetch_without_scripts(&mut self) {
         let (id, visit, url) = (self.tab().id, self.tab().visit, self.tab().url().to_string());
         self.fetch(&url.clone(), "page", move |app, result| {
@@ -529,7 +538,7 @@ impl OpenSearchApp {
                 self.tor_proxy.as_ref().ok_or(NO_PROXY)?.socks5_addr()
             }
             Route::Vpn | Route::Mixnet => {
-                let key = ContainerKey { route, name: "fetch".to_string() };
+                let key = ContainerKey { route, name: "fetch".to_string(), interpreted: false };
                 self.ensure_container(&key)?;
                 format!("127.0.0.1:{}", self.webviews.port(&key).ok_or(NO_PROXY)?)
             }
@@ -618,20 +627,21 @@ impl OpenSearchApp {
     /// circuit. A tab that followed a link to another site stays where it is unless sites are
     /// kept strictly apart, because many sign-ins pass through a second site.
     fn container_for(&self, tab: &Tab, pane: Pane) -> ContainerKey {
-        match pane {
-            Pane::Own => own_container(tab.route, tab.id),
-            Pane::Web if tab.route == Route::Tor => {
-                ContainerKey { route: tab.route, name: format!("{}#{}", tab.container, tab.id) }
-            }
-            Pane::Web => ContainerKey { route: tab.route, name: tab.container.clone() },
+        if pane == Pane::Own {
+            return own_container(tab.route, tab.id);
         }
+        let name = match tab.route {
+            Route::Tor => format!("{}#{}", tab.container, tab.circuit.unwrap_or(tab.id)),
+            _ => tab.container.clone(),
+        };
+        ContainerKey { route: tab.route, name, interpreted: self.settings.security_level() == SecurityLevel::Safest }
     }
 
     /// Shows the current page in `area`. Called once per frame.
     pub(crate) fn show_page(&mut self, ctx: &egui::Context, frame: &eframe::Frame, area: egui::Rect) {
         let level = self.settings.security_level();
         let tab = self.tab();
-        let on_web = tab.is_website() && tab.html.is_none() && level != SecurityLevel::Safest;
+        let on_web = tab.is_website() && tab.html.is_none() && level != SecurityLevel::TextOnly;
         let (id, pane) = (tab.id, if on_web { Pane::Web } else { Pane::Own });
         let bounds = letterbox_bounds(
             area.min.x,
@@ -726,7 +736,7 @@ impl OpenSearchApp {
         let page = self.ready_tab.is_none_or(|(id, ready)| {
             ready != route || self.webviews.is_missing(id, Pane::Own, &own_container(ready, id), level)
         });
-        let site = route == Route::Direct && level != SecurityLevel::Safest && !self.webviews.has_spare(level);
+        let site = route == Route::Direct && level != SecurityLevel::TextOnly && !self.webviews.has_spare(level);
         if self.ahead_failed || !(page || site) {
             return;
         }
@@ -738,7 +748,7 @@ impl OpenSearchApp {
         let made = if page {
             self.draw_next_tab(ctx, frame, bounds, level, route)
         } else {
-            let key = ContainerKey { route, name: String::new() };
+            let key = ContainerKey { route, name: String::new(), interpreted: level == SecurityLevel::Safest };
             self.open_port(&key)
                 .and_then(|port| self.webviews.build_spare(ctx, frame, route, port, level, bounds))
         };
@@ -799,6 +809,12 @@ impl OpenSearchApp {
         while let Ok(event) = self.connections.try_recv() {
             self.connection(event);
         }
+        let routed = &self.private.routes.sites;
+        let mut known = self.routed_sites.lock().unwrap();
+        if known.len() != routed.len() || !routed.keys().all(|site| known.contains(site)) {
+            *known = routed.keys().cloned().collect();
+        }
+        drop(known);
         self.drop_old_questions();
         self.drop_closed_masked();
         let title = format!("{} - OpenSearch", self.tab().title());
@@ -886,6 +902,9 @@ impl OpenSearchApp {
                     self.tab_mut().container = container;
                 }
             }
+            WebEvent::Popup { from, tab, url } => self.window_opened(from, tab, &url),
+            // One that opened no window may have closed itself too, and is gone all the same.
+            WebEvent::Closed { tab } => self.close_tab(tab),
             WebEvent::Shortcut(command) => self.shortcut(command),
             WebEvent::Permission { tab, url, permission, answer } => {
                 self.permission_asked(tab, &url, permission, answer);
@@ -893,6 +912,18 @@ impl OpenSearchApp {
             WebEvent::Passkey { tab, url, message } => self.passkey_asked(tab, &url, &message),
             WebEvent::AgeLink { tab, url } => self.age_link(tab, &url),
             WebEvent::Stopped { tab, url, reason } => self.stopped(tab, &url, reason),
+        }
+    }
+
+    /// Shows a window that `from`'s page opened as a tab beside it.
+    fn window_opened(&mut self, from: u64, id: u64, url: &str) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == from) else {
+            return;
+        };
+        if self.webviews.use_popup(id, from) {
+            let tab = Tab::opened_by(&self.tabs[at], id, url);
+            self.tabs.insert(at + 1, tab);
+            self.active = at + 1;
         }
     }
 
@@ -1108,10 +1139,7 @@ impl OpenSearchApp {
             "index_folder" => self.index_folder(value),
 
             "set_mode" => self.set_mode(value),
-            "set_sec" => {
-                self.settings.security = value.to_string();
-                self.save_settings();
-            }
+            "set_sec" => self.set_level(value),
             "letterbox" => self.set(|s, on| s.letterbox = on, value),
             "web_search" => self.set(|s, on| s.web_search = on, value),
             "device_first" => self.set(|s, on| s.device_first = on, value),
@@ -1132,6 +1160,25 @@ impl OpenSearchApp {
     fn set(&mut self, apply: impl Fn(&mut Settings, bool), value: &str) {
         apply(&mut self.settings, value == "on");
         self.save_settings();
+    }
+
+    fn set_level(&mut self, level: &str) {
+        let text_only = |app: &Self| app.settings.security_level() == SecurityLevel::TextOnly;
+        let before = text_only(self);
+        self.settings.security = level.to_string();
+        self.save_settings();
+        if text_only(self) == before {
+            return;
+        }
+        // Pages open now were shown the other way.
+        let shown = self.active;
+        for at in 0..self.tabs.len() {
+            if self.tabs[at].is_website() {
+                self.active = at;
+                self.reload();
+            }
+        }
+        self.active = shown;
     }
 
     fn set_mode(&mut self, mode: &str) {

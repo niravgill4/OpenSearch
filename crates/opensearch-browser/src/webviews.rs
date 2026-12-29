@@ -1,8 +1,10 @@
 //! The WebViews behind the tabs. Each tab has one for the browser's own pages and, once it opens
 //! a website, a second one for websites, which has no way to send the browser commands.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -12,7 +14,11 @@ use opensearch_identity::age::{AgeQuestion, Offer};
 use opensearch_guard::rules::Permission;
 use opensearch_net::{FingerprintShield, IsolatedListener, ProxyPort, SecurityLevel};
 use wry::dpi::{LogicalPosition, LogicalSize};
-use wry::{PageLoadEvent, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView, WebViewBuilder};
+use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
+use wry::{
+    NewWindowFeatures, NewWindowResponse, PageLoadEvent, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView,
+    WebViewBuilder,
+};
 
 use crate::filters::Filters;
 use crate::tabs::{host_of, is_web_url, Route};
@@ -29,6 +35,12 @@ pub enum WebEvent {
     Downloaded { url: String, path: Option<PathBuf>, success: bool },
     /// A link that asks for a tab of its own.
     NewTab { from: u64, url: String },
+    /// The page opened a window that it can go on talking to. Its WebView is ready under `tab`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Popup { from: u64, tab: u64, url: String },
+    /// The page closed itself.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Closed { tab: u64 },
     /// The page tried to go to `url`, which was stopped for the reason given.
     Stopped { tab: u64, url: String, reason: Stop },
     /// A browser shortcut pressed while a page had the keyboard.
@@ -57,6 +69,8 @@ pub enum Stop {
 pub struct ContainerKey {
     pub route: Route,
     pub name: String,
+    /// Its scripts are never compiled. All pages of a container have to agree on that.
+    pub interpreted: bool,
 }
 
 impl ContainerKey {
@@ -161,6 +175,8 @@ pub struct NavigationRules {
     pub filters: Arc<Filters>,
     /// Hosts the user agreed to visit without encryption, in this run.
     pub insecure_hosts: Arc<Mutex<HashSet<String>>>,
+    /// Sites the user chose a connection for.
+    pub routed_sites: Arc<Mutex<HashSet<String>>>,
 }
 
 impl NavigationRules {
@@ -181,19 +197,67 @@ impl NavigationRules {
         let other_site = !container_site.is_empty() && opensearch_guard::site_of(url) != container_site;
         (self.strict_sites.load(Ordering::Relaxed) && other_site).then_some(Stop::OtherSite)
     }
+
+    /// Whether a page may open `url` as a window it can go on talking to, which shares its
+    /// cookies and connection. Any other becomes a tab of its own.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn allows_popup(&self, container_site: &str, url: &str) -> bool {
+        let empty = url.is_empty() || url.starts_with("about:blank") || url.starts_with("blob:");
+        let routed = || self.routed_sites.lock().unwrap().contains(&opensearch_guard::site_of(url));
+        (empty || is_web_url(url))
+            && !self.strict_sites.load(Ordering::Relaxed)
+            && self.stops(container_site, url).is_none()
+            && !routed()
+    }
+}
+
+/// The window WebViews are placed in, kept by its number for making more of them later.
+#[derive(Clone, Copy)]
+struct Parent(RawWindowHandle);
+
+impl HasWindowHandle for Parent {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        // The browser's one window outlives its WebViews.
+        Ok(unsafe { WindowHandle::borrow_raw(self.0) })
+    }
+}
+
+/// Windows that pages opened, until the app gives each a tab.
+#[derive(Clone, Default)]
+struct Popups {
+    waiting: Rc<RefCell<HashMap<u64, Pagelet>>>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    made: Rc<Cell<u64>>,
+}
+
+/// Tabs made for windows of pages are numbered from here, far from those the app counts.
+#[cfg_attr(not(windows), allow(dead_code))]
+const FIRST_POPUP: u64 = 1 << 40;
+
+/// What it takes to make a WebView, also while a page waits for the window it has opened.
+#[derive(Clone)]
+struct Maker {
+    scripts: Rc<[String]>,
+    events: Sender<WebEvent>,
+    rules: NavigationRules,
+    popups: Popups,
 }
 
 pub struct WebViews {
     panes: HashMap<(u64, Pane), Pagelet>,
     containers: HashMap<ContainerKey, Container>,
-    scripts: Vec<String>,
     session: PathBuf,
     folders_made: u64,
     documents_drawn: u64,
     spare: Option<Spare>,
-    events: Sender<WebEvent>,
-    rules: NavigationRules,
+    maker: Maker,
 }
+
+/// The engine a new WebView must share with the page that opened it.
+#[cfg(windows)]
+type Engine = webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
+#[cfg(not(windows))]
+type Engine = ();
 
 impl WebViews {
     /// `scripts` run in every website before its own.
@@ -201,13 +265,11 @@ impl WebViews {
         Self {
             panes: HashMap::new(),
             containers: HashMap::new(),
-            scripts,
             session,
             folders_made: 0,
             documents_drawn: 0,
             spare: None,
-            events,
-            rules,
+            maker: Maker { scripts: scripts.into(), events, rules, popups: Popups::default() },
         }
     }
 
@@ -252,7 +314,7 @@ impl WebViews {
         self.panes.remove(&(tab, pane));
         let container = self.containers.get(key).ok_or("The page has no connection to use.")?;
         let owner = Owner::new(tab, key.site());
-        let pagelet = self.make(ctx, frame, &owner, pane, container, key, level, bounds)?;
+        let pagelet = self.maker.make(ctx, parent(frame)?, &owner, pane, &container.folder, container.port.number(), key, level, bounds, None)?;
         self.panes.insert((tab, pane), pagelet);
         Ok(())
     }
@@ -274,8 +336,8 @@ impl WebViews {
         self.drop_spare();
         let container = self.new_container(port);
         let owner = Owner::new(0, "");
-        let key = ContainerKey { route, name: String::new() };
-        let pagelet = self.make(ctx, frame, &owner, Pane::Web, &container, &key, level, bounds)?;
+        let key = ContainerKey { route, name: String::new(), interpreted: level == SecurityLevel::Safest };
+        let pagelet = self.maker.make(ctx, parent(frame)?, &owner, Pane::Web, &container.folder, container.port.number(), &key, level, bounds, None)?;
         self.spare = Some(Spare { pagelet, container, owner });
         Ok(())
     }
@@ -301,6 +363,19 @@ impl WebViews {
         true
     }
 
+    /// Gives `tab` the window that `opener`'s page made for it. Returns whether both are there.
+    pub fn use_popup(&mut self, tab: u64, opener: u64) -> bool {
+        let popup = self.maker.popups.waiting.borrow_mut().remove(&tab);
+        let (Some(mut popup), Some(opener)) = (popup, self.panes.get(&(opener, Pane::Web))) else {
+            return false;
+        };
+        popup.container = opener.container.clone();
+        popup.level = opener.level;
+        popup.blank = false;
+        self.panes.insert((tab, Pane::Web), popup);
+        true
+    }
+
     fn drop_spare(&mut self) -> Option<PathBuf> {
         let spare = self.spare.take()?;
         drop(spare.pagelet);
@@ -308,89 +383,6 @@ impl WebViews {
         // Its processes may still be ending. The session's folder is deleted later in any case.
         let _ = std::fs::remove_dir_all(&folder);
         Some(folder)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn make(
-        &self,
-        ctx: &egui::Context,
-        frame: &eframe::Frame,
-        owner: &Arc<Owner>,
-        pane: Pane,
-        container: &Container,
-        key: &ContainerKey,
-        level: SecurityLevel,
-        bounds: Area,
-    ) -> Result<Pagelet, String> {
-        let port = container.port.number();
-        let mut context = WebContext::new(Some(container.folder.clone()));
-
-        // Shown until the page has loaded, so it is the window's own colour.
-        let [r, g, b, a] = ctx.style().visuals.panel_fill.to_array();
-        let mut builder = WebViewBuilder::with_web_context(&mut context)
-            .with_background_color((r, g, b, a))
-            .with_bounds(rect(bounds))
-            .with_visible(false)
-            .with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
-                host: "127.0.0.1".to_string(),
-                port: port.to_string(),
-            }));
-        #[cfg(windows)]
-        {
-            use wry::WebViewBuilderExtWindows;
-            builder = builder.with_additional_browser_args(browser_args(port));
-        }
-        let repaint = ctx.clone();
-        let events = self.events.clone();
-        let send = move |event: WebEvent| {
-            let _ = events.send(event);
-            repaint.request_repaint();
-        };
-        builder = match pane {
-            Pane::Own => own_page_handlers(builder, send.clone()),
-            Pane::Web => {
-                let seed = rand::random();
-                builder = builder.with_initialization_script(
-                    &FingerprintShield::preload_hardening_js_with_level(seed, level),
-                );
-                for script in &self.scripts {
-                    builder = builder.with_initialization_script(script);
-                }
-                website_handlers(builder, Arc::clone(owner), self.rules.clone(), send.clone())
-            }
-        };
-
-        let webview = builder
-            .build_as_child(frame)
-            .map_err(|e| format!("The page could not be shown: {e}"))?;
-        #[cfg(windows)]
-        {
-            use crate::webview_windows::{ask_for_permissions, block_requests, forward_shortcuts, hear_passkeys};
-            let added = forward_shortcuts(&webview, send.clone()).and_then(|()| match pane {
-                Pane::Own => Ok(()),
-                Pane::Web => block_requests(&webview, Arc::clone(&self.rules.filters))
-                    .and_then(|()| ask_for_permissions(&webview, Arc::clone(owner), send.clone()))
-                    .and_then(|()| hear_passkeys(&webview, Arc::clone(owner), send)),
-            });
-            // Without these a website could show ads or use the camera unasked.
-            added.map_err(|e| format!("The page could not be protected, so it was not opened: {e}"))?;
-        }
-        #[cfg(target_os = "linux")]
-        if matches!(pane, Pane::Web) {
-            hear_passkeys(&webview, Arc::clone(owner), send);
-        }
-        Ok(Pagelet {
-            webview,
-            _context: context,
-            container: key.clone(),
-            level,
-            bounds,
-            shown: false,
-            blank: true,
-            drawn: Drawn::default(),
-            #[cfg(target_os = "linux")]
-            hide_again: 30,
-        })
     }
 
     pub fn get(&self, tab: u64, pane: Pane) -> Option<&WebView> {
@@ -526,6 +518,7 @@ impl WebViews {
             let _ = pagelet.webview.clear_all_browsing_data();
         }
         self.panes.clear();
+        self.maker.popups.waiting.borrow_mut().clear();
         let spare = self.drop_spare();
         #[cfg(windows)]
         crate::windows_connections::end_web_processes(std::time::Duration::from_secs(1));
@@ -536,6 +529,159 @@ impl WebViews {
             .filter(|folder| !delete_folder(folder))
             .collect()
     }
+}
+
+impl Maker {
+    #[allow(clippy::too_many_arguments)]
+    fn make(
+        &self,
+        ctx: &egui::Context,
+        parent: Parent,
+        owner: &Arc<Owner>,
+        pane: Pane,
+        folder: &Path,
+        port: u16,
+        key: &ContainerKey,
+        level: SecurityLevel,
+        bounds: Area,
+        #[cfg_attr(not(windows), allow(unused_variables))] engine: Option<Engine>,
+    ) -> Result<Pagelet, String> {
+        let mut context = WebContext::new(Some(folder.to_path_buf()));
+
+        // Shown until the page has loaded, so it is the window's own colour.
+        let [r, g, b, a] = ctx.style().visuals.panel_fill.to_array();
+        let mut builder = WebViewBuilder::new_with_web_context(&mut context)
+            .with_background_color((r, g, b, a))
+            .with_bounds(rect(bounds))
+            .with_visible(false)
+            .with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
+                host: "127.0.0.1".to_string(),
+                port: port.to_string(),
+            }));
+        #[cfg(windows)]
+        {
+            use wry::WebViewBuilderExtWindows;
+            builder = builder.with_additional_browser_args(browser_args(port, key.interpreted));
+            if let Some(engine) = engine {
+                builder = builder.with_environment(engine);
+            }
+        }
+        let repaint = ctx.clone();
+        let events = self.events.clone();
+        let send = move |event: WebEvent| {
+            let _ = events.send(event);
+            repaint.request_repaint();
+        };
+        builder = match pane {
+            Pane::Own => own_page_handlers(builder, send.clone()),
+            Pane::Web => {
+                let seed = rand::random();
+                builder = builder.with_initialization_script(
+                    &FingerprintShield::preload_hardening_js_with_level(seed, level),
+                );
+                for script in self.scripts.iter() {
+                    builder = builder.with_initialization_script(script);
+                }
+                let open = self.window_opener(ctx, parent, owner, folder, port, key, level, bounds);
+                website_handlers(builder, Arc::clone(owner), self.rules.clone(), open, send.clone())
+            }
+        };
+
+        let webview = builder
+            .build_as_child(&parent)
+            .map_err(|e| format!("The page could not be shown: {e}"))?;
+        #[cfg(windows)]
+        {
+            use crate::webview_windows::{
+                ask_for_permissions, block_requests, forward_shortcuts, hear_closing, hear_passkeys,
+            };
+            let added = forward_shortcuts(&webview, send.clone()).and_then(|()| match pane {
+                Pane::Own => Ok(()),
+                Pane::Web => block_requests(&webview, Arc::clone(&self.rules.filters))
+                    .and_then(|()| ask_for_permissions(&webview, Arc::clone(owner), send.clone()))
+                    .and_then(|()| hear_closing(&webview, Arc::clone(owner), send.clone()))
+                    .and_then(|()| hear_passkeys(&webview, Arc::clone(owner), send)),
+            });
+            // Without these a website could show ads or use the camera unasked.
+            added.map_err(|e| format!("The page could not be protected, so it was not opened: {e}"))?;
+        }
+        #[cfg(target_os = "linux")]
+        if matches!(pane, Pane::Web) {
+            hear_passkeys(&webview, Arc::clone(owner), send);
+        }
+        Ok(Pagelet {
+            webview,
+            _context: context,
+            container: key.clone(),
+            level,
+            bounds,
+            shown: false,
+            blank: true,
+            drawn: Drawn::default(),
+            #[cfg(target_os = "linux")]
+            hide_again: 30,
+        })
+    }
+
+    /// Opens the windows a page asks for, joined to the page: signing in with another account and
+    /// paying often happen in a window that reports back to the page and then closes itself.
+    /// It gives nothing for those that should become a tab of their own.
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    fn window_opener(
+        &self,
+        ctx: &egui::Context,
+        parent: Parent,
+        owner: &Arc<Owner>,
+        folder: &Path,
+        port: u16,
+        key: &ContainerKey,
+        level: SecurityLevel,
+        bounds: Area,
+    ) -> impl Fn(&str, &NewWindowFeatures) -> Option<NewWindowResponse> + 'static {
+        use wry::WebViewExtWindows;
+        let (maker, ctx, opener, folder, key) = (self.clone(), ctx.clone(), Arc::clone(owner), folder.to_path_buf(), key.clone());
+        move |url, features| {
+            let site = opener.site.lock().unwrap().clone();
+            if !maker.rules.allows_popup(&site, url) {
+                return None;
+            }
+            let made = maker.popups.made.get();
+            maker.popups.made.set(made + 1);
+            let tab = FIRST_POPUP + made;
+            let bounds = features.size.map_or(bounds, |size| (bounds.0, bounds.1, size.width, size.height));
+            let engine = Some(features.opener.environment.clone());
+            let window = maker
+                .make(&ctx, parent, &Owner::new(tab, &site), Pane::Web, &folder, port, &key, level, bounds, engine)
+                .ok()?;
+            let webview = window.webview.webview();
+            maker.popups.waiting.borrow_mut().insert(tab, window);
+            let _ = maker.events.send(WebEvent::Popup { from: opener.tab(), tab, url: url.to_string() });
+            ctx.request_repaint();
+            Some(NewWindowResponse::Create { webview })
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[allow(clippy::too_many_arguments)]
+    fn window_opener(
+        &self,
+        _: &egui::Context,
+        _: Parent,
+        _: &Arc<Owner>,
+        _: &Path,
+        _: u16,
+        _: &ContainerKey,
+        _: SecurityLevel,
+        _: Area,
+    ) -> impl Fn(&str, &NewWindowFeatures) -> Option<NewWindowResponse> + 'static {
+        |_, _| None
+    }
+}
+
+fn parent(frame: &eframe::Frame) -> Result<Parent, String> {
+    let handle = frame.window_handle().map_err(|e| format!("The window is not ready: {e}"))?;
+    Ok(Parent(handle.as_raw()))
 }
 
 #[cfg(target_os = "linux")]
@@ -588,13 +734,14 @@ fn own_page_handlers<'a>(
         .with_ipc_handler(move |request| send(WebEvent::Command(request.body().clone())))
         // Links on these pages are sent as commands. Nothing may replace the page itself.
         .with_navigation_handler(|url| !is_web_url(&url) && !url.starts_with("file:"))
-        .with_new_window_req_handler(|_| false)
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
 }
 
 fn website_handlers<'a>(
     builder: WebViewBuilder<'a>,
     owner: Arc<Owner>,
     rules: NavigationRules,
+    open_window: impl Fn(&str, &NewWindowFeatures) -> Option<NewWindowResponse> + 'static,
     send: impl Fn(WebEvent) + Clone + 'static,
 ) -> WebViewBuilder<'a> {
     let (stopped, opened, titled, saved, loaded) = (send.clone(), send.clone(), send.clone(), send.clone(), send);
@@ -611,13 +758,16 @@ fn website_handlers<'a>(
             }
             None => is_web_url(&url) || url.starts_with("about:") || url.starts_with("blob:"),
         })
-        .with_new_window_req_handler(move |url| {
+        .with_new_window_req_handler(move |url, features| {
+            if let Some(window) = open_window(&url, &features) {
+                return window;
+            }
             if AgeQuestion::is_link(&url) {
                 opened(WebEvent::AgeLink { tab: opening.tab(), url });
             } else if is_web_url(&url) {
                 opened(WebEvent::NewTab { from: opening.tab(), url });
             }
-            false
+            NewWindowResponse::Deny
         })
         .with_download_started_handler(|_, path| {
             if path.parent().is_none_or(|folder| folder.as_os_str().is_empty()) {
@@ -634,4 +784,27 @@ fn website_handlers<'a>(
                 PageLoadEvent::Finished => WebEvent::Finished { tab },
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_window_that_may_share_the_page_s_cookies_is_joined_to_it() {
+        let rules = NavigationRules {
+            offline: Arc::default(),
+            strict_sites: Arc::default(),
+            filters: Arc::new(Filters::new()),
+            insecure_hosts: Arc::default(),
+            routed_sites: Arc::default(),
+        };
+        let may = |url: &str| rules.allows_popup("shop.example", url);
+        assert!(may("https://pay.example/") && may("about:blank") && may(""));
+        assert!(!may("http://pay.example/") && !may("https://doubleclick.net/") && !may("file:///C:/a"));
+        rules.routed_sites.lock().unwrap().insert("pay.example".to_string());
+        assert!(!may("https://www.pay.example/"), "a site with a connection of its own");
+        rules.strict_sites.store(true, Ordering::Relaxed);
+        assert!(!may("https://bank.example/"));
+    }
 }
