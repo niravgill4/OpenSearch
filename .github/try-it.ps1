@@ -23,10 +23,23 @@ Set-Content (Join-Path $data '.opensearch.onboarded') '1'
 $env:OPENSEARCH_DATA = $data
 $env:RUST_BACKTRACE = '1'
 
+$script:n = 0
+function Shot([string]$name) {
+  $script:n++
+  $b = New-Object System.Drawing.Bitmap 1024, 768
+  $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
+  $b.Save((Join-Path (Get-Location) ("screenshots/{0:d2}-{1}.png" -f $script:n, $name))); $g.Dispose(); $b.Dispose()
+}
 function Start-Browser {
   $script:app = Start-Process $Browser -PassThru -RedirectStandardError "screenshots/errors-$([guid]::NewGuid().ToString('N').Substring(0,4)).txt"
   for ($i = 0; $i -lt 60 -and $script:app.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $script:app.Refresh() }
-  if ($script:app.HasExited -or $script:app.MainWindowHandle -eq 0) { throw 'The browser did not open a window.' }
+  if ($script:app.HasExited -or $script:app.MainWindowHandle -eq 0) {
+    Shot 'no-window'
+    Get-Content screenshots/errors-*.txt | Select-Object -First 60 | Write-Host
+    Get-Process | Where-Object { $_.MainWindowTitle } | Format-Table Id, ProcessName, MainWindowTitle | Out-String | Write-Host
+    $state = if ($script:app.HasExited) { "it stopped with code $($script:app.ExitCode)" } else { "it is still running, using $($script:app.CPU) seconds of processor time" }
+    throw "The browser did not open a window: $state."
+  }
   [Win]::MoveWindow($script:app.MainWindowHandle, 0, 0, 1000, 740, $true) | Out-Null
   [Win]::SetForegroundWindow($script:app.MainWindowHandle) | Out-Null
   Start-Sleep 5
@@ -36,13 +49,6 @@ function Send([string]$keys, [double]$wait = 1) {
   $script:app.Refresh(); if ($script:app.HasExited) { throw "The browser stopped after '$keys' ($($script:app.ExitCode))." }
 }
 function Go([string]$address, [double]$wait = 6) { Send '^l' 0.7; Send '^a' 0.3; Send "$address{ENTER}" $wait }
-$script:n = 0
-function Shot([string]$name) {
-  $script:n++
-  $b = New-Object System.Drawing.Bitmap 1024, 768
-  $g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
-  $b.Save((Join-Path (Get-Location) ("screenshots/{0:d2}-{1}.png" -f $script:n, $name))); $g.Dispose(); $b.Dispose()
-}
 function Title { $script:app.Refresh(); $script:app.MainWindowTitle }
 function Expect([string]$pattern, [string]$what) {
   $title = Title
