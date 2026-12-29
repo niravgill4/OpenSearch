@@ -573,6 +573,11 @@ impl OpenSearchApp {
 
         let key = self.container_for(self.tab(), pane);
         if self.webviews.is_missing(id, pane, &key, level) {
+            // Making the first page takes a while, so draw the window before it.
+            if ctx.cumulative_pass_nr() < 2 {
+                ctx.request_repaint();
+                return;
+            }
             let built = self
                 .ensure_container(&key)
                 .and_then(|()| self.webviews.build(ctx, frame, id, pane, &key, level, bounds));
