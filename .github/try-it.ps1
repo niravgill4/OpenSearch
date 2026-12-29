@@ -146,12 +146,12 @@ Go 'opensearch://vault' 3
 Ask 'Vault' "document.getElementById('pass').value = 'a passphrase for this check'; document.querySelector('form').requestSubmit()" | Out-Null
 Start-Sleep 12; Shot 'vault-made'
 Go 'https://webauthn.io/' 10
-$press = "(name) => [...document.querySelectorAll('button')].find(b => new RegExp(name, 'i').test(b.textContent)).click()"
+$press = "(name) => [...document.querySelectorAll('button')].find(b => b.textContent.trim().toLowerCase().startsWith(name)).click()"
 $name = "check$(Get-Random)"
-Ask 'webauthn.io' "(() => { const i = document.querySelector('input[type=text], input:not([type])'); i.value = '$name'; i.dispatchEvent(new Event('input', { bubbles: true })); ($press)('^\s*register') })()" | Out-Null
+Ask 'webauthn.io' "(() => { const i = document.querySelector('input[type=text], input:not([type])'); i.value = '$name'; i.dispatchEvent(new Event('input', { bubbles: true })); ($press)('register') })()" | Out-Null
 Start-Sleep 4; Shot 'passkey-new'; Agree 'a website can make a passkey'; Shot 'passkey-made'
 Until 'webauthn.io' 'document.body.innerText' 'Success' 'a website accepts a passkey from the vault' 5
-Ask 'webauthn.io' "($press)('^\s*authenticate')" | Out-Null
+Ask 'webauthn.io' "($press)('authenticate')" | Out-Null
 Start-Sleep 4; Shot 'passkey-asked'; Agree 'a website can ask for a passkey'; Start-Sleep 5; Shot 'passkey-used'
 Until 'webauthn.io' 'location.pathname + document.body.innerText' '/profile|logged in|authenticated' 'the passkey signs in' 5
 

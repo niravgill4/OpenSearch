@@ -4,9 +4,9 @@
 //! patch the answers can be noticed. Firefox's engine has this built in, made for the Tor
 //! Browser: every window claims the same time zone, screen, processor, fonts and graphics card.
 //! So this uses the Firefox that is installed, unchanged, with a profile of its own that is
-//! thrown away. The only thing Firefox still does by itself is ask Mozilla for its list of
-//! revoked certificates and the like, which cannot be turned off, and goes the same way. It is separate from the rest of the browser on purpose, because it is an engine
-//! of its own.
+//! thrown away. The only thing Firefox still does by itself is ask Mozilla for its lists of
+//! revoked certificates and the like and for a new version, which goes the same way. It is
+//! separate from the rest of the browser on purpose, because it is an engine of its own.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -204,7 +204,8 @@ const PREFERENCES: &[(&str, &str)] = &[
     ("toolkit.telemetry.server", "\"\""),
     ("app.normandy.enabled", "false"),
     ("app.shield.optoutstudies.enabled", "false"),
-    ("app.update.auto", "false"),
+    // Without this, Firefox would copy the update settings of this profile to the user's own Firefox.
+    ("app.update.auto.migrated", "true"),
     ("app.update.checkInstallTime", "false"),
     ("browser.shell.checkDefaultBrowser", "false"),
     ("browser.discovery.enabled", "false"),
@@ -226,6 +227,7 @@ const PREFERENCES: &[(&str, &str)] = &[
     ("dom.push.serverURL", "\"\""),
     ("extensions.update.enabled", "false"),
     ("extensions.systemAddon.update.enabled", "false"),
+    ("extensions.systemAddon.update.url", "\"\""),
     ("extensions.getAddons.cache.enabled", "false"),
     ("extensions.getAddons.showPane", "false"),
     ("extensions.pocket.enabled", "false"),

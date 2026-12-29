@@ -99,8 +99,13 @@ fn real_firefox_hides_the_computer() {
     }
     assert!(!seen.contains("llvmpipe") && !seen.contains("Microsoft Basic"), "the graphics card shows: {seen}");
     // Mozilla's lists of revoked certificates and the like, which cannot be turned off,
-    // with the servers for their signatures and files.
-    let lists = ["firefox.settings.services.mozilla.com", "content-signature-2.cdn.mozilla.net", "firefox-settings-attachments.cdn.mozilla.net"];
+    // with the servers for their signatures and files, and on Windows a look for a new version.
+    let lists = [
+        "aus5.mozilla.org",
+        "firefox.settings.services.mozilla.com",
+        "content-signature-2.cdn.mozilla.net",
+        "firefox-settings-attachments.cdn.mozilla.net",
+    ];
     let others: Vec<_> = hosts.iter().filter(|h| *h != "probe.test" && !lists.contains(&h.as_str())).collect();
     assert!(others.is_empty(), "it talked to {others:?}");
 }
