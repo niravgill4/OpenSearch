@@ -143,6 +143,7 @@ impl OpenSearchApp {
         if page.hints.password {
             self.offer_sign_in(id);
         }
+        self.run_addons(id, &address, &page.text);
         self.spawn_blocking(move || {
             let hints = HtmlHints {
                 has_password_field: page.hints.password,

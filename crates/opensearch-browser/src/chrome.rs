@@ -68,6 +68,14 @@ impl OpenSearchApp {
             ];
             return Some(Prompt { text: question.text.clone(), choices: choices.map(owned).to_vec() });
         }
+        if let Some((text, asks)) = self.assistant_says() {
+            let choices: &[(&str, &str)] = if asks {
+                &[("Allow this", "assist_allow"), ("Don’t allow", "assist_refuse"), ("Stop", "assist_stop")]
+            } else {
+                &[("Show steps", "assist_show"), ("Stop", "assist_stop")]
+            };
+            return Some(Prompt { text, choices: choices.iter().copied().map(owned).collect() });
+        }
         let offer = &self.tab().offer;
         let mut choices: Vec<(String, String)> = offer
             .iter()

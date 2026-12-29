@@ -69,6 +69,7 @@ pub fn settings(view: &SettingsView) -> String {
 <p>Ask these on the web:</p>{sources}<ul>{added}</ul>
 {source_form}
 <h2>Memory</h2>{remember}
+<h2>Help</h2><p>A model that runs on this computer can answer from your library, explain and translate pages, and carry out small tasks.</p><div class="actions">{model}</div>
 <h2>For one website</h2><p>Choose its connection, its place in results, whether ads are blocked and what it may use.</p>
 {site_form}
 <h2>More</h2><div class="actions">{recovery}{travel}{sync}{aliases}{downloads}</div>"#,
@@ -84,6 +85,7 @@ pub fn settings(view: &SettingsView) -> String {
             source_form = field_form("source_add", "Add another", "", "https://searx.example or https://example.com/search?q=%s", "Add"),
             remember = switch("remember_pages", settings.remember_pages, "Remember the words of pages I read, so that I can search them"),
             site_form = field_form("site_settings", "Website", view.site, "example.com", "Choose"),
+            model = button("model_look", "Choose a local model"),
             recovery = button("go:opensearch://recovery", "Recovery code"),
             travel = button("go:opensearch://travel", "Travel"),
             sync = button("go:opensearch://sync", "Keep devices in step"),

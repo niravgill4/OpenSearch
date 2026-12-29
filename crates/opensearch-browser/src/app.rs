@@ -13,7 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 use opensearch_crawler::FetchedPage;
-use opensearch_ai::{Embedder, LocalHashEmbedder};
+use opensearch_ai::Embedder;
+use opensearch_assist::words::StaticEmbedder;
 use opensearch_guard::receipt::ReceiptLog;
 use opensearch_guard::report::signal_script;
 use opensearch_guard::rules::{Access, Permission, Setting, SitePermissions};
@@ -28,7 +29,9 @@ use crate::ipc_guard::{new_token, open_message};
 use crate::library::Library;
 use crate::pages;
 use crate::paths::{new_session_folder, Paths};
-use crate::features::{record_connection, Check, Download, source_name, Records, RECORDS_KEPT};
+use crate::features::{
+    load_addons, record_connection, source_name, Assistant, Check, Download, Installed, Models, Records, RECORDS_KEPT,
+};
 use crate::private_data::PrivateData;
 use crate::settings::Settings;
 use crate::tabs::{self, host_of, is_web_url, Route, Tab, Typed, HOME};
@@ -112,6 +115,9 @@ pub struct OpenSearchApp {
     pub(crate) vault_epoch: u64,
     /// After erasing everything: the files that could not be deleted.
     pub(crate) wipe_result: Option<Vec<PathBuf>>,
+    pub(crate) models: Models,
+    pub(crate) assistant: Option<Assistant>,
+    pub(crate) addons: Vec<Arc<Installed>>,
     pub(crate) leaks: Vec<Check>,
     pub(crate) downloads: Vec<Download>,
     changed_at: Option<Instant>,
@@ -141,6 +147,7 @@ impl OpenSearchApp {
         let settings = Settings::load(&paths.settings);
         let session_folder = new_session_folder();
 
+        let addons = load_addons(&paths.addons());
         let filters = Arc::new(Filters::with_lists(&paths.filters));
         let offline = Arc::new(AtomicBool::new(false));
         let records: Records = Arc::new(ReceiptLog::new(RECORDS_KEPT));
@@ -209,6 +216,9 @@ impl OpenSearchApp {
             vault_busy: false,
             vault_epoch: 0,
             wipe_result: None,
+            models: Models::Unknown,
+            assistant: None,
+            addons,
             leaks: Vec::new(),
             downloads: Vec::new(),
             changed_at: None,
@@ -248,7 +258,7 @@ impl OpenSearchApp {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
-    fn new_tab(&mut self, route: Route, url: &str) {
+    pub(crate) fn new_tab(&mut self, route: Route, url: &str) {
         if route == Route::Tor {
             self.wake_tor();
         }
@@ -299,6 +309,15 @@ impl OpenSearchApp {
             Some(Typed::Address(address)) => self.open(&address),
             Some(Typed::Words(words)) => self.search(&words),
             None => {}
+        }
+    }
+
+    /// Opens `url` in a tab that may not be the one shown.
+    pub(crate) fn open_in(&mut self, id: u64, url: &str) {
+        if let Some(at) = self.tabs.iter().position(|t| t.id == id) {
+            let shown = std::mem::replace(&mut self.active, at);
+            self.open(url);
+            self.active = shown;
         }
     }
 
@@ -705,12 +724,7 @@ impl OpenSearchApp {
         let Some(css) = self.tab_by_id(id).map(|t| t.url().to_string()).map(|url| self.filters.tidying_css(&url)) else {
             return;
         };
-        if let (false, Some(webview)) = (css.is_empty(), self.webviews.get(id, Pane::Web)) {
-            let css = serde_json::Value::from(css);
-            let _ = webview.evaluate_script(&format!(
-                "(() => {{ const s = new CSSStyleSheet(); s.replaceSync({css}); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }})()"
-            ));
-        }
+        self.add_style(id, &css);
     }
 
     fn shortcut(&mut self, command: &str) {
@@ -997,7 +1011,7 @@ impl Drop for OpenSearchApp {
 }
 
 pub(crate) fn embedder() -> Box<dyn Embedder> {
-    Box::<LocalHashEmbedder>::default()
+    Box::new(StaticEmbedder::new())
 }
 
 pub(crate) fn now() -> u64 {
@@ -1027,6 +1041,11 @@ fn page_title(url: &str) -> &'static str {
         "recovery" => "Recovery",
         "travel" => "Travel",
         "personas" => "Personas",
+        "ask" => "Ask your library",
+        "compare" => "Compare tabs",
+        "model" => "Local model",
+        "assistant" => "Assistant",
+        "addons" => "Add-ons",
         "receipt" => "Privacy receipt",
         "versions" => "Earlier versions",
         "index" => "Library",

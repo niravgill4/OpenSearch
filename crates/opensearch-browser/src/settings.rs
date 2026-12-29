@@ -27,6 +27,10 @@ pub struct Settings {
     pub personas: Vec<String>,
     /// Ask for Windows Hello before a saved password is used.
     pub confirm_person: bool,
+    /// The local model that helps, as Ollama names it. Empty when there is none.
+    pub model: String,
+    /// The add-ons that are on, by the checksum of their files.
+    pub addons: Vec<String>,
 }
 
 impl Default for Settings {
@@ -43,6 +47,8 @@ impl Default for Settings {
             web_sources: vec![Provider::DuckDuckGo],
             personas: Vec::new(),
             confirm_person: false,
+            model: String::new(),
+            addons: Vec::new(),
         }
     }
 }

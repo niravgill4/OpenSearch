@@ -146,7 +146,9 @@ impl OpenSearchApp {
         self.filters.ads().read().unwrap().apply_settings(&self.private.ads);
         for tab in &mut self.tabs {
             tab.search = None;
+            tab.help = None;
         }
+        self.assistant = None;
         self.redraw_own_pages();
     }
 

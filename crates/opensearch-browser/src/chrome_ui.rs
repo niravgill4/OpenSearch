@@ -594,6 +594,7 @@ fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<
                 ("Projects", "go:opensearch://projects"),
                 ("Saved for offline", "go:opensearch://offline"),
                 ("Ask your library", "go:opensearch://ask"),
+                ("Assistant", "go:opensearch://assistant"),
             ],
         ),
         (

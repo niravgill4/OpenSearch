@@ -38,6 +38,10 @@ impl Paths {
         self.vault.with_file_name("opensearch.recovery")
     }
 
+    pub fn addons(&self) -> PathBuf {
+        self.settings.with_file_name("addons")
+    }
+
     /// The user's own data folder. `OPENSEARCH_DATA` overrides it, for a portable copy or a test.
     ///
     /// Earlier versions used whatever folder the program was started from, so a vault there is

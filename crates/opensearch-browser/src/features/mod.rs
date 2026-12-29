@@ -2,9 +2,12 @@
 //! application; `app.rs` passes on whatever it does not handle itself.
 
 mod accounts;
+mod addons;
+mod assistant;
 mod bring;
 mod checks;
 mod devices;
+mod help;
 mod offline;
 mod organise;
 mod preferences;
@@ -15,8 +18,11 @@ use std::path::PathBuf;
 
 use crate::app::OpenSearchApp;
 
+pub(crate) use addons::{load as load_addons, Installed};
+pub(crate) use assistant::Assistant;
 pub(crate) use checks::{Check, Download};
 pub(crate) use devices::Syncing;
+pub(crate) use help::{Found, Help, Kind, Models};
 pub(crate) use preferences::{source_address, SOURCES};
 pub(crate) use proof::{record_connection, source_name, Records, RECORDS_KEPT};
 
@@ -32,6 +38,9 @@ impl OpenSearchApp {
             || self.devices_command(name, value)
             || self.preferences_command(name, value)
             || self.checks_command(name, value)
+            || self.help_command(name, value)
+            || self.assistant_command(name, value)
+            || self.addons_command(name, value)
             || self.choose_file(name, value)
     }
 
@@ -46,6 +55,9 @@ impl OpenSearchApp {
             .or_else(|| self.devices_page(name))
             .or_else(|| self.preferences_page(name))
             .or_else(|| self.checks_page(name))
+            .or_else(|| self.help_page(name))
+            .or_else(|| self.assistant_page(name))
+            .or_else(|| self.addons_page(name))
     }
 
     /// Shows the system's window for choosing a file, then runs `command:its location`.

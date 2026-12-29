@@ -8,6 +8,7 @@ use opensearch_guard::scams::Alert;
 use opensearch_identity::Secret;
 use opensearch_ranker::SearchResponse;
 
+use crate::features::Help;
 use crate::search_page::ImageResult;
 
 pub const HOME: &str = "opensearch://home";
@@ -64,6 +65,8 @@ pub struct Tab {
     pub offer: Vec<(String, String)>,
     /// A new password suggested for the form on this page.
     pub draft: Option<Secret>,
+    /// Answers, summaries and the like about this page.
+    pub help: Option<Help>,
     pub search: Option<Search>,
     /// The site whose cookies and storage the tab uses.
     pub container: String,
@@ -96,6 +99,7 @@ impl Tab {
             article: None,
             offer: Vec::new(),
             draft: None,
+            help: None,
             search: None,
             container: String::new(),
             html: None,
@@ -184,6 +188,7 @@ impl Tab {
         self.article = None;
         self.offer.clear();
         self.draft = None;
+        self.help = None;
     }
 
     pub fn set_title(&mut self, title: &str) {
@@ -222,6 +227,7 @@ impl Tab {
     pub fn show_website(&mut self) {
         self.html = None;
         self.article = None;
+        self.help = None;
         self.needs_redraw = true;
     }
 
