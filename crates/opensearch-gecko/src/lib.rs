@@ -263,6 +263,13 @@ const PREFERENCES: &[(&str, &str)] = &[
     ("browser.topsites.contile.enabled", "false"),
     ("browser.newtabpage.activity-stream.feeds.telemetry", "false"),
     ("browser.newtabpage.activity-stream.feeds.section.topstories", "false"),
+    // It must not put itself in the start menu or the taskbar, or suggest things.
+    ("browser.privateWindowSeparation.enabled", "false"),
+    ("browser.privacySegmentation.createdShortcut", "true"),
+    ("browser.newtabpage.activity-stream.asrouter.providers.onboarding", r#""{\"id\":\"onboarding\",\"enabled\":false}""#),
+    ("browser.newtabpage.activity-stream.asrouter.providers.cfr", r#""{\"id\":\"cfr\",\"enabled\":false}""#),
+    ("browser.newtabpage.activity-stream.asrouter.providers.message-groups", r#""{\"id\":\"message-groups\",\"enabled\":false}""#),
+    ("browser.newtabpage.activity-stream.asrouter.providers.messaging-experiments", r#""{\"id\":\"messaging-experiments\",\"enabled\":false}""#),
     ("browser.newtabpage.activity-stream.asrouter.userprefs.cfr.addons", "false"),
     ("browser.newtabpage.activity-stream.asrouter.userprefs.cfr.features", "false"),
 ];
@@ -270,6 +277,9 @@ const PREFERENCES: &[(&str, &str)] = &[
 fn preferences(connection: &Connection) -> String {
     let line = |name: &str, value: &str| format!("user_pref(\"{name}\", {value});\n");
     let mut out: String = PREFERENCES.iter().map(|(name, value)| line(name, value)).collect();
+    // Firefox looks for a new version of itself some time after its last look, which was now.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    out += &line("app.update.lastUpdateTime.background-update-timer", &now.to_string());
     out += &line("network.proxy.socks_port", &connection.proxy_port.to_string());
     out += &line("dom.security.https_only_mode", &connection.https_only.to_string());
     out

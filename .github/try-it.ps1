@@ -30,8 +30,8 @@ Set-Content (Join-Path $notes 'tides.md') 'High water at Dover is at four in the
 Set-Content (Join-Path $data '.opensearch.onboarded') '1'
 $env:OPENSEARCH_DATA = $data
 $env:RUST_BACKTRACE = '1'
-# Lets this script look into pages. The browser itself never turns this on.
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=0'
+# Lets this script look into pages, which only a build for testing allows.
+$env:OPENSEARCH_LOOK_INSIDE = '1'
 
 $script:n = 0
 function Shot([string]$name) {
@@ -73,7 +73,9 @@ function Pass([string]$what) { $script:passed += $what; Write-Host "ok   $what" 
 
 # What `$script` comes to in the page whose title or address has `$page` in it.
 function Ask([string]$page, [string]$script) {
-  $answer = (node .github/page.mjs $page $script 2>&1 | Out-String).Trim()
+  $views = @(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Id
+  $ports = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $views -contains $_.OwningProcess } | ForEach-Object LocalPort | Sort-Object -Unique)
+  $answer = (node .github/page.mjs ($ports -join ',') $page $script 2>&1 | Out-String).Trim()
   Write-Host "     $page says: $($answer.Substring(0, [math]::Min(300, $answer.Length)))"
   $answer
 }

@@ -1,14 +1,6 @@
-// Runs a script in a page of the browser under test: node page.mjs <title or address> <script>.
-// The browser must have been started with --remote-debugging-port=0, which only the check does.
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
-
-const [wanted, script] = process.argv.slice(2);
-const temp = process.env.TEMP;
-const ports = readdirSync(temp)
-  .filter((name) => name.startsWith('opensearch_session_'))
-  .flatMap((name) => readdirSync(join(temp, name), { recursive: true }).filter((f) => f.endsWith('DevToolsActivePort')).map((f) => join(temp, name, f)))
-  .map((file) => readFileSync(file, 'utf8').split('\n')[0]);
+// Runs a script in a page of the browser under test: node page.mjs <ports> <title or address> <script>.
+const [list, wanted, script] = process.argv.slice(2);
+const ports = list.split(',').filter(Boolean);
 const pages = (await Promise.all(ports.map((port) => fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json()).catch(() => [])))).flat();
 const page = pages.find((p) => p.type === 'page' && new RegExp(wanted, 'i').test(`${p.title} ${p.url}`));
 if (!page) {

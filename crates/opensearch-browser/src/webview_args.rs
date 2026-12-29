@@ -1,7 +1,7 @@
 /// The switches every WebView2 is started with. They are passed in code: Microsoft does not say
 /// how `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` combines with the arguments a program passes.
 pub fn browser_args(proxy_port: u16) -> String {
-    [
+    let mut args = [
         // wry's own defaults, which passing arguments replaces.
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_string(),
         format!("--proxy-server=socks5://127.0.0.1:{proxy_port}"),
@@ -18,7 +18,12 @@ pub fn browser_args(proxy_port: u16) -> String {
         "--disable-sync".to_string(),
         "--disable-component-update".to_string(),
     ]
-    .join(" ")
+    .join(" ");
+    // Lets the check in .github/try-it.ps1 look into pages. A released browser cannot do this.
+    if cfg!(debug_assertions) && std::env::var_os("OPENSEARCH_LOOK_INSIDE").is_some() {
+        args += " --remote-debugging-port=0";
+    }
+    args
 }
 
 #[cfg(test)]
