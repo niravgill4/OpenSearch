@@ -1,0 +1,311 @@
+//! The WebViews behind the tabs. Each tab has one for the browser's own pages and, once it opens
+//! a website, a second one for websites, which has no way to send the browser commands.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+use eframe::egui;
+use opensearch_net::{FingerprintShield, IsolatedListener, ProxyPort, SecurityLevel};
+use wry::{PageLoadEvent, ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView, WebViewBuilder};
+
+use crate::filters::Filters;
+use crate::tabs::{host_of, is_web_url, Route};
+#[cfg(windows)]
+use crate::webview_args::browser_args;
+
+/// Something a WebView reports. Handlers cannot touch the app, so they queue these.
+pub enum WebEvent {
+    /// A command from one of the browser's own pages, still carrying its secret.
+    Command(String),
+    Started { tab: u64 },
+    Finished { tab: u64 },
+    Title { tab: u64, title: String },
+    /// A link that asks for a tab of its own.
+    NewTab { from: u64, url: String },
+    /// The page tried to go to `url`, which was stopped for the reason given.
+    Stopped { tab: u64, url: String, reason: Stop },
+}
+
+pub enum Stop {
+    Offline,
+    Blocked,
+    Insecure,
+    /// It belongs to another site, which must open in that site's own container.
+    OtherSite,
+}
+
+/// A set of cookies and storage with its own way to the internet. Tabs with the same site and
+/// route share one, so that opening a link in a new tab does not sign the user out.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ContainerKey {
+    pub route: Route,
+    pub name: String,
+}
+
+struct Container {
+    folder: PathBuf,
+    port: Port,
+}
+
+/// Keeps the container's proxy port open.
+pub enum Port {
+    Proxy(ProxyPort),
+    Tor(IsolatedListener),
+}
+
+impl Port {
+    fn number(&self) -> u16 {
+        match self {
+            Port::Proxy(port) => port.port(),
+            Port::Tor(port) => port.port(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Pane {
+    Own,
+    Web,
+}
+
+struct Pagelet {
+    webview: WebView,
+    _context: WebContext,
+    container: ContainerKey,
+    level: SecurityLevel,
+    bounds: Option<Rect>,
+    shown: bool,
+}
+
+/// What every website WebView checks before it goes anywhere.
+#[derive(Clone)]
+pub struct NavigationRules {
+    pub offline: Arc<AtomicBool>,
+    pub strict_sites: Arc<AtomicBool>,
+    pub filters: Arc<Filters>,
+    /// Hosts the user agreed to visit without encryption, in this run.
+    pub insecure_hosts: Arc<Mutex<HashSet<String>>>,
+}
+
+impl NavigationRules {
+    fn stops(&self, container_site: &str, url: &str) -> Option<Stop> {
+        if !is_web_url(url) {
+            return None;
+        }
+        if self.offline.load(Ordering::Relaxed) {
+            return Some(Stop::Offline);
+        }
+        if self.filters.blocks_page(url) {
+            return Some(Stop::Blocked);
+        }
+        let host = host_of(url).unwrap_or_default();
+        if url.starts_with("http://") && !self.insecure_hosts.lock().unwrap().contains(&host) {
+            return Some(Stop::Insecure);
+        }
+        let other_site = !container_site.is_empty() && opensearch_guard::site_of(url) != container_site;
+        (self.strict_sites.load(Ordering::Relaxed) && other_site).then_some(Stop::OtherSite)
+    }
+}
+
+pub struct WebViews {
+    panes: HashMap<(u64, Pane), Pagelet>,
+    containers: HashMap<ContainerKey, Container>,
+    session: PathBuf,
+    folders_made: u64,
+    events: Sender<WebEvent>,
+    rules: NavigationRules,
+}
+
+impl WebViews {
+    pub fn new(session: PathBuf, events: Sender<WebEvent>, rules: NavigationRules) -> Self {
+        Self { panes: HashMap::new(), containers: HashMap::new(), session, folders_made: 0, events, rules }
+    }
+
+    /// Whether the pane must be made, or made again because its container or level changed.
+    pub fn is_missing(&self, tab: u64, pane: Pane, container: &ContainerKey, level: SecurityLevel) -> bool {
+        self.panes
+            .get(&(tab, pane))
+            .is_none_or(|p| p.container != *container || p.level != level)
+    }
+
+    pub fn has_container(&self, key: &ContainerKey) -> bool {
+        self.containers.contains_key(key)
+    }
+
+    pub fn add_container(&mut self, key: ContainerKey, port: Port) {
+        self.folders_made += 1;
+        let folder = self.session.join(format!("site_{}", self.folders_made));
+        let _ = std::fs::create_dir_all(&folder);
+        self.containers.insert(key, Container { folder, port });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        tab: u64,
+        pane: Pane,
+        key: &ContainerKey,
+        level: SecurityLevel,
+        bounds: Rect,
+    ) -> Result<(), String> {
+        self.panes.remove(&(tab, pane));
+        let container = self.containers.get(key).ok_or("The page has no connection to use.")?;
+        let port = container.port.number();
+        let mut context = WebContext::new(Some(container.folder.clone()));
+
+        let mut builder = WebViewBuilder::with_web_context(&mut context)
+            .with_background_color((24, 24, 24, 255))
+            .with_bounds(bounds)
+            .with_visible(false)
+            .with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
+                host: "127.0.0.1".to_string(),
+                port: port.to_string(),
+            }));
+        #[cfg(windows)]
+        {
+            use wry::WebViewBuilderExtWindows;
+            builder = builder.with_additional_browser_args(browser_args(port));
+        }
+        let repaint = ctx.clone();
+        let events = self.events.clone();
+        let send = move |event: WebEvent| {
+            let _ = events.send(event);
+            repaint.request_repaint();
+        };
+        builder = match pane {
+            Pane::Own => own_page_handlers(builder, tab, send),
+            Pane::Web => {
+                let seed = tab as u32;
+                builder = builder.with_initialization_script(
+                    &FingerprintShield::preload_hardening_js_with_level(seed, level),
+                );
+                website_handlers(builder, tab, key.name.clone(), self.rules.clone(), send)
+            }
+        };
+
+        let webview = builder
+            .build_as_child(frame)
+            .map_err(|e| format!("The page could not be shown: {e}"))?;
+        self.panes.insert(
+            (tab, pane),
+            Pagelet { webview, _context: context, container: key.clone(), level, bounds: Some(bounds), shown: false },
+        );
+        Ok(())
+    }
+
+    pub fn get(&self, tab: u64, pane: Pane) -> Option<&WebView> {
+        self.panes.get(&(tab, pane)).map(|p| &p.webview)
+    }
+
+    /// Shows one pane at `bounds` and hides the rest, touching only what has changed.
+    pub fn show_only(&mut self, tab: u64, pane: Pane, bounds: Rect) {
+        for (key, pagelet) in &mut self.panes {
+            let wanted = *key == (tab, pane);
+            if wanted && pagelet.bounds != Some(bounds) {
+                let _ = pagelet.webview.set_bounds(bounds);
+                pagelet.bounds = Some(bounds);
+            }
+            if pagelet.shown != wanted {
+                let _ = pagelet.webview.set_visible(wanted);
+                pagelet.shown = wanted;
+                rest_or_wake(&pagelet.webview, wanted);
+            }
+        }
+    }
+
+    pub fn close_tab(&mut self, tab: u64) {
+        self.panes.retain(|(id, _), _| *id != tab);
+        // A Tor container belongs to one tab and is not used again.
+        let used: HashSet<&ContainerKey> = self.panes.values().map(|p| &p.container).collect();
+        let unused: Vec<ContainerKey> = self
+            .containers
+            .keys()
+            .filter(|key| key.route == Route::Tor && !used.contains(key))
+            .cloned()
+            .collect();
+        for key in unused {
+            if let Some(container) = self.containers.remove(&key) {
+                let _ = std::fs::remove_dir_all(&container.folder);
+            }
+        }
+    }
+
+    /// Closes every page and deletes all website data. Returns what could not be deleted yet.
+    pub fn clear(&mut self) -> Vec<PathBuf> {
+        for pagelet in self.panes.values() {
+            let _ = pagelet.webview.clear_all_browsing_data();
+        }
+        self.panes.clear();
+        self.containers
+            .drain()
+            .map(|(_, container)| container.folder)
+            .filter(|folder| std::fs::remove_dir_all(folder).is_err() && folder.exists())
+            .collect()
+    }
+}
+
+/// Lets a hidden page use less memory.
+fn rest_or_wake(webview: &WebView, shown: bool) {
+    #[cfg(windows)]
+    {
+        use wry::{MemoryUsageLevel, WebViewExtWindows};
+        let level = if shown { MemoryUsageLevel::Normal } else { MemoryUsageLevel::Low };
+        let _ = webview.set_memory_usage_level(level);
+    }
+    #[cfg(not(windows))]
+    let _ = (webview, shown);
+}
+
+fn own_page_handlers<'a>(
+    builder: WebViewBuilder<'a>,
+    tab: u64,
+    send: impl Fn(WebEvent) + Clone + 'static,
+) -> WebViewBuilder<'a> {
+    let finished = send.clone();
+    builder
+        .with_ipc_handler(move |request| send(WebEvent::Command(request.body().clone())))
+        // Links on these pages are sent as commands. Nothing may replace the page itself.
+        .with_navigation_handler(|url| !is_web_url(&url) && !url.starts_with("file:"))
+        .with_new_window_req_handler(|_| false)
+        .with_on_page_load_handler(move |event, _| {
+            if matches!(event, PageLoadEvent::Finished) {
+                finished(WebEvent::Finished { tab });
+            }
+        })
+}
+
+fn website_handlers<'a>(
+    builder: WebViewBuilder<'a>,
+    tab: u64,
+    site: String,
+    rules: NavigationRules,
+    send: impl Fn(WebEvent) + Clone + 'static,
+) -> WebViewBuilder<'a> {
+    let (stopped, opened, titled, loaded) = (send.clone(), send.clone(), send.clone(), send);
+    builder
+        .with_navigation_handler(move |url| match rules.stops(&site, &url) {
+            Some(reason) => {
+                stopped(WebEvent::Stopped { tab, url, reason });
+                false
+            }
+            None => is_web_url(&url) || url.starts_with("about:") || url.starts_with("blob:"),
+        })
+        .with_new_window_req_handler(move |url| {
+            if is_web_url(&url) {
+                opened(WebEvent::NewTab { from: tab, url });
+            }
+            false
+        })
+        .with_document_title_changed_handler(move |title| titled(WebEvent::Title { tab, title }))
+        .with_on_page_load_handler(move |event, _| {
+            loaded(match event {
+                PageLoadEvent::Started => WebEvent::Started { tab },
+                PageLoadEvent::Finished => WebEvent::Finished { tab },
+            })
+        })
+}
