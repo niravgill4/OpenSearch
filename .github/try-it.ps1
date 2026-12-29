@@ -135,6 +135,9 @@ Send '%{LEFT}' 5; Shot 'back'; Expect 'Example Domain' 'Alt+Left goes back while
 $direct = @(Outside | Where-Object { $_ -match 'msedgewebview2' })
 if ($direct) { $failures += "pages went round the proxy to $($direct -join ', ')" } else { Pass 'pages connect only through the proxy' }
 Send '^t' 3; Shot 'new-tab'; Expect 'Home' 'Ctrl+T opens a tab'
+# How long opening things takes is in the log of a build for testing.
+foreach ($site in 'https://en.wikipedia.org/wiki/Tide', 'https://www.bbc.com/', 'https://github.com/rust-lang/rust') { Send '^t' 3; Go $site 9 }
+Send '^w' 2; Send '^w' 2; Send '^w' 2
 Go 'opensearch://index' 2
 Send '{TAB}' 0.2
 Go 'weather in dover' 8; Shot 'search'; Expect 'dover' 'a search opens'
@@ -187,7 +190,10 @@ else { Write-Host "closed with $($app.ExitCode)" }
 Start-Sleep 3
 if (Get-Process firefox -ErrorAction SilentlyContinue) { $failures += 'a masked window was left open' } else { Pass 'masked windows close with the browser' }
 if (Test-Path $sessions) { $failures += 'website data was left behind after closing' } else { Pass 'website data is deleted when the browser closes' }
-Get-Content screenshots/errors-*.txt | Select-Object -First 60
+Get-Content screenshots/errors-*.txt | Where-Object { $_ -notmatch '^timing: ' } | Select-Object -First 60
+Write-Host '::group::How long things took'
+Get-Content screenshots/errors-*.txt | Where-Object { $_ -match '^timing: ' } | Write-Host
+Write-Host '::endgroup::'
 # A small sheet of every picture, in the log for readers who cannot download the pictures.
 $pictures = @(Get-ChildItem screenshots/*.png | Sort-Object Name)
 $rows = [math]::Ceiling($pictures.Count / 5)

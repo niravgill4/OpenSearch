@@ -82,6 +82,8 @@ pub struct Tab {
     /// The current page finished loading.
     settled: bool,
     entered: Instant,
+    /// When the user asked for the current page.
+    pub asked: Instant,
     /// The WebView has been at the current address, rather than sent on by the server before.
     reached: bool,
     /// The address the WebView last reported.
@@ -112,6 +114,7 @@ impl Tab {
             position: 0,
             settled: false,
             entered: Instant::now(),
+            asked: Instant::now(),
             reached: false,
             seen: String::new(),
         }
@@ -171,6 +174,7 @@ impl Tab {
     /// Opens the current address again.
     pub fn arrive(&mut self) {
         self.visit += 1;
+        self.asked = Instant::now();
         self.loading = self.is_website();
         self.leave_page();
         self.html = None;

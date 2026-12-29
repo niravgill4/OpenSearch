@@ -615,9 +615,11 @@ impl OpenSearchApp {
                 ctx.request_repaint();
                 return;
             }
+            let began = Instant::now();
             let built = self
                 .ensure_container(&key)
                 .and_then(|()| self.webviews.build(ctx, frame, id, pane, &key, level, bounds));
+            crate::timing(&format!("window stood still to make a {pane:?} view"), began);
             let tab = self.tab_mut();
             match built {
                 Ok(()) => {
@@ -734,10 +736,15 @@ impl OpenSearchApp {
             }
             WebEvent::Started { tab } => {
                 if let Some(tab) = self.tab_by_id(tab).filter(|t| t.is_website()) {
+                    crate::timing("website answers", tab.asked);
                     tab.page_started();
                 }
             }
             WebEvent::Finished { tab } => {
+                if let Some(tab) = self.tab_by_id(tab) {
+                    let what = if tab.is_website() { "website finished" } else { "own page" };
+                    crate::timing(&format!("{what} {}", tab.url()), tab.asked);
+                }
                 if let Some(state) = self.tab_by_id(tab).filter(|t| t.is_website()) {
                     state.page_finished();
                     self.tidy(tab);
