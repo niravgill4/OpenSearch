@@ -1,0 +1,207 @@
+namespace opensearch.ranker
+
+const K1: f32 = 1.2
+const B: f32 = 0.75
+const SNIPPET_CHARS: u64 = 180
+const SNIPPET_LEAD: u64 = 40
+
+pub struct SearchResult {
+    pub doc_id: u32
+    pub url: str
+    pub title: str
+    /// Plain page text around the first match. Untrusted: pass it through [[highlight]] or escape
+    /// it before it goes into a page.
+    pub snippet: str
+    pub score: f32
+}
+
+pub struct SearchResponse {
+    pub results: Vec<SearchResult> = []
+    pub total_hits: u64 = 0
+    /// The terms that matched, for [[highlight]].
+    pub terms: Vec<str> = []
+}
+
+@derive(Copy)
+struct Scored { doc: u32, score: f32 }
+
+/// The best `limit` documents for `text`: BM25F over title, headings, URL, link text and body,
+/// plus PageRank, plus a bonus for exact phrases. Equal scores order by document id.
+pub fn search(x: opensearch.index.InvertedIndex, text: str, limit: u64) -> SearchResponse {
+    let q = Query.parse(text)
+    let terms = q.scoring_terms()
+    let .Some(candidates) = find_candidates(x, q) else { return SearchResponse { terms } }
+    let docs = candidates.to_vec()
+    let scores: Vec<f32> = Vec.filled(docs.len(), 0.0)
+    for term in terms {
+        if x.lookup_term(term) is .Some(t) { add_scores(x, t, docs, mut scores) }
+    }
+
+    let best: Vec<Scored> = []
+    let hits: u64 = 0
+    for i in 0..docs.len() {
+        let .Some(d) = x.docs.get_view(docs[i].to_u64()) else { continue }
+        if q.after_unix is .Some(t) && d.timestamp_unix < t { continue }
+        if q.before_unix is .Some(t) && d.timestamp_unix > t { continue }
+        if !has_phrases(x, docs[i], q.phrases) { continue }
+        hits += 1
+        let score = scores[i] + 2.0 * std.f32.ln(1.0 + d.pagerank * 1000.0)
+        if !q.phrases.is_empty() { score += 3.0 }
+        best.insert_top_k(Scored { doc: docs[i], score }, limit, outranks)
+    }
+
+    let results: Vec<SearchResult> = []
+    for s in best {
+        let d = x.docs[s.doc.to_u64()]
+        results.push(SearchResult {
+            doc_id: s.doc,
+            url: d.url.clone(),
+            title: d.title.clone(),
+            snippet: snippet_of(d.body_preview, terms),
+            score: s.score,
+        })
+    }
+    SearchResponse { results, total_hits: hits, terms }
+}
+
+fn outranks(a: Scored, b: Scored) -> bool { a.score > b.score || (a.score == b.score && a.doc < b.doc) }
+
+/// The documents that meet every condition except dates and phrases, or `None` when none can.
+priv fn find_candidates(x: opensearch.index.InvertedIndex, q: Query) -> Option<bitmap.Roaring> {
+    let sets: Vec<bitmap.Roaring> = []
+    if q.site is .Some(site) {
+        let .Some(b) = x.by_domain(site) else { return .None }
+        sets.push(b.to_owned())
+    }
+    if q.filetype is .Some(ft) {
+        let .Some(b) = x.by_filetype(ft) else { return .None }
+        sets.push(b.to_owned())
+    }
+    if q.terms.is_empty() && q.any_of.is_empty() { return .None }
+    for t in q.terms {
+        let .Some(p) = x.lookup_term(t) else { return .None }
+        sets.push(p.bitmap.clone())
+    }
+    for group in q.any_of {
+        let any = bitmap.Roaring.new()
+        for t in group {
+            if x.lookup_term(t) is .Some(p) { any.union_with(p.bitmap) }
+        }
+        sets.push(any)
+    }
+    let out = sets[0].clone()
+    for i in 1..sets.len() { out.intersection_with(sets[i]) }
+    for t in q.excluded {
+        if x.lookup_term(t) is .Some(p) { out.difference_with(p.bitmap) }
+    }
+    .Some(out)
+}
+
+/// Adds one term's BM25F score to every document in `docs` that holds it. Both lists climb by id,
+/// so this walks them together.
+priv fn add_scores(x: opensearch.index.InvertedIndex, t: opensearch.index.TermPostings, docs: Vec<u32>, mut scores: Vec<f32>) {
+    let s = x.stats
+    let df = t.postings.len().to_f32()
+    let idf = std.f32.ln((s.total_docs.to_f32() - df + 0.5) / (df + 0.5) + 1.0)
+    let title = s.average(s.sum_title)
+    let heading = s.average(s.sum_heading)
+    let url = s.average(s.sum_url)
+    let anchor = s.average(s.sum_anchor)
+    let body = s.average(s.sum_body)
+    let at: u64 = 0
+    for i in 0..docs.len() {
+        at = seek(t.postings, at, docs[i])
+        if at == t.postings.len() { return }
+        let p = t.postings.view_of()[at]
+        if p.doc_id != docs[i] { continue }
+        let d = x.docs.view_of()[docs[i].to_u64()]
+        let tf = field_score(5.0, p.tf_title.to_f32(), d.len_title, title)
+            + field_score(3.0, p.tf_heading.to_f32(), d.len_heading, heading)
+            + field_score(2.5, p.tf_url.to_f32(), d.len_url, url)
+            + field_score(2.0, p.tf_anchor.to_f32(), d.len_anchor, anchor)
+            + field_score(1.0, p.tf_body.to_f32(), d.len_body, body)
+        scores[i] += idf * (tf * (K1 + 1.0) / (tf + K1))
+    }
+}
+
+fn field_score(weight: f32, tf: f32, len: u32, average: f32) -> f32 {
+    weight * tf / (1.0 - B + B * (len.to_f32() / average))
+}
+
+/// The first posting at or after `from` whose document is not below `doc`. Doubles its step, so a
+/// rare term intersected with a common one skips most of the long list.
+priv fn seek(postings: Vec<opensearch.index.DocPosting>, from: u64, doc: u32) -> u64 {
+    let step: u64 = 1
+    let lo = from
+    while lo + step <= postings.len() && postings[lo + step - 1].doc_id < doc {
+        lo += step
+        step *= 2
+    }
+    let hi = std.num.min<u64>(lo + step - 1, postings.len())
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if postings[mid].doc_id < doc { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn has_phrases(x: opensearch.index.InvertedIndex, doc: u32, phrases: Vec<Vec<str>>) -> bool {
+    for phrase in phrases {
+        let lists: Vec<Vec<u32>> = []
+        for term in phrase {
+            let .Some(t) = x.lookup_term(term) else { return false }
+            let .Some(p) = t.find(doc) else { return false }
+            lists.push(p.positions.clone())
+        }
+        if !follows(lists) { return false }
+    }
+    true
+}
+
+/// Whether some position in the first list is followed, one step at a time, in all the others.
+priv fn follows(lists: Vec<Vec<u32>>) -> bool {
+    for start in lists[0] {
+        let all = true
+        for i in 1..lists.len() {
+            let found: Option<u64> = try lists[i].binary_search(start + i.to_u32())
+            if found is .None {
+                all = false
+                break
+            }
+        }
+        if all { return true }
+    }
+    false
+}
+
+/// About 180 characters of `text`, starting a little before the first word in `terms`.
+pub fn snippet_of(text: str, terms: Vec<str>) -> str {
+    let at: u64 = 0
+    let from: u64 = 0
+    while opensearch.index.next_word(text, at) is .Some(w) {
+        if terms.contains(w.term) {
+            from = if w.from > SNIPPET_LEAD { w.from - SNIPPET_LEAD } else { 0 }
+            break
+        }
+        at = w.to
+    }
+    while !text.is_char_boundary(from) { from += 1 }
+    opensearch.index.first_chars(text[from..text.len()], SNIPPET_CHARS)
+}
+
+/// `text` as safe HTML, with every word in `terms` in `<b>`.
+pub fn highlight(text: str, terms: Vec<str>) -> str {
+    let out = ""
+    let at: u64 = 0
+    while opensearch.index.next_word(text, at) is .Some(w) {
+        out.push(html.escape_text(std.text.concat("", text[at..w.from])))
+        if terms.contains(w.term) {
+            out.push("<b>")
+            out.push(text[w.from..w.to])
+            out.push("</b>")
+        } else { out.push(text[w.from..w.to]) }
+        at = w.to
+    }
+    out.push(html.escape_text(std.text.concat("", text[at..text.len()])))
+    out
+}

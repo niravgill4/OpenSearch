@@ -1,0 +1,53 @@
+namespace opensearch.vault
+
+const FRAME_HEADER: u64 = 12
+
+/// Stores `payload` from page `start` on, as the 4-byte `magic`, a length and the bytes. Adds
+/// pages as needed and commits once at the end.
+pub fn Vault.write_framed(mut v: Vault, start: u64, magic: [u8], payload: [u8])
+    needs { std.sys.Fs, std.sys.Random }
+    fails { VaultError, std.sys.IoError }
+    requires magic.len == 4 {
+    let total = FRAME_HEADER + payload.len
+    let pages = (total + PAGE_PAYLOAD_SIZE - 1) / PAGE_PAYLOAD_SIZE
+    while v.page_count() < start + pages { let _ = v.allocate_page()? }
+    let page: Vec<u8> = Vec.filled(PAGE_PAYLOAD_SIZE, 0)
+    defer wipe(mut page)
+    for i in 0..pages {
+        wipe(mut page)
+        let head: u64 = if i == 0 { FRAME_HEADER } else { 0 }
+        if i == 0 {
+            let _ = std.slice.copy_bytes(mut page.slice_mut(0, 4), magic)
+            let _ = std.slice.copy_bytes(mut page.slice_mut(4, 12), le64(payload.len))
+        }
+        let from = if i == 0 { 0 } else { i * PAGE_PAYLOAD_SIZE - FRAME_HEADER }
+        let take = std.num.min<u64>(PAGE_PAYLOAD_SIZE - head, payload.len - from)
+        let _ = std.slice.copy_bytes(mut page.slice_mut(head, head + take), payload[from..from + take])
+        v.write_page(start + i, page)?
+    }
+    v.commit()?
+}
+
+/// Reads back what [[Vault.write_framed]] stored at `start`. Fails `InvalidFormat` when the
+/// magic differs or the length runs past the vault. [[wipe]] the result once it has been used.
+pub fn Vault.read_framed(v: Vault, start: u64, magic: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { VaultError, std.sys.IoError } {
+    if v.page_count() <= start { fail VaultError.InvalidFormat }
+    let first = v.read_page(start)?
+    defer wipe(mut first)
+    if !first.view_of()[0..4].eq(magic) { fail VaultError.InvalidFormat }
+    let len = std.bytes.load_u64_le(first, 4)
+    if len > (v.page_count() - start) * PAGE_PAYLOAD_SIZE - FRAME_HEADER { fail VaultError.InvalidFormat }
+    let out: Vec<u8> = Vec.filled(len, 0)
+    let done = std.num.min<u64>(len, PAGE_PAYLOAD_SIZE - FRAME_HEADER)
+    let _ = std.slice.copy_bytes(mut out.slice_mut(0, done), first.view_of()[FRAME_HEADER..FRAME_HEADER + done])
+    let id = start + 1
+    while done < len {
+        let page = v.read_page(id)?
+        let take = std.num.min<u64>(len - done, PAGE_PAYLOAD_SIZE)
+        let _ = std.slice.copy_bytes(mut out.slice_mut(done, done + take), page.view_of()[0..take])
+        wipe(mut page)
+        done += take
+        id += 1
+    }
+    out
+}

@@ -1,0 +1,117 @@
+/// Reads search queries and ranks indexed documents against them.
+namespace opensearch.ranker
+
+/// What a search box line asks for.
+pub struct Query {
+    /// Every one of these must appear.
+    pub terms: Vec<str> = []
+    /// At least one of each group must appear.
+    pub any_of: Vec<Vec<str>> = []
+    /// Terms that must appear side by side in the body.
+    pub phrases: Vec<Vec<str>> = []
+    pub excluded: Vec<str> = []
+    pub site: Option<str> = .None
+    pub filetype: Option<str> = .None
+    pub after_unix: Option<u64> = .None
+    pub before_unix: Option<u64> = .None
+}
+
+/// Reads `"phrases"`, `a OR b`, `-word`, `site:`, `filetype:`, `after:` and `before:`. Dates are
+/// `YYYY-MM-DD` or Unix seconds; one that is neither is ignored.
+pub fn Query.parse(raw: str) -> Query {
+    let q = Query {}
+    let plain = ""
+    let parts = std.text.split(raw, "\"")
+    for i in 0..parts.len() {
+        // Odd pieces sit between two quotes, unless the last quote was never closed.
+        if i % 2 == 0 || i + 1 == parts.len() {
+            plain.push(parts[i])
+            plain.push(" ")
+            continue
+        }
+        let phrase = opensearch.index.tokenize(parts[i])
+        for t in phrase { add_once(mut q.terms, t) }
+        if !phrase.is_empty() { q.phrases.push(phrase) }
+    }
+
+    let words = std.text.split_whitespace(plain)
+    let i: u64 = 0
+    while i < words.len() {
+        let w = words[i]
+        i += 1
+        if q.read_operator(w) { continue }
+        let group = opensearch.index.tokenize(w)
+        if i + 1 < words.len() && words[i] == "OR" {
+            while i + 1 < words.len() && words[i] == "OR" {
+                for t in opensearch.index.tokenize(words[i + 1]) { group.push(t.clone()) }
+                i += 2
+            }
+            if !group.is_empty() { q.any_of.push(group) }
+            continue
+        }
+        for t in group { add_once(mut q.terms, t) }
+    }
+    q
+}
+
+/// Takes `w` when it is an operator, and says whether it was.
+priv fn Query.read_operator(mut q: Query, w: str) -> bool {
+    if after_prefix(w, "site:") is .Some(rest) {
+        if !rest.is_empty() { q.site = .Some(std.text.lower(rest)) }
+        return true
+    }
+    if after_prefix(w, "filetype:") is .Some(rest) {
+        if !rest.is_empty() { q.filetype = .Some(std.text.lower(rest)) }
+        return true
+    }
+    if after_prefix(w, "after:") is .Some(rest) {
+        if unix_time(rest) is .Some(t) { q.after_unix = .Some(t) }
+        return true
+    }
+    if after_prefix(w, "before:") is .Some(rest) {
+        if unix_time(rest) is .Some(t) { q.before_unix = .Some(t) }
+        return true
+    }
+    if after_prefix(w, "-") is .Some(rest) {
+        for t in opensearch.index.tokenize(rest) { q.excluded.push(t.clone()) }
+        return true
+    }
+    false
+}
+
+/// Every term that adds to a document's score.
+pub fn Query.scoring_terms(q: Query) -> Vec<str> {
+    let out = q.terms.clone()
+    for group in q.any_of {
+        for t in group { add_once(mut out, t) }
+    }
+    out
+}
+
+priv fn after_prefix(w: str, prefix: str) -> Option<str> { try std.text.strip_prefix(w, prefix) }
+
+priv fn add_once(mut xs: Vec<str>, x: str) {
+    if !xs.contains(x) { xs.push(x.clone()) }
+}
+
+/// Unix seconds for a number or a `YYYY-MM-DD` date.
+priv fn unix_time(s: str) -> Option<u64> {
+    let seconds: Option<u64> = try std.text.parse_u64(s)
+    if seconds is .Some(n) { return .Some(n) }
+    let parts = std.text.split(s, "-")
+    if parts.len() != 3 { return .None }
+    let y: Option<u64> = try std.text.parse_u64(parts[0])
+    let m: Option<u64> = try std.text.parse_u64(parts[1])
+    let d: Option<u64> = try std.text.parse_u64(parts[2])
+    match (y, m, d) {
+        (.Some(year), .Some(month), .Some(day)) if year >= 1970 && year <= 9999 && month >= 1 && month <= 12 && day >= 1 && day <= 31 => .Some(days_since_1970(year, month, day) * 86400)
+        _ => .None
+    }
+}
+
+/// Counts days in the proleptic Gregorian calendar, with years that start in March.
+priv fn days_since_1970(year: u64, month: u64, day: u64) -> u64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    y * 365 + y / 4 - y / 100 + y / 400 + of_year - 719468
+}

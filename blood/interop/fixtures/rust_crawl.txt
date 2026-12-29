@@ -1,0 +1,18 @@
+url	HTTPS://Example.COM/path?b=2&utm_source=x&fbclid=y&a=1#sec	https://example.com/path?a=1&b=2
+url	http://a.b	http://a.b/
+url	https://a.b/x y?q=a+b&q=%C5%BC	https://a.b/x%20y?q=a+b&q=%C5%BC
+url	ftp://a.b/	
+url	https://a.b:443/../c/./d	https://a.b/c/d
+url	https://a.b/?utm_id=1	https://a.b/
+url	https://a.b/?z&y=&x=1%262	https://a.b/?x=1%262&y=&z=
+url	 https://a.b/t 	https://a.b/t
+url	nonsense	
+simhash		0000000000000000
+simhash	one	26ffadb58ab43fd3
+simhash	one two three four	501344a100010180
+simhash	Rust is a systems programming language focused on safety, speed, and concurrency.	284100054e10708b
+page	<html><head><title> A &amp; B </title><script>var secret = '</p>';</script></head><body><h1>One</h1><p>x<b>y</b>z<h2>Two <i>and</i></h2><a href="/docs?utm_medium=nav&b=2&a=1">Docs</a><style>p{}</style></body></html>	A & B	One Two and	One x y z Two and Docs	https://base.example/docs?a=1&b=2 [Docs]
+page	<p>No head at all<br>second line<img src=x alt='q'><a href=page2>next</a><a href='mailto:a@b.c'>mail</a>			No head at all second line next mail	https://base.example/dir/page2 [next]
+page	<title>T</title><noscript><p>hidden</p></noscript><svg><text>drawn</text></svg><ul><li>one<li>two</ul><!-- note --><h3></h3><h3>three</h3>	T	three	one two three	
+page	<body><a href='https://Other.example/P#frag'>o &lt;tag&gt; &copy; &#x41;&#66;</a><textarea><b>raw</b></textarea><table><tr><td>c1<td>c2</table>			o <tag> © AB <b>raw</b> c1 c2	https://other.example/P [o <tag> © AB]
+page	plain text, no tags & a stray < sign			plain text, no tags & a stray < sign	

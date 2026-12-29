@@ -1,0 +1,180 @@
+namespace opensearch.index
+
+/// Encrypts the whole index into `v`, starting at page 0.
+pub fn InvertedIndex.save_to_vault(x: InvertedIndex, mut v: opensearch.vault.Vault)
+    needs { std.sys.Fs, std.sys.Random }
+    fails { opensearch.vault.VaultError, std.sys.IoError } {
+    let payload = encode(x)
+    v.write_framed(0, INDEX_MAGIC, payload)?
+    payload.truncate_zeroize(0)
+}
+
+/// Decrypts the index saved in `v`.
+pub fn InvertedIndex.load_from_vault(v: opensearch.vault.Vault) -> InvertedIndex
+    needs { std.sys.Fs, std.sys.Random }
+    fails { opensearch.vault.VaultError, IndexError, std.sys.IoError } {
+    let payload = v.read_framed(0, INDEX_MAGIC) catch {
+        opensearch.vault.VaultError.InvalidFormat => fail IndexError.CorruptHeader,
+        _ => ?,
+    }
+    defer opensearch.vault.wipe(mut payload)
+    decode(payload) catch {
+        opensearch.wire.BadWire { at } => fail IndexError.Corrupt { at },
+        _ => ?,
+    }
+}
+
+priv fn encode(x: InvertedIndex) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let s = x.stats
+    for n in [s.total_docs, s.sum_title, s.sum_heading, s.sum_url, s.sum_anchor, s.sum_body] { out.push_u64_le(n) }
+    out.push_u64_le(x.docs.len())
+    for d in x.docs {
+        out.push_u32_le(d.doc_id)
+        opensearch.wire.put_str(mut out, d.url)
+        opensearch.wire.put_str(mut out, d.domain)
+        opensearch.wire.put_str(mut out, d.title)
+        opensearch.wire.put_str(mut out, d.body_preview)
+        opensearch.wire.put_str(mut out, d.filetype)
+        out.push_u64_le(d.timestamp_unix)
+        for n in [d.len_title, d.len_heading, d.len_url, d.len_anchor, d.len_body] { out.push_u32_le(n) }
+        opensearch.wire.put_f32(mut out, d.pagerank)
+    }
+    out.push_u64_le(x.terms.len())
+    for t in x.terms.keys_view() { opensearch.wire.put_str(mut out, t) }
+    out.push_u64_le(x.postings.len())
+    for t in x.postings { put_postings(mut out, t) }
+    put_bitmaps(mut out, x.domains)
+    put_bitmaps(mut out, x.filetypes)
+    // The Rust version keeps its autocomplete table here. An empty one is valid: it looks terms
+    // up in its own map and fills the table on its next commit.
+    out.push_u64_le(0)
+    out
+}
+
+/// Rust groups postings into blocks of 128 with an upper bound each; this rebuilds them.
+priv fn put_postings(mut out: std.bytes.Bytes, t: TermPostings) {
+    let n = t.postings.len()
+    out.push_u32_le(n.to_u32())
+    opensearch.wire.put_bytes(mut out, t.bitmap.encode_portable())
+    out.push_u64_le((n + BLOCK_SIZE - 1) / BLOCK_SIZE)
+    let from: u64 = 0
+    while from < n {
+        let to = std.num.min<u64>(from + BLOCK_SIZE, n)
+        let bound: f32 = 0.0
+        for i in from..to { bound = std.num.max<f32>(bound, t.postings[i].weighted_tf()) }
+        out.push_u32_le(t.postings[to - 1].doc_id)
+        opensearch.wire.put_f32(mut out, bound)
+        out.push_u64_le(to - from)
+        for i in from..to { put_posting(mut out, t.postings[i]) }
+        from = to
+    }
+}
+
+priv fn put_posting(mut out: std.bytes.Bytes, p: DocPosting) {
+    out.push_u32_le(p.doc_id)
+    out.push_u16_le(p.tf_title)
+    out.push_u16_le(p.tf_heading)
+    out.push_u16_le(p.tf_url)
+    out.push_u16_le(p.tf_anchor)
+    out.push_u32_le(p.tf_body)
+    out.push_u64_le(p.positions.len())
+    for at in p.positions { out.push_u32_le(at) }
+}
+
+priv fn put_bitmaps(mut out: std.bytes.Bytes, m: std.SecureMap<str, bitmap.Roaring>) {
+    out.push_u64_le(m.len())
+    let keys = m.keys_view()
+    let values = m.values_view()
+    for i in 0..m.len() {
+        opensearch.wire.put_str(mut out, keys[i])
+        opensearch.wire.put_bytes(mut out, values[i].encode_portable())
+    }
+}
+
+priv fn decode(b: [u8]) -> InvertedIndex needs { std.sys.Random } fails { opensearch.wire.BadWire, std.sys.IoError } {
+    let r = opensearch.wire.Reader.new()
+    let x = InvertedIndex.new()?
+    x.stats = CorpusStats {
+        total_docs: r.take_u64(b)?,
+        sum_title: r.take_u64(b)?,
+        sum_heading: r.take_u64(b)?,
+        sum_url: r.take_u64(b)?,
+        sum_anchor: r.take_u64(b)?,
+        sum_body: r.take_u64(b)?,
+    }
+    let docs = r.take_len(b, 76)?
+    for i in 0..docs {
+        let d = StoredDocument {
+            doc_id: r.take_u32(b)?,
+            url: r.take_str(b)?,
+            domain: r.take_str(b)?,
+            title: r.take_str(b)?,
+            body_preview: r.take_str(b)?,
+            filetype: r.take_str(b)?,
+            timestamp_unix: r.take_u64(b)?,
+            len_title: r.take_u32(b)?,
+            len_heading: r.take_u32(b)?,
+            len_url: r.take_u32(b)?,
+            len_anchor: r.take_u32(b)?,
+            len_body: r.take_u32(b)?,
+            pagerank: r.take_f32(b)?,
+        }
+        if d.doc_id.to_u64() != i { fail opensearch.wire.BadWire { at: r.at } }
+        x.docs.push(d)
+    }
+    let terms = r.take_len(b, 8)?
+    for i in 0..terms {
+        let t = r.take_str(b)?
+        if x.terms.ensure_str(t, ()) != i { fail opensearch.wire.BadWire { at: r.at } }
+    }
+    if r.take_len(b, 20)? != terms { fail opensearch.wire.BadWire { at: r.at } }
+    for _ in 0..terms { x.postings.push(take_postings(b, mut r, docs)?) }
+    x.domains = take_bitmaps(b, mut r, docs)?
+    x.filetypes = take_bitmaps(b, mut r, docs)?
+    x.commit_lexicon()
+    x
+}
+
+/// Document ids must exist and climb, because the ranker indexes documents and searches by them.
+priv fn take_postings(b: [u8], mut r: opensearch.wire.Reader, docs: u64) -> TermPostings fails { opensearch.wire.BadWire } {
+    let _ = r.take_u32(b)?
+    let bits = take_bitmap(b, mut r, docs)?
+    let out: Vec<DocPosting> = []
+    for _ in 0..r.take_len(b, 16)? {
+        let _ = r.take_u32(b)?
+        let _ = r.take_f32(b)?
+        for _ in 0..r.take_len(b, 24)? {
+            let p = DocPosting {
+                doc_id: r.take_u32(b)?,
+                tf_title: r.take_u16(b)?,
+                tf_heading: r.take_u16(b)?,
+                tf_url: r.take_u16(b)?,
+                tf_anchor: r.take_u16(b)?,
+                tf_body: r.take_u32(b)?,
+            }
+            for _ in 0..r.take_len(b, 4)? { p.positions.push(r.take_u32(b)?) }
+            let n = out.len()
+            if p.doc_id.to_u64() >= docs || (n > 0 && out[n - 1].doc_id >= p.doc_id) { fail opensearch.wire.BadWire { at: r.at } }
+            out.push(p)
+        }
+    }
+    if bits.len() != out.len() { fail opensearch.wire.BadWire { at: r.at } }
+    TermPostings { bitmap: bits, postings: out }
+}
+
+priv fn take_bitmap(b: [u8], mut r: opensearch.wire.Reader, docs: u64) -> bitmap.Roaring fails { opensearch.wire.BadWire } {
+    let raw = r.take_bytes(b)?
+    let bits = bitmap.Roaring.decode_portable(raw) catch { _ => fail opensearch.wire.BadWire { at: r.at } }
+    if bits.max() is .Some(top) && top.to_u64() >= docs { fail opensearch.wire.BadWire { at: r.at } }
+    bits
+}
+
+priv fn take_bitmaps(b: [u8], mut r: opensearch.wire.Reader, docs: u64) -> std.SecureMap<str, bitmap.Roaring> needs { std.sys.Random } fails { opensearch.wire.BadWire, std.sys.IoError } {
+    let m: std.SecureMap<str, bitmap.Roaring> = std.SecureMap.new()?
+    for _ in 0..r.take_len(b, 16)? {
+        let key = r.take_str(b)?
+        m.insert(key, take_bitmap(b, mut r, docs)?)
+    }
+    m
+}

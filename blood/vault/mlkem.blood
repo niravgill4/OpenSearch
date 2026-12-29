@@ -1,6 +1,6 @@
 /// ML-KEM-1024 (FIPS 203), written for OpenSearch because Blood's standard library has no
 /// post-quantum KEM. Checked byte for byte against the Rust `ml-kem` crate in
-/// `mlkem_tests.blood`. Unaudited, like all of `std.crypto`.
+/// `hybrid_kem_tests.blood`. Unaudited, like all of `std.crypto`.
 namespace opensearch.vault.mlkem
 
 pub const EK_LEN: u64 = 1568

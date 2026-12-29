@@ -11,3 +11,7 @@ publish = false
 [dependencies]
 opensearch-vault = { path = "../../../crates/opensearch-vault" }
 rand = "0.8"
+opensearch-index = { path = "../../../crates/opensearch-index" }
+opensearch-ranker = { path = "../../../crates/opensearch-ranker" }
+opensearch-ai = { path = "../../../crates/opensearch-ai" }
+opensearch-crawler = { path = "../../../crates/opensearch-crawler" }

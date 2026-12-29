@@ -1,0 +1,51 @@
+namespace opensearch.ranker
+
+/// Links between documents, stored as one flat target list with an offset per source.
+pub struct LinkGraph {
+    /// `targets[starts[d]..starts[d + 1]]` are the documents `d` links to.
+    starts: Vec<u64>
+    targets: Vec<u32>
+}
+
+/// Builds the graph from `(source, target)` pairs. Self links, repeats and unknown ids are dropped.
+pub fn LinkGraph.from_edges(docs: u64, edges: [(u32, u32)]) -> LinkGraph {
+    let sorted: Vec<(u32, u32)> = []
+    for e in edges {
+        if e.0.to_u64() < docs && e.1.to_u64() < docs && e.0 != e.1 { sorted.push(e) }
+    }
+    sorted.sort()
+    sorted.dedup()
+    let starts: Vec<u64> = [0]
+    let at: u64 = 0
+    for d in 0..docs {
+        while at < sorted.len() && sorted[at].0.to_u64() == d { at += 1 }
+        starts.push(at)
+    }
+    LinkGraph { starts, targets: [e.1 for e in sorted] }
+}
+
+/// PageRank by power iteration. `damping` is usually 0.85; the ranks add up to 1.
+pub fn LinkGraph.pagerank(g: LinkGraph, damping: f32, iterations: u64) -> Vec<f32> {
+    let docs = g.starts.len() - 1
+    if docs == 0 { return [] }
+    let n = docs.to_f32()
+    let rank: Vec<f32> = Vec.filled(docs, 1.0 / n)
+    for _ in 0..iterations {
+        let next: Vec<f32> = Vec.filled(docs, (1.0 - damping) / n)
+        let dangling: f32 = 0.0
+        for d in 0..docs {
+            let from = g.starts[d]
+            let to = g.starts[d + 1]
+            if from == to {
+                dangling += rank[d]
+                continue
+            }
+            let share = damping * rank[d] / (to - from).to_f32()
+            for i in from..to { next[g.targets[i].to_u64()] += share }
+        }
+        let spread = damping * dangling / n
+        for d in 0..docs { next[d] += spread }
+        rank = next
+    }
+    rank
+}

@@ -1,0 +1,15 @@
+/// Writes files for `interop/rust` to read back, to show the Rust version opens what this one
+/// saves: `blood run opensearch.interop.main -- DIR`, then `opensearch-interop read-index`.
+namespace opensearch.interop
+
+pub fn main() needs { std.sys.Host } fails { opensearch.vault.VaultError, opensearch.index.IndexError, std.sys.IoError } {
+    provide { opensearch.vault.KeyMemory.Off } {
+        let dir = std.os.args()[0]
+        let from = opensearch.vault.Vault.open("interop/fixtures/rust_index.bin", "written by rust", .None)?
+        defer from.close_quiet()
+        let x = opensearch.index.InvertedIndex.load_from_vault(from)?
+        let to = opensearch.vault.Vault.create(std.path.join(dir, "blood_index.bin"), "written by blood", opensearch.vault.KdfParams.testing(), .None)?
+        defer to.close_quiet()
+        x.save_to_vault(mut to)?
+    }
+}
