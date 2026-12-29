@@ -43,7 +43,7 @@ impl Engine {
                 0,
                 0,
                 0,
-                HWND_MESSAGE,
+                Some(HWND_MESSAGE),
                 None,
                 None,
                 None,
@@ -86,17 +86,23 @@ unsafe fn ask(folder: &Path, arguments: String, hidden: Weak<Hidden>) -> Result<
         let Some(waiting) = hidden.upgrade() else { return Ok(()) };
         let asked = result.and_then(|()| {
             let environment = environment.ok_or(E_POINTER)?;
-            environment.CreateCoreWebView2Controller(waiting.window, &when_made(hidden))
+            let b = std::time::Instant::now();
+            let r = environment.CreateCoreWebView2Controller(waiting.window, &when_made(hidden));
+            crate::timing("X ask controller", b);
+            r
         });
         waiting.is_over.set(asked.is_err());
         Ok(())
     }));
-    CreateCoreWebView2EnvironmentWithOptions(
+    let b = std::time::Instant::now();
+    let r = CreateCoreWebView2EnvironmentWithOptions(
         PCWSTR::null(),
         &HSTRING::from(folder),
         &ICoreWebView2EnvironmentOptions::from(options),
         &handler,
-    )
+    );
+    crate::timing("X ask environment", b);
+    r
 }
 
 fn when_made(hidden: Weak<Hidden>) -> ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {

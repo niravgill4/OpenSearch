@@ -175,13 +175,17 @@ struct Starting {
     began: Instant,
     #[cfg(windows)]
     engine: Option<crate::engine_windows::Engine>,
+    #[cfg(windows)]
+    thread: Option<crate::engine_thread::Engine>,
+    seen: std::cell::Cell<Instant>,
 }
 
 impl Starting {
     /// Whether making a page now would make the window stand still for long.
     fn is_waiting(&self) -> bool {
         #[cfg(windows)]
-        let ready = self.engine.as_ref().is_none_or(crate::engine_windows::Engine::is_ready);
+        let ready = self.engine.as_ref().is_none_or(crate::engine_windows::Engine::is_ready)
+            && self.thread.as_ref().is_none_or(crate::engine_thread::Engine::is_ready);
         #[cfg(not(windows))]
         let ready = true;
         !ready && self.began.elapsed() < LONGEST_WAIT
@@ -315,15 +319,25 @@ impl OpenSearchApp {
     /// Begins what the first page needs, before the window is shown.
     pub(crate) fn start_engine(&mut self) {
         #[cfg(windows)]
-        let engine = {
+        let (engine, thread) = {
             let key = own_container(self.tab().route, self.tab().id);
             // Showing the page reports what went wrong here.
-            self.ensure_container(&key).ok().and_then(|()| self.webviews.start_engine(&key))
+            let ok = self.ensure_container(&key).is_ok();
+            if !ok {
+                (None, None)
+            } else if std::env::var_os("X_THREAD").is_some() {
+                (None, self.webviews.start_thread(&key))
+            } else {
+                (self.webviews.start_engine(&key), None)
+            }
         };
         self.starting = Some(Starting {
             began: Instant::now(),
             #[cfg(windows)]
             engine,
+            #[cfg(windows)]
+            thread,
+            seen: std::cell::Cell::new(Instant::now()),
         });
     }
 
@@ -673,6 +687,12 @@ impl OpenSearchApp {
 
     /// Shows the current page in `area`. Called once per frame.
     pub(crate) fn show_page(&mut self, ctx: &egui::Context, frame: &eframe::Frame, area: egui::Rect) {
+        if let Some(s) = &self.starting {
+            let seen = s.seen.replace(Instant::now());
+            if seen.elapsed() > Duration::from_millis(100) {
+                crate::timing("X pause", seen);
+            }
+        }
         let level = self.settings.security_level();
         let tab = self.tab();
         let on_web = tab.is_website() && tab.html.is_none() && level != SecurityLevel::TextOnly;
@@ -706,12 +726,20 @@ impl OpenSearchApp {
             crate::reached("engine started");
             let began = Instant::now();
             let ready = on_web && self.webviews.use_spare(id, &key, level, &source_name(&key));
+            #[cfg(windows)]
+            let nudge = std::env::var_os("X_THREAD").is_some_and(|v| v == "nudge").then(|| unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SetTimer(None, 0, 50, None)
+            });
             let built = if ready {
                 Ok(())
             } else {
                 self.ensure_container(&key)
                     .and_then(|()| self.webviews.build(ctx, frame, id, pane, &key, level, bounds))
             };
+            #[cfg(windows)]
+            if let Some(n) = nudge {
+                let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::KillTimer(None, n) };
+            }
             crate::timing(&format!("window stood still to make a {pane:?} view"), began);
             let tab = self.tab_mut();
             match built {

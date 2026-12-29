@@ -6,6 +6,8 @@ pub mod chrome;
 pub mod chrome_ui;
 #[cfg(windows)]
 mod engine_windows;
+#[cfg(windows)]
+mod engine_thread;
 mod features;
 mod filters;
 pub mod ipc_guard;

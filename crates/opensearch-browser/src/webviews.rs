@@ -321,11 +321,17 @@ impl WebViews {
         Ok(())
     }
 
+    #[cfg(windows)]
+    pub fn start_thread(&self, key: &ContainerKey) -> Option<crate::engine_thread::Engine> {
+        let container = self.containers.get(key)?;
+        Some(crate::engine_thread::Engine::start(container.folder.clone(), browser_args(container.port.number(), key.interpreted)))
+    }
+
     /// Starts the processes for the WebViews of `key`.
     #[cfg(windows)]
     pub fn start_engine(&self, key: &ContainerKey) -> Option<crate::engine_windows::Engine> {
         let container = self.containers.get(key)?;
-        crate::engine_windows::Engine::start(&container.folder, browser_args(container.port.number())).ok()
+        crate::engine_windows::Engine::start(&container.folder, browser_args(container.port.number(), key.interpreted)).ok()
     }
 
     pub fn has_spare(&self, level: SecurityLevel) -> bool {
