@@ -118,7 +118,8 @@ impl TrackerBlocker {
 
     /// Returns `true` if `host` (e.g. from a SOCKS5 CONNECT target) matches a blocked tracker domain.
     pub fn should_block_host(&self, host: &str) -> bool {
-        let lower = host.to_lowercase();
+        // `tracker.example.` names the same host as `tracker.example`.
+        let lower = host.trim_end_matches('.').to_lowercase();
         if domain_matches_set(&lower, &self.exception_domains) {
             return false;
         }
@@ -130,7 +131,7 @@ impl TrackerBlocker {
         let Ok(parsed) = Url::parse(raw_url) else {
             return false;
         };
-        let Some(host) = parsed.host_str().map(|h| h.to_lowercase()) else {
+        let Some(host) = parsed.host_str().map(|h| h.trim_end_matches('.').to_lowercase()) else {
             return false;
         };
 

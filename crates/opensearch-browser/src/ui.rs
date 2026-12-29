@@ -14,7 +14,7 @@ use opensearch_crawler::{ingest_local_dir, AsyncCrawler, ContentDeduplicator, Cr
 use opensearch_index::{DocumentInput, InvertedIndex};
 use opensearch_ipc::TabRoutingMode;
 use opensearch_net::{
-    DohResolver, EmbeddedTorProxy, FingerprintShield, IsolationPartition, RoutingPolicy,
+    DohResolver, EmbeddedTorProxy, FingerprintShield, IsolatedListener, IsolationPartition, RoutingPolicy,
     SecurityLevel, ShieldedClient, ShieldedSocksProxy, TorStatus, TrackerBlocker,
 };
 use opensearch_ranker::{Ranker, SearchResponse, SearchResult};
@@ -24,7 +24,10 @@ use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{ProxyConfig, ProxyEndpoint, Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::broker::BrowserBroker;
+use crate::ipc_guard::{new_token, open_message, seal_page};
 use crate::renderer::RenderTree;
+#[cfg(windows)]
+use crate::webview_args::browser_args;
 use crate::search_page::{
     normalize_snippet, render_home_html, render_index_html, render_local_file_html,
     render_scriptless_page_html, render_serp_html, render_vault_html, render_welcome_html,
@@ -50,6 +53,9 @@ struct TabWebView {
     data_dir: PathBuf,
     rendered_state_key: String,
     security_level: SecurityLevel,
+    routing: TabRoutingMode,
+    /// The tab's own Tor port, closed with the tab.
+    _tor_port: Option<IsolatedListener>,
 }
 
 impl Drop for TabWebView {
@@ -97,6 +103,9 @@ pub struct OpenSearchApp {
     dedup: ContentDeduplicator,
     session_dir: PathBuf,
     tab_webviews: HashMap<u64, TabWebView>,
+    ipc_token: String,
+    webviews_built: u64,
+    wipe_armed: bool,
     ipc_tx: Sender<String>,
     ipc_rx: Receiver<String>,
     vault_path: PathBuf,
@@ -211,6 +220,9 @@ impl OpenSearchApp {
             dedup: ContentDeduplicator::new(3),
             session_dir,
             tab_webviews: HashMap::new(),
+            ipc_token: new_token(),
+            webviews_built: 0,
+            wipe_armed: false,
             ipc_tx,
             ipc_rx,
             vault_path,
@@ -468,20 +480,31 @@ impl OpenSearchApp {
             format!("https://{}", seed.trim())
         };
 
-        let crawler = match AsyncCrawler::new(CrawlConfig {
-            max_pages: 15,
-            max_depth: 1,
-            default_delay: Duration::from_millis(150),
-            request_timeout: Duration::from_secs(8),
-            user_agent: FingerprintShield::STANDARD_USER_AGENT.to_string(),
-            respect_robots: true,
-        }) {
-            Ok(c) => c,
+        // Over the tab's route, so a crawl shows no more than browsing does.
+        let client = match self.active_client_for("crawl") {
+            Ok((client, _)) => client,
             Err(e) => {
-                self.ui_error = Some(format!("Crawler init error: {e}"));
+                self.ui_error = Some(e);
                 return;
             }
         };
+        let tor_tab =
+            self.broker.tabs[self.broker.active_tab].routing == TabRoutingMode::TorIsolated;
+        if tor_tab && !matches!(self.tor_proxy.as_ref().map(|t| t.status()), None | Some(TorStatus::Ready)) {
+            self.ui_error = Some("Tor is still connecting. Try the crawl again in a moment.".to_string());
+            return;
+        }
+        let crawler = AsyncCrawler::with_fetcher(
+            client,
+            CrawlConfig {
+                max_pages: 15,
+                max_depth: 1,
+                default_delay: Duration::from_millis(150),
+                request_timeout: Duration::from_secs(8),
+                user_agent: FingerprintShield::STANDARD_USER_AGENT.to_string(),
+                respect_robots: true,
+            },
+        );
 
         let start_count;
         let report = {
@@ -526,51 +549,17 @@ impl OpenSearchApp {
         let partition = IsolationPartition::new(url, &format!("{scope}-{tab_id}"));
 
         if routing == TabRoutingMode::TorIsolated {
-            if let Some(ref tor) = self.tor_proxy {
-                tor.trigger_bootstrap();
-                if let TorStatus::Bootstrapping(frac) = tor.status() {
-                    if frac < 0.99 {
-                        self.status_line =
-                            format!("Tor bootstrapping ({:.0}%) — connecting...", frac * 100.0);
-                    }
+            if let Some(TorStatus::Bootstrapping(frac)) = self.tor_proxy.as_ref().map(|t| t.status())
+            {
+                if frac < 0.99 {
+                    self.status_line =
+                        format!("Tor bootstrapping ({:.0}%) — connecting...", frac * 100.0);
                 }
             }
         }
 
-        let socks_addr = match routing {
-            TabRoutingMode::DirectShielded => self
-                .direct_proxy
-                .as_ref()
-                .map(|p| p.socks5_addr())
-                .unwrap_or_default(),
-            TabRoutingMode::TorIsolated => self.broker.tor_socks_addr.clone(),
-        };
-
-        let isolation_id = format!("{scope}-{tab_id}");
-        let page_res = if socks_addr.is_empty() {
-            self.runtime
-                .block_on(self.broker.direct_client.fetch_shielded(url, &partition))
-        } else {
-            let cache_key = format!("{socks_addr}|{isolation_id}");
-            if !self.cached_clients.contains_key(&cache_key) {
-                if let Ok(new_client) = ShieldedClient::new(
-                    RoutingPolicy::TorIsolated {
-                        socks5_addr: socks_addr,
-                        isolation_id,
-                    },
-                    (*self.blocker).clone(),
-                    "https://1.1.1.1/dns-query",
-                ) {
-                    self.cached_clients.insert(cache_key.clone(), new_client);
-                }
-            }
-            if let Some(client) = self.cached_clients.get(&cache_key) {
-                self.runtime.block_on(client.fetch_shielded(url, &partition))
-            } else {
-                self.runtime
-                    .block_on(self.broker.direct_client.fetch_shielded(url, &partition))
-            }
-        };
+        let client = self.client_for(routing, &format!("{scope}-{tab_id}"))?;
+        let page_res = self.runtime.block_on(client.fetch_shielded(url, &partition));
 
         match page_res {
             Ok(page) => Ok(page.body),
@@ -595,46 +584,47 @@ impl OpenSearchApp {
         }
     }
 
-    fn active_client_for(&mut self, scope: &str) -> (ShieldedClient, String) {
-        let active = self.broker.active_tab;
-        let routing = self.broker.tabs[active].routing;
-        let tab_id = self.broker.tabs[active].id;
-
-        if routing == TabRoutingMode::TorIsolated {
-            if let Some(ref tor) = self.tor_proxy {
-                tor.trigger_bootstrap();
-            }
-        }
-
-        let socks_addr = match routing {
+    /// The client for `routing`. It fails rather than connect without the route's proxy.
+    fn client_for(
+        &mut self,
+        routing: TabRoutingMode,
+        isolation_id: &str,
+    ) -> Result<ShieldedClient, String> {
+        let socks5_addr = match routing {
             TabRoutingMode::DirectShielded => self
                 .direct_proxy
                 .as_ref()
                 .map(|p| p.socks5_addr())
-                .unwrap_or_default(),
-            TabRoutingMode::TorIsolated => self.broker.tor_socks_addr.clone(),
-        };
-
-        let isolation_id = format!("{scope}-{tab_id}");
-        if !socks_addr.is_empty() {
-            let cache_key = format!("{socks_addr}|{isolation_id}");
-            if !self.cached_clients.contains_key(&cache_key) {
-                if let Ok(new_client) = ShieldedClient::new(
-                    RoutingPolicy::TorIsolated {
-                        socks5_addr: socks_addr.clone(),
-                        isolation_id: isolation_id.clone(),
-                    },
-                    (*self.blocker).clone(),
-                    "https://1.1.1.1/dns-query",
-                ) {
-                    self.cached_clients.insert(cache_key.clone(), new_client);
+                .ok_or("The privacy proxy is not running, so nothing was sent.")?,
+            TabRoutingMode::TorIsolated => {
+                if let Some(ref tor) = self.tor_proxy {
+                    tor.trigger_bootstrap();
                 }
+                self.broker.tor_socks_addr.clone()
             }
-            if let Some(c) = self.cached_clients.get(&cache_key) {
-                return (c.clone(), isolation_id);
-            }
+        };
+        let cache_key = format!("{socks5_addr}|{isolation_id}");
+        if let Some(client) = self.cached_clients.get(&cache_key) {
+            return Ok(client.clone());
         }
-        (self.broker.direct_client.clone(), isolation_id)
+        let client = ShieldedClient::new(
+            RoutingPolicy::TorIsolated {
+                socks5_addr,
+                isolation_id: isolation_id.to_string(),
+            },
+            (*self.blocker).clone(),
+            "https://1.1.1.1/dns-query",
+        )
+        .map_err(|e| format!("Could not set up the connection, so nothing was sent: {e}"))?;
+        self.cached_clients.insert(cache_key, client.clone());
+        Ok(client)
+    }
+
+    fn active_client_for(&mut self, scope: &str) -> Result<(ShieldedClient, String), String> {
+        let tab = &self.broker.tabs[self.broker.active_tab];
+        let (routing, isolation_id) = (tab.routing, format!("{scope}-{}", tab.id));
+        let client = self.client_for(routing, &isolation_id)?;
+        Ok((client, isolation_id))
     }
 
     fn spawn_bg_images_fetch(&mut self, query: &str) {
@@ -642,7 +632,13 @@ impl OpenSearchApp {
             return;
         }
         let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        let (client, isolation_id) = self.active_client_for("img");
+        let (client, isolation_id) = match self.active_client_for("img") {
+            Ok(found) => found,
+            Err(e) => {
+                self.ui_error = Some(e);
+                return;
+            }
+        };
         let tx = self.bg_img_tx.clone();
         self.img_seq = self.img_seq.wrapping_add(1);
         let seq = self.img_seq;
@@ -868,16 +864,6 @@ impl OpenSearchApp {
         if self.is_offline_locked() {
             return;
         }
-        let active = self.broker.active_tab;
-        let routing = self.broker.tabs[active].routing;
-        let tab_id = self.broker.tabs[active].id;
-
-        if routing == TabRoutingMode::TorIsolated {
-            if let Some(ref tor) = self.tor_proxy {
-                tor.trigger_bootstrap();
-            }
-        }
-
         let page_url = if let Some(params) = form_params {
             let qs: String = url::form_urlencoded::Serializer::new(String::new())
                 .extend_pairs(params.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -888,36 +874,13 @@ impl OpenSearchApp {
             format!("https://html.duckduckgo.com/html/?q={encoded}")
         };
 
-        let socks_addr = match routing {
-            TabRoutingMode::DirectShielded => self
-                .direct_proxy
-                .as_ref()
-                .map(|p| p.socks5_addr())
-                .unwrap_or_default(),
-            TabRoutingMode::TorIsolated => self.broker.tor_socks_addr.clone(),
-        };
-
-        let isolation_id = format!("search-{tab_id}");
-        let cache_key = format!("{socks_addr}|{isolation_id}");
-        if !socks_addr.is_empty() && !self.cached_clients.contains_key(&cache_key) {
-            if let Ok(new_client) = ShieldedClient::new(
-                RoutingPolicy::TorIsolated {
-                    socks5_addr: socks_addr.clone(),
-                    isolation_id: isolation_id.clone(),
-                },
-                (*self.blocker).clone(),
-                "https://1.1.1.1/dns-query",
-            ) {
-                self.cached_clients.insert(cache_key.clone(), new_client);
+        let (client, isolation_id) = match self.active_client_for("search") {
+            Ok(found) => found,
+            Err(e) => {
+                self.ui_error = Some(e);
+                return;
             }
-        }
-
-        let client_opt = if socks_addr.is_empty() {
-            None
-        } else {
-            self.cached_clients.get(&cache_key).cloned()
         };
-        let fallback_client = self.broker.direct_client.clone();
         let partition = IsolationPartition::new(&page_url, &isolation_id);
         let tx = self.bg_search_tx.clone();
         let seq = self.search_seq;
@@ -925,10 +888,7 @@ impl OpenSearchApp {
         self.bg_search_pending = true;
 
         self.runtime.spawn(async move {
-            let fetch_res = match client_opt {
-                Some(c) => c.fetch_shielded(&page_url, &partition).await,
-                None => fallback_client.fetch_shielded(&page_url, &partition).await,
-            };
+            let fetch_res = client.fetch_shielded(&page_url, &partition).await;
             let parsed = match fetch_res {
                 Ok(page) => Ok(parse_ddg_html(&page.body)),
                 Err(e) => Err(e.to_string()),
@@ -1138,7 +1098,10 @@ impl OpenSearchApp {
     }
 
     fn process_ipc_messages(&mut self) {
-        while let Ok(msg) = self.ipc_rx.try_recv() {
+        while let Ok(sealed) = self.ipc_rx.try_recv() {
+            let Some(msg) = open_message(&sealed, &self.ipc_token) else {
+                continue;
+            };
             if let Some(q) = msg.strip_prefix("search:") {
                 self.run_search(q);
             } else if let Some(url) = msg.strip_prefix("nav:") {
@@ -1268,21 +1231,36 @@ impl OpenSearchApp {
         routing: TabRoutingMode,
         bounds: Rect,
     ) {
-        // Rebuild the tab's WebView if its SecurityLevel changed.
+        // Rebuild the tab's WebView if its SecurityLevel or route changed: the proxy is fixed
+        // when a WebView is made.
         if let Some(existing) = self.tab_webviews.get(&tab_id) {
-            if existing.security_level == self.security_level {
+            if existing.security_level == self.security_level && existing.routing == routing {
                 return;
             }
             self.tab_webviews.remove(&tab_id);
         }
 
-        if routing == TabRoutingMode::TorIsolated {
-            if let Some(ref tor) = self.tor_proxy {
-                tor.trigger_bootstrap();
+        let mut tor_port = None;
+        let proxy_port = match routing {
+            TabRoutingMode::DirectShielded => self.direct_proxy.as_ref().map(|p| p.port()),
+            TabRoutingMode::TorIsolated => {
+                if let Some(ref tor) = self.tor_proxy {
+                    tor.trigger_bootstrap();
+                    tor_port = tor.listen_isolated(&format!("tab-{tab_id}")).ok();
+                }
+                tor_port.as_ref().map(IsolatedListener::port)
             }
-        }
+        };
+        let Some(proxy_port) = proxy_port else {
+            self.ui_error = Some("The privacy proxy is not running, so the page was not opened.".to_string());
+            return;
+        };
 
-        let data_dir = self.session_dir.join(format!("tab_{tab_id}"));
+        // A folder is not reused: the previous WebView may still hold it, with its old proxy.
+        self.webviews_built += 1;
+        let data_dir = self
+            .session_dir
+            .join(format!("tab_{tab_id}_{}", self.webviews_built));
         let _ = std::fs::create_dir_all(&data_dir);
         let mut web_ctx = WebContext::new(Some(data_dir.clone()));
 
@@ -1319,15 +1297,14 @@ impl OpenSearchApp {
             })
             .with_new_window_req_handler(|_popup_url| false);
 
-        let proxy_port = match routing {
-            TabRoutingMode::DirectShielded => self.direct_proxy.as_ref().map(|p| p.port()),
-            TabRoutingMode::TorIsolated => self.tor_proxy.as_ref().map(|p| p.port()),
-        };
-        if let Some(port) = proxy_port {
-            builder = builder.with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
-                host: "127.0.0.1".to_string(),
-                port: port.to_string(),
-            }));
+        builder = builder.with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
+            host: "127.0.0.1".to_string(),
+            port: proxy_port.to_string(),
+        }));
+        #[cfg(windows)]
+        {
+            use wry::WebViewBuilderExtWindows;
+            builder = builder.with_additional_browser_args(browser_args(proxy_port));
         }
 
         match builder.build_as_child(frame) {
@@ -1340,6 +1317,8 @@ impl OpenSearchApp {
                         data_dir,
                         rendered_state_key: String::new(),
                         security_level: self.security_level,
+                        routing,
+                        _tor_port: tor_port,
                     },
                 );
             }
@@ -1936,6 +1915,9 @@ impl eframe::App for OpenSearchApp {
                     });
                 }
 
+                if !self.show_vault_panel {
+                    self.wipe_armed = false;
+                }
                 if self.show_vault_panel {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -1955,11 +1937,19 @@ impl eframe::App for OpenSearchApp {
                         if self.vault_unlocked && ui.button("Save Index").clicked() {
                             self.save_index_to_vault();
                         }
+                        let wipe_label = if self.wipe_armed {
+                            "Click again to destroy everything"
+                        } else {
+                            "Panic Wipe"
+                        };
                         if ui
-                            .add(egui::Button::new(RichText::new("Panic Wipe").color(ERROR_RED)))
+                            .add(egui::Button::new(RichText::new(wipe_label).color(ERROR_RED)))
                             .clicked()
                         {
-                            self.panic_wipe_all();
+                            if std::mem::replace(&mut self.wipe_armed, true) {
+                                self.wipe_armed = false;
+                                self.panic_wipe_all();
+                            }
                         }
                     });
                 }
@@ -2129,7 +2119,7 @@ impl eframe::App for OpenSearchApp {
 
                     if twv.rendered_state_key != state_key {
                         if let Some(html) = home_or_serp_html {
-                            let _ = twv.webview.load_html(&html);
+                            let _ = twv.webview.load_html(&seal_page(&html, &self.ipc_token));
                         } else {
                             let _ = twv.webview.load_url(&active_url);
                         }

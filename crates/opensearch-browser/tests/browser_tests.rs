@@ -153,7 +153,8 @@ fn test_google_html_templates_and_snippet_normalization() {
     assert!(serp.contains("Best Cookie Recipes"));
     assert!(serp.contains("<b>cookie</b>"));
     assert!(serp.contains("Next"));
-    assert!(serp.contains("favicon.ico"));
+    // Asking a result's site for its icon would tell it who is searching.
+    assert!(!serp.contains("favicon.ico"));
 
     let img_serp = render_serp_html(
         "cookie recipes",
@@ -194,4 +195,48 @@ fn test_google_html_templates_and_snippet_normalization() {
 
     let index_page = render_index_html(12, "https://example.com", "C:\\docs", None);
     assert!(index_page.contains("Index Local Folder"));
+}
+
+#[test]
+fn test_addresses_and_terms_never_become_script() {
+    let url = "https://example.com/a\"+alert(1)+\"'";
+    let resp = SearchResponse {
+        total_hits: 1,
+        elapsed_micros: 1,
+        results: vec![SearchResult {
+            doc_id: 0,
+            url: url.to_string(),
+            title: "t".to_string(),
+            snippet: "s".to_string(),
+            score: 1.0,
+        }],
+    };
+    let serp = render_serp_html("q", &resp, &[], None, "all", 1, false, 1);
+    for handler in serp.split("onclick=\"").skip(1) {
+        let script = &handler[..handler.find('"').unwrap()];
+        assert!(!script.contains("example.com"), "address in script: {script}");
+    }
+
+    let tree = RenderTree::from_html("<body><a href=\"https://example.com/x'+alert(1)+'\">x</a></body>");
+    let page = render_scriptless_page_html("https://example.com", &tree);
+    assert!(page.contains("osSend('nav:' + this.getAttribute('href'))"));
+    assert!(!page.contains("nav:https"));
+
+    let home = render_home_html(1, &["</script><b>".to_string()], false);
+    assert!(!home.contains("</script><b>"));
+}
+
+#[test]
+fn test_pages_send_commands_only_through_the_sealed_channel_and_wipe_asks_first() {
+    let vault = render_vault_html(true, true, true, 1, None);
+    assert!(vault.contains("if (confirm("));
+    for page in [
+        vault,
+        render_home_html(1, &[], false),
+        render_welcome_html(false, "Safer", false),
+        render_index_html(1, "u", "f", None),
+    ] {
+        assert!(page.contains("osSend("));
+        assert!(!page.contains("window.ipc"));
+    }
 }

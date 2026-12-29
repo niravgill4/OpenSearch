@@ -303,8 +303,8 @@ pub fn render_welcome_html(tor_default: bool, sec_level: &str, offline_only: boo
     </div>
 
     <div class="cta-row">
-      <button class="btn-primary" onclick="window.ipc.postMessage('finish_onboarding')">Start Browsing</button>
-      <button class="btn-ghost" onclick="window.ipc.postMessage('open_vault_onboarding')">Set up Vault</button>
+      <button class="btn-primary" onclick="osSend('finish_onboarding')">Start Browsing</button>
+      <button class="btn-ghost" onclick="osSend('open_vault_onboarding')">Set up Vault</button>
     </div>
   </div>
 
@@ -382,13 +382,13 @@ function render() {{
 function setMode(m) {{
   curMode = m;
   render();
-  window.ipc.postMessage('set_mode:' + m);
+  osSend('set_mode:' + m);
 }}
 
 function setSec(s) {{
   curSec = s;
   render();
-  window.ipc.postMessage('set_sec:' + s);
+  osSend('set_sec:' + s);
 }}
 
 render();
@@ -432,7 +432,7 @@ pub fn render_vault_html(
         "Create Encrypted Vault"
     };
     let save_btn = if unlocked {
-        r##"<button type="button" class="btn-sec" onclick="window.ipc.postMessage('vault_save')">Save Current Index</button>"##
+        r##"<button type="button" class="btn-sec" onclick="osSend('vault_save')">Save Current Index</button>"##
     } else {
         ""
     };
@@ -588,7 +588,7 @@ pub fn render_vault_html(
 </head>
 <body>
 <div class="page">
-  <button class="back" onclick="window.ipc.postMessage('home')">&larr; Back to Search</button>
+  <button class="back" onclick="osSend('home')">&larr; Back to Search</button>
   <h1>Encrypted Vault</h1>
   <p class="desc">Protects your local search index and saved history on disk using OS-Cascade (BLAKE3 whitening, XChaCha20-Poly1305, and AES-256-GCM) bound to your device.</p>
   {banner}
@@ -622,10 +622,10 @@ function submitVault(e) {{
   e.preventDefault();
   const pass = document.getElementById('vp').value;
   if (!pass) return;
-  window.ipc.postMessage('vault_submit:' + pass);
+  osSend('vault_submit:' + pass);
 }}
 function confirmWipe() {{
-  window.ipc.postMessage('vault_wipe');
+  if (confirm('Destroy the vault, the device key and the local index? This cannot be undone.')) osSend('vault_wipe');
 }}
 </script>
 </body>
@@ -724,18 +724,18 @@ pub fn render_index_html(
 </head>
 <body>
 <div class="page">
-  <button class="back" onclick="window.ipc.postMessage('home')">&larr; Back to Search</button>
+  <button class="back" onclick="osSend('home')">&larr; Back to Search</button>
   <h1>Local Index Library</h1>
   <p class="desc">Currently caching <strong>{doc_count}</strong> documents locally for instant offline search (&lt; 2 ms).</p>
   {banner}
-  <form class="panel" onsubmit="event.preventDefault(); window.ipc.postMessage('crawl:' + document.getElementById('cu').value);">
+  <form class="panel" onsubmit="event.preventDefault(); osSend('crawl:' + document.getElementById('cu').value);">
     <label for="cu">Crawl Website into Local Index (up to 15 pages)</label>
     <div class="row">
       <input id="cu" type="text" value="{url_esc}" />
       <button type="submit" class="btn">Crawl Site</button>
     </div>
   </form>
-  <form class="panel" onsubmit="event.preventDefault(); window.ipc.postMessage('index_folder:' + document.getElementById('fd').value);">
+  <form class="panel" onsubmit="event.preventDefault(); osSend('index_folder:' + document.getElementById('fd').value);">
     <label for="fd">Index Local Folder (Markdown, Text, Code, HTML)</label>
     <div class="row">
       <input id="fd" type="text" value="{folder_esc}" />
@@ -980,11 +980,11 @@ pub fn render_home_html(doc_count: usize, top_terms: &[String], offline_only: bo
     </div>
 
     <div class="sub-links">
-      <button onclick="window.ipc.postMessage('open_vault')">Encrypted Vault</button>
+      <button onclick="osSend('open_vault')">Encrypted Vault</button>
       <span>&middot;</span>
-      <button onclick="window.ipc.postMessage('open_index')">Index Files &amp; Sites</button>
+      <button onclick="osSend('open_index')">Index Files &amp; Sites</button>
       <span>&middot;</span>
-      <button onclick="window.ipc.postMessage('open_welcome')">Beta Guide</button>
+      <button onclick="osSend('open_welcome')">Beta Guide</button>
     </div>
   </div>
 
@@ -1003,12 +1003,15 @@ const wrapEl = document.getElementById('wrap');
 function submitSearch(e) {{
   if (e) e.preventDefault();
   const val = qEl.value.trim();
-  if (val) window.ipc.postMessage('search:' + val);
+  if (val) osSend('search:' + val);
 }}
 function clearInput() {{
   qEl.value = '';
   onInput();
   qEl.focus();
+}}
+function esc(t) {{
+  return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 }}
 function onInput() {{
   const v = qEl.value.trim().toLowerCase();
@@ -1025,13 +1028,13 @@ function onInput() {{
     return;
   }}
   acEl.innerHTML = matches.map(m =>
-    `<div class="ac-item" onclick="pickAc('${{m.replace(/'/g, "\\'")}}')"><svg class="icon-search" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>${{m}}</div>`
+    `<div class="ac-item" data-term="${{esc(m)}}" onclick="pickAc(this.dataset.term)"><svg class="icon-search" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>${{esc(m)}}</div>`
   ).join('');
   wrapEl.classList.add('has-ac');
 }}
 function pickAc(term) {{
   qEl.value = term;
-  window.ipc.postMessage('search:' + term);
+  osSend('search:' + term);
 }}
 </script>
 </body>
@@ -1068,12 +1071,11 @@ pub fn render_serp_html(
                 let host = extract_host(url);
                 let initial = host.chars().next().unwrap_or('W').to_ascii_uppercase();
                 format!(
-                    r##"<a class="cite-card" href="{url}" onclick="navUrl(event, '{url_js}')">
-                        <div class="cite-top"><span class="favicon-wrap-sm"><img class="favicon-img-sm" src="https://{host_esc}/favicon.ico" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-flex';"><span class="favicon-sm" style="display:none">{initial}</span></span><span class="cite-domain">{host_esc}</span><span class="cite-num">[{num}]</span></div>
+                    r##"<a class="cite-card" href="{url}" onclick="navUrl(event, this.getAttribute('href'))">
+                        <div class="cite-top"><span class="favicon-wrap-sm"><span class="favicon-sm">{initial}</span></span><span class="cite-domain">{host_esc}</span><span class="cite-num">[{num}]</span></div>
                         <div class="cite-title">{title_esc}</div>
                     </a>"##,
                     url = escape_html(url),
-                    url_js = escape_js(url),
                     host_esc = escape_html(&host),
                     title_esc = escape_html(title),
                 )
@@ -1108,7 +1110,7 @@ pub fn render_serp_html(
                 .iter()
                 .map(|img| {
                     format!(
-                        r##"<a class="img-card" href="{src_esc}" onclick="navUrl(event, '{src_js}')">
+                        r##"<a class="img-card" href="{src_esc}" onclick="navUrl(event, this.getAttribute('href'))">
                             <div class="img-thumb-wrap"><img src="{thumb_esc}" loading="lazy" alt="{title_esc}" /></div>
                             <div class="img-meta">
                               <div class="img-domain">{dom_esc}</div>
@@ -1116,7 +1118,6 @@ pub fn render_serp_html(
                             </div>
                         </a>"##,
                         src_esc = escape_html(&img.source_url),
-                        src_js = escape_js(&img.source_url),
                         thumb_esc = escape_html(&img.thumb_url),
                         title_esc = escape_html(&img.title),
                         dom_esc = escape_html(&img.domain),
@@ -1157,21 +1158,19 @@ pub fn render_serp_html(
                     r##"<article class="result">
                         <div class="site-row">
                             <span class="favicon-wrap">
-                                <img class="favicon-img" src="https://{host_esc}/favicon.ico" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-flex';">
-                                <span class="favicon" style="display:none">{initial}</span>
+                                <span class="favicon">{initial}</span>
                             </span>
                             <div class="site-meta">
                                 <div class="site-name">{host_esc}</div>
                                 <div class="site-url">{breadcrumb_esc}</div>
                             </div>
                         </div>
-                        <a class="res-title" href="{url_esc}" onclick="navUrl(event, '{url_js}')">{title_esc}</a>
+                        <a class="res-title" href="{url_esc}" onclick="navUrl(event, this.getAttribute('href'))">{title_esc}</a>
                         <p class="res-snippet">{snippet_html}</p>
                     </article>"##,
                     host_esc = escape_html(&host),
                     breadcrumb_esc = escape_html(&breadcrumb),
                     url_esc = escape_html(&hit.url),
-                    url_js = escape_js(&hit.url),
                     title_esc = escape_html(&hit.title),
                 ));
             }
@@ -1189,7 +1188,7 @@ pub fn render_serp_html(
                         o_spans.push_str("<span class=\"pg-o active\">o</span>");
                     } else {
                         o_spans.push_str(&format!(
-                            "<a class=\"pg-o\" href=\"#\" onclick=\"window.ipc.postMessage('page:{p}');return false;\">o</a>"
+                            "<a class=\"pg-o\" href=\"#\" onclick=\"osSend('page:{p}');return false;\">o</a>"
                         ));
                     }
                 }
@@ -1197,7 +1196,7 @@ pub fn render_serp_html(
                 let mut num_links = String::new();
                 if page > 1 {
                     num_links.push_str(
-                        "<a class=\"pg-nav\" href=\"#\" onclick=\"window.ipc.postMessage('prev_page');return false;\">&lsaquo; Previous</a>",
+                        "<a class=\"pg-nav\" href=\"#\" onclick=\"osSend('prev_page');return false;\">&lsaquo; Previous</a>",
                     );
                 }
                 for p in 1..=display_pages {
@@ -1205,13 +1204,13 @@ pub fn render_serp_html(
                         num_links.push_str(&format!("<span class=\"pg-num active\">{p}</span>"));
                     } else {
                         num_links.push_str(&format!(
-                            "<a class=\"pg-num\" href=\"#\" onclick=\"window.ipc.postMessage('page:{p}');return false;\">{p}</a>"
+                            "<a class=\"pg-num\" href=\"#\" onclick=\"osSend('page:{p}');return false;\">{p}</a>"
                         ));
                     }
                 }
                 if page < total_loaded_pages || can_load_more {
                     num_links.push_str(
-                        "<a class=\"pg-nav\" href=\"#\" onclick=\"window.ipc.postMessage('next_page');return false;\">Next &rsaquo;</a>",
+                        "<a class=\"pg-nav\" href=\"#\" onclick=\"osSend('next_page');return false;\">Next &rsaquo;</a>",
                     );
                 }
 
@@ -1618,7 +1617,7 @@ pub fn render_serp_html(
 <body>
   <header class="serp-header">
     <div class="header-row">
-      <div class="logo" onclick="window.ipc.postMessage('home')" style="display:flex;align-items:center;gap:10px;">
+      <div class="logo" onclick="osSend('home')" style="display:flex;align-items:center;gap:10px;">
         <svg width="28" height="28" viewBox="0 0 512 512" fill="none">
           <rect x="20" y="20" width="472" height="472" rx="112" fill="#111319" stroke="#222630" stroke-width="6"/>
           <path d="M 320.6 320.6 A 114 114 0 1 1 320.6 159.4" stroke="#F8FAFC" stroke-width="34" stroke-linecap="butt"/>
@@ -1637,10 +1636,10 @@ pub fn render_serp_html(
       </form>
     </div>
     <div class="tabs">
-      <button class="tab {tab_all}" onclick="window.ipc.postMessage('tab:all')">All</button>
-      <button class="tab {tab_images}" onclick="window.ipc.postMessage('tab:images')">Images</button>
-      <button class="tab {tab_local}" onclick="window.ipc.postMessage('tab:local')">Local Files</button>
-      <button class="tab {tab_ai}" onclick="window.ipc.postMessage('tab:ai')">AI Overview</button>
+      <button class="tab {tab_all}" onclick="osSend('tab:all')">All</button>
+      <button class="tab {tab_images}" onclick="osSend('tab:images')">Images</button>
+      <button class="tab {tab_local}" onclick="osSend('tab:local')">Local Files</button>
+      <button class="tab {tab_ai}" onclick="osSend('tab:ai')">AI Overview</button>
     </div>
   </header>
 
@@ -1667,11 +1666,11 @@ pub fn render_serp_html(
 function doSearch(e) {{
   e.preventDefault();
   const v = document.getElementById('sq').value.trim();
-  if (v) window.ipc.postMessage('search:' + v);
+  if (v) osSend('search:' + v);
 }}
 function navUrl(e, url) {{
   e.preventDefault();
-  window.ipc.postMessage('nav:' + url);
+  osSend('nav:' + url);
 }}
 </script>
 </body>
@@ -1736,9 +1735,8 @@ pub fn render_scriptless_page_html(url: &str, tree: &RenderTree) -> String {
             }
             RenderNode::Link { text, href } => {
                 nodes_html.push_str(&format!(
-                    r##"<p><a href="{}" onclick="window.ipc.postMessage('nav:{}'); return false;">{}</a></p>"##,
+                    r##"<p><a href="{}" onclick="osSend('nav:' + this.getAttribute('href')); return false;">{}</a></p>"##,
                     escape_html(href),
-                    escape_js(href),
                     escape_html(text),
                 ));
             }
@@ -1847,14 +1845,14 @@ fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn escape_js(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\'', "\\'")
-}
-
 fn serde_json_array(items: &[String]) -> String {
     let quoted: Vec<String> = items
         .iter()
-        .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+        // `<` is written as an escape so that no term can close the surrounding script.
+        .map(|s| {
+            let s = s.replace('\\', "\\\\").replace('"', "\\\"").replace('<', "\\u003c");
+            format!("\"{s}\"")
+        })
         .collect();
     format!("[{}]", quoted.join(","))
 }
