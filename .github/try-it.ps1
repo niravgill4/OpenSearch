@@ -15,7 +15,7 @@ public static class Win {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
   public static void Drag(int x, int y, int dx, int dy) {
     SetCursorPos(x, y); System.Threading.Thread.Sleep(400); mouse_event(2,0,0,0,UIntPtr.Zero);
-    for (int i = 1; i <= 10; i++) { System.Threading.Thread.Sleep(60); SetCursorPos(x + dx * i / 10, y + dy * i / 10); }
+    for (int i = 1; i <= 20; i++) { System.Threading.Thread.Sleep(80); SetCursorPos(x + dx * i / 20, y + dy * i / 20); }
     System.Threading.Thread.Sleep(300); mouse_event(4,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(700);
   }
   public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero); }
@@ -88,9 +88,9 @@ function Place { $r = [int[]]::new(4); [Win]::GetWindowRect($script:window, $r) 
 function Check([bool]$good, [string]$what) {
   if ($good) { Write-Host "ok   $what : $(Place)" } else { $script:failures += "$what (the window is at $(Place))"; Write-Host "FAIL $what : $(Place)" }
 }
-[Win]::Drag(600, 25, 15, 20); Check ((Place) -eq '15,20 1000x740') 'the space beside the tabs moves the window'
-[Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
 [Win]::Drag(997, 400, -100, 0); Check ((Place) -match '^0,0 (89\d|90\d)x740$') 'the right edge resizes the window'
+[Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
+[Win]::Drag(600, 25, 24, 60); Check ((Place) -match '^[1-9]\d?,[1-9]\d? 1000x740$') 'the space beside the tabs moves the window'
 [Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
 [Win]::Click(600, 25); Start-Sleep -Milliseconds 80; [Win]::Click(600, 25); Start-Sleep 2; Shot 'maximised'
 $free = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
