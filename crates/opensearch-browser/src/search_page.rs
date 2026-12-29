@@ -1838,7 +1838,7 @@ fn format_breadcrumb(raw: &str) -> String {
     }
 }
 
-fn escape_html(s: &str) -> String {
+pub fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -1855,4 +1855,12 @@ fn serde_json_array(items: &[String]) -> String {
         })
         .collect();
     format!("[{}]", quoted.join(","))
+}
+
+/// Wraps an internal page's content. `body` is trusted, already escaped HTML.
+pub fn page_shell(title: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{}</title></head><body><main>{body}</main></body></html>",
+        escape_html(title)
+    )
 }

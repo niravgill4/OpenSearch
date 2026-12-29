@@ -5,7 +5,7 @@ use opensearch_browser::search_page::{
     normalize_snippet, render_home_html, render_index_html, render_scriptless_page_html,
     render_serp_html, render_vault_html, render_welcome_html, ImageResult,
 };
-use opensearch_browser::ui::letterbox_bounds;
+use opensearch_browser::chrome::letterbox_bounds;
 use opensearch_browser::{BrowserBroker, JobSandbox, RenderNode, RenderTree, SandboxConfig};
 use opensearch_ranker::{SearchResponse, SearchResult};
 use opensearch_index::{DocumentInput, InvertedIndex};
