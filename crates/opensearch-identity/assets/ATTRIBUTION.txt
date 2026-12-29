@@ -1,0 +1,4 @@
+eff_short_wordlist_1.txt: "EFF Short Wordlist 1" by the Electronic Frontier
+Foundation (https://www.eff.org/dice), licensed under CC BY 3.0 US
+(https://creativecommons.org/licenses/by/3.0/us/). Words only; dice numbers
+removed. Copy taken from the xkcdpass 1.30.0 source distribution.
