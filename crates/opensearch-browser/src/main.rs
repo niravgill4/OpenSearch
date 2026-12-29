@@ -4,6 +4,7 @@
 use opensearch_browser::OpenSearchApp;
 
 fn main() -> eframe::Result<()> {
+    opensearch_browser::begin();
     opensearch_vault::harden_process_memory();
 
     #[cfg(target_os = "linux")]
@@ -28,7 +29,11 @@ fn main() -> eframe::Result<()> {
     let ended = eframe::run_native(
         "OpenSearch",
         native_options,
-        Box::new(|_cc| Ok(Box::new(OpenSearchApp::new()))),
+        Box::new(|window| {
+            let mut app = OpenSearchApp::new();
+            app.dress(&window.egui_ctx);
+            Ok(Box::new(app))
+        }),
     );
     // There is no console to print to, and closing without a word looks like nothing happened.
     #[cfg(windows)]

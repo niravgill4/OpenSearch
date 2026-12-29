@@ -154,6 +154,28 @@ if ($Sites) {
   exit 0
 }
 
+# The window must not stand still while WebView2 starts, which takes seconds the first time. The
+# first start opens a website meanwhile.
+# The browser says how long things took only when it is not a released one.
+# The first key sent takes seconds, so send one that does nothing before.
+[System.Windows.Forms.SendKeys]::SendWait('+')
+foreach ($run in 1..5 | Where-Object { -not $Released }) {
+  $log = "screenshots/errors-start$run.txt"
+  $script:app = Start-Process $Browser -PassThru -RedirectStandardError $log
+  $wait = [System.Diagnostics.Stopwatch]::StartNew()
+  while ($wait.Elapsed.TotalSeconds -lt 30 -and -not (Select-String -Quiet 'window shown' $log)) { Start-Sleep -Milliseconds 100 }
+  $end = 'first page'
+  if ($run -eq 1) { $end = 'make a Web view'; Start-Sleep -Milliseconds 300; Shot 'start'; Go 'example.com' 0.5; Shot 'start-website' }
+  while ($wait.Elapsed.TotalSeconds -lt 40 -and -not (Select-String -Quiet $end $log)) { Start-Sleep -Milliseconds 300 }
+  if ($run -eq 1) { Start-Sleep 5; Shot 'start-website-later'; Expect 'Example Domain' 'a website opened while the browser starts' }
+  Write-Host "start ${run}:"; Get-Content $log | Select-Object -First 9 | Write-Host
+  $still = Select-String 'stood still to make a (Own|Web) view: (\d+) ms' $log | Select-Object -First 1
+  if ($still -and [int]$still.Matches[0].Groups[2].Value -lt 4000) { Pass "start $run did not stand still" }
+  else { $script:failures += "start $run stood still"; Write-Host "FAIL start $run stood still" }
+  $script:app.Refresh(); $script:app.CloseMainWindow() | Out-Null
+  if (-not $script:app.WaitForExit(20000)) { $script:failures += "start $run did not close"; $script:app.Kill() }
+  Start-Sleep 1
+}
 Start-Browser; Shot 'home'; Start-Sleep 10; Shot 'home-later'
 # vctip reports how the Visual Studio compiler of this build machine is used. The build starts it, and
 # Windows can have given its parent's number to a program of the browser since.

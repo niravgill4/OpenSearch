@@ -153,6 +153,8 @@ struct Drawn {
     number: u64,
     /// The number of the last whole document, until it says that it is ready to be changed.
     waiting_for: Option<u64>,
+    /// It has shown a page.
+    arrived: bool,
     /// It is ready, and only its contents need replacing.
     ready: bool,
     /// Styles it has besides the common ones.
@@ -319,6 +321,14 @@ impl WebViews {
         Ok(())
     }
 
+    /// Starts the processes for the WebViews of `key`.
+    #[cfg(windows)]
+    pub fn start_engine(&self, key: &ContainerKey) -> Option<crate::engine_windows::Engine> {
+        let container = self.containers.get(key)?;
+        let arguments = browser_args(container.port.number(), key.interpreted);
+        Some(crate::engine_windows::Engine::start(container.folder.clone(), arguments))
+    }
+
     pub fn has_spare(&self, level: SecurityLevel) -> bool {
         self.spare.as_ref().is_some_and(|spare| spare.pagelet.level == level)
     }
@@ -399,6 +409,8 @@ impl WebViews {
         let drawn = &mut pagelet.drawn;
         // How the page comes to be there, which decides how it moves.
         let how = match drawn.page.replace((url.to_string(), position)) {
+            // Tiles of the first page stand where the window drew them already.
+            None if self.documents_drawn == 0 && url == crate::tabs::HOME => "same",
             None => "new",
             Some((before, _)) if before == url => "same",
             Some((_, before)) if position < before => "back",
@@ -437,11 +449,17 @@ impl WebViews {
     /// One of the browser's own pages says that document `number` is there.
     pub fn is_drawn(&mut self, number: u64) {
         for pagelet in self.panes.values_mut() {
+            pagelet.drawn.arrived |= pagelet.drawn.number == number;
             if pagelet.drawn.waiting_for == Some(number) {
                 pagelet.drawn.waiting_for = None;
                 pagelet.drawn.ready = true;
             }
         }
+    }
+
+    /// Whether `tab` has shown one of the browser's own pages.
+    pub fn has_arrived(&self, tab: u64) -> bool {
+        self.panes.get(&(tab, Pane::Own)).is_some_and(|p| p.drawn.arrived)
     }
 
     /// Whether document `number` is the one `tab` should be showing.
@@ -554,6 +572,8 @@ impl Maker {
             .with_background_color((r, g, b, a))
             .with_bounds(rect(bounds))
             .with_visible(false)
+            // Someone may be typing in the address bar. Own pages are given the keyboard once shown.
+            .with_focused(matches!(pane, Pane::Web) && ctx.memory(|m| m.focused().is_none()))
             .with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
                 host: "127.0.0.1".to_string(),
                 port: port.to_string(),
@@ -587,6 +607,8 @@ impl Maker {
             }
         };
 
+        #[cfg(windows)]
+        let _awake = crate::engine_windows::Awake::new();
         let webview = builder
             .build_as_child(&parent)
             .map_err(|e| format!("The page could not be shown: {e}"))?;

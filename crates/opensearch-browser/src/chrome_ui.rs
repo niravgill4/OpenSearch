@@ -29,6 +29,7 @@ pub struct TabView {
 }
 
 /// Everything the window shows.
+#[cfg_attr(test, derive(Default))]
 pub struct ChromeView {
     pub tabs: Vec<TabView>,
     pub active: usize,
@@ -509,6 +510,12 @@ fn toolbar(ctx: &egui::Context, view: &ChromeView, p: &Palette, hint: Option<Str
 fn address_bar(ui: &mut Ui, view: &ChromeView, p: &Palette, hint: Option<String>, mem: &mut Memory, out: &mut Vec<String>) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, 44.0), Sense::hover());
     let edit_id = Id::new("address");
+    // Before the field reads what was typed, which can come in the same frame.
+    if ui.ctx().input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
+        ui.memory_mut(|m| m.request_focus(edit_id));
+        mem.editing = false;
+    }
+    begin_address(ui.ctx(), edit_id, &view.address, mem, out);
     let focused = ui.memory(|m| m.has_focus(edit_id));
     ui.painter().rect_filled(rect, 22.0, p.tile);
     let ring = motion::fade(ui.ctx(), edit_id.with("ring"), focused);
@@ -597,25 +604,28 @@ fn address_bar(ui: &mut Ui, view: &ChromeView, p: &Palette, hint: Option<String>
     let resp = ui.put(area, edit);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, "Address and search"));
 
-    if ui.ctx().input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
-        resp.request_focus();
-    }
-    if resp.gained_focus() {
-        mem.editing = true;
-        out.push("focus_chrome".into());
-        // The whole address is selected, ready to be replaced.
-        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
-            let end = egui::text::CCursor::new(mem.address.chars().count());
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
-            state.store(ui.ctx(), edit_id);
-        }
-    }
+    // A click gives it the keyboard only now.
+    begin_address(ui.ctx(), edit_id, &view.address, mem, out);
     if resp.lost_focus() {
         mem.editing = false;
         if ui.input(|i| i.key_pressed(Key::Enter)) && !mem.address.trim().is_empty() {
             out.push(format!("go:{}", mem.address.trim()));
         }
     }
+}
+
+/// Selects the whole address, ready to be replaced, once the field has got the keyboard.
+fn begin_address(ctx: &egui::Context, edit_id: Id, address: &str, mem: &mut Memory, out: &mut Vec<String>) {
+    if mem.editing || !ctx.memory(|m| m.has_focus(edit_id)) {
+        return;
+    }
+    mem.editing = true;
+    mem.address = address.to_string();
+    out.push("focus_chrome".into());
+    let mut state = egui::TextEdit::load_state(ctx, edit_id).unwrap_or_default();
+    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(address.chars().count()));
+    state.cursor.set_char_range(Some(all));
+    state.store(ctx, edit_id);
 }
 
 /// Where the site's name sits in an address, or the whole text when it is not a web address.
@@ -888,6 +898,56 @@ fn progress(ui: &Ui, bar: Rect, tab: &TabView, p: &Palette) {
     ui.painter().rect_filled(filled, 1.5, p.violet.gamma_multiply(shown));
 }
 
+/// The start page's tiles, where `base.css` puts them, until the page itself is there. Gives where
+/// the search field is.
+pub fn start_page(ctx: &egui::Context, area: Rect) -> Rect {
+    // Narrower pages arrange their tiles in another way.
+    if area.width() < 810.0 {
+        return Rect::NOTHING;
+    }
+    const GAP: f32 = 14.0;
+    const PHOTO: Color32 = Color32::from_rgb(0x3d, 0x3f, 0x4a);
+    let dark = ctx.theme() == Theme::Dark;
+    let p = if dark { &DARK } else { &LIGHT };
+    let painter = ctx.layer_painter(egui::LayerId::background()).with_clip_rect(area);
+    let board = Rect::from_min_size(
+        area.min + Vec2::new(GAP, 2.0),
+        Vec2::new((area.width() - 2.0 * GAP).min(1650.0), (area.height() - 16.0).max(570.0)),
+    );
+    let board = board.translate(Vec2::new((area.width() - 2.0 * GAP - board.width()) / 2.0, 0.0));
+    let (column, row) = ((board.width() + GAP) / 12.0, (board.height() + GAP) / 6.0);
+    // Like `grid-area`: the lines a tile begins and ends at.
+    let place = |top: f32, left: f32, bottom: f32, right: f32| {
+        Rect::from_min_max(
+            board.min + Vec2::new((left - 1.0) * column, (top - 1.0) * row),
+            board.min + Vec2::new((right - 1.0) * column - GAP, (bottom - 1.0) * row - GAP),
+        )
+    };
+    let find = place(1.0, 1.0, 3.0, 9.0);
+    let vault = if dark { Color32::from_rgb(0x3a, 0x36, 0x48) } else { BLACK };
+    for (tile, color) in [
+        (find, p.tile),
+        (place(1.0, 9.0, 4.0, 13.0), PHOTO),
+        (place(3.0, 1.0, 7.0, 5.0), YELLOW),
+        (place(3.0, 5.0, 5.0, 9.0), CORAL),
+        (place(5.0, 5.0, 7.0, 7.0), vault),
+        (place(5.0, 7.0, 7.0, 9.0), MINT),
+        (place(4.0, 9.0, 7.0, 13.0), PHOTO),
+    ] {
+        painter.rect_filled(tile, 26.0, color);
+    }
+    let inside = find.shrink2(Vec2::new(26.0, 24.0));
+    let size = (inside.height() - 153.0).clamp(19.05, 52.5);
+    painter.text(inside.min, Align2::LEFT_TOP, "What are you looking for?", semibold(size), p.ink);
+    let heading = size * 1.05;
+    let quick = if inside.height() > 165.0 { 41.25 } else { 0.0 };
+    let field = 71.25;
+    let above = if quick > 0.0 { (inside.height() - heading - field - quick) / 2.0 } else { inside.height() - heading - field };
+    let field = Rect::from_min_size(inside.min + Vec2::new(0.0, heading + above), Vec2::new(inside.width(), field));
+    painter.rect_filled(field, field.height() / 2.0, p.ground);
+    field
+}
+
 /// Fills the place of a website that has not answered yet.
 pub fn opening(ctx: &egui::Context, area: Rect, host: &str, tor: bool, waited: f32) {
     let p = if ctx.theme() == Theme::Dark { &DARK } else { &LIGHT };
@@ -975,5 +1035,54 @@ mod tests {
         assert_eq!(site("https://example.org?next=bank.com"), "example.org");
         assert_eq!(site("tide table"), "tide table");
         assert_eq!(site(""), "");
+    }
+
+    /// What the address bar asks for when all of these events come at `frames`, then Enter.
+    fn typed(address: &str, before: impl Fn(&egui::Context), frames: Vec<Vec<egui::Event>>) -> Vec<String> {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let view = ChromeView { address: address.to_string(), ..Default::default() };
+        let mut said = Vec::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            let size = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0));
+            let _ = ctx.run(egui::RawInput { screen_rect: Some(size), events, ..Default::default() }, |ctx| {
+                said.extend(draw(ctx, &view));
+            });
+        };
+        frame(vec![]);
+        before(&ctx);
+        frames.into_iter().for_each(&mut frame);
+        frame(vec![press(Key::Enter, Modifiers::NONE)]);
+        said.retain(|s| s != "focus_chrome");
+        said
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    fn letters(text: &str) -> impl Iterator<Item = egui::Event> + '_ {
+        text.chars().map(|c| egui::Event::Text(c.to_string()))
+    }
+
+    #[test]
+    fn nothing_typed_after_ctrl_l_is_lost() {
+        let open = || press(Key::L, Modifiers::COMMAND);
+        for old in ["", "https://old.example/"] {
+            for size in [1, 3, 11] {
+                let mut frames: Vec<Vec<_>> = letters("example.com").collect::<Vec<_>>().chunks(size).map(<[_]>::to_vec).collect();
+                assert_eq!(typed(old, |_| (), [vec![vec![open()]], frames.clone()].concat()), ["go:example.com"]);
+                // A busy window gets everything at once.
+                frames[0].insert(0, open());
+                assert_eq!(typed(old, |_| (), frames), ["go:example.com"]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_address_bar_can_be_given_the_keyboard() {
+        let give = |ctx: &egui::Context| ctx.memory_mut(|m| m.request_focus(Id::new("address")));
+        let frames = letters("example.com").map(|letter| vec![letter]).collect();
+        assert_eq!(typed("https://old.example/", give, frames), ["go:example.com"]);
     }
 }
