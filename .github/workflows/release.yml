@@ -27,7 +27,7 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
       - name: Use the browser
         shell: pwsh
-        run: .github/try-it.ps1 -Browser target/release/opensearch-browser.exe
+        run: .github/try-it.ps1 -Browser target/release/opensearch-browser.exe -Released
       - shell: pwsh
         run: |
           New-Item -ItemType Directory out | Out-Null
