@@ -8,8 +8,16 @@ using System; using System.Runtime.InteropServices; using System.Text;
 public static class Win {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int v, bool r);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, int[] r);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string kind, string title);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+  public static void Drag(int x, int y, int dx, int dy) {
+    SetCursorPos(x, y); System.Threading.Thread.Sleep(400); mouse_event(2,0,0,0,UIntPtr.Zero);
+    for (int i = 1; i <= 20; i++) { System.Threading.Thread.Sleep(80); SetCursorPos(x + dx * i / 20, y + dy * i / 20); }
+    System.Threading.Thread.Sleep(300); mouse_event(4,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(700);
+  }
   public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2,0,0,0,UIntPtr.Zero); mouse_event(4,0,0,0,UIntPtr.Zero); }
 }
 '@
@@ -40,8 +48,11 @@ function Start-Browser {
     $state = if ($script:app.HasExited) { "it stopped with code $($script:app.ExitCode)" } else { "it is still running, using $($script:app.CPU) seconds of processor time" }
     throw "The browser did not open a window: $state."
   }
-  [Win]::MoveWindow($script:app.MainWindowHandle, 0, 0, 1000, 740, $true) | Out-Null
-  [Win]::SetForegroundWindow($script:app.MainWindowHandle) | Out-Null
+  # A debug build also has a console, which the process may name as its main window.
+  for ($i = 0; $i -lt 30 -and -not ($script:window = [Win]::FindWindow('Window Class', [NullString]::Value)).ToInt64(); $i++) { Start-Sleep 1 }
+  Start-Sleep 5
+  [Win]::MoveWindow($script:window, 0, 0, 1000, 740, $true) | Out-Null
+  [Win]::SetForegroundWindow($script:window) | Out-Null
   Start-Sleep 5
 }
 function Send([string]$keys, [double]$wait = 1) {
@@ -71,6 +82,24 @@ function Outside {
 Start-Browser; Shot 'home'; Start-Sleep 10; Shot 'home-later'
 $early = @(Outside)
 if ($early) { $failures += "it contacted $($early -join ', ') before anything was opened" } else { Pass 'nothing is contacted before the user asks' }
+
+# The window has no system frame, so it moves, resizes and fills the screen by itself.
+function Place { $r = [int[]]::new(4); [Win]::GetWindowRect($script:window, $r) | Out-Null; "$($r[0]),$($r[1]) $($r[2] - $r[0])x$($r[3] - $r[1])" }
+function Check([bool]$good, [string]$what) {
+  if ($good) { Write-Host "ok   $what : $(Place)" } else { $script:failures += "$what (the window is at $(Place))"; Write-Host "FAIL $what : $(Place)" }
+}
+[Win]::Drag(997, 400, -100, 0); Check ((Place) -match '^0,0 (89\d|90\d)x740$') 'the right edge resizes the window'
+[Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
+[Win]::Drag(600, 25, 24, 60); Check ((Place) -match '^[1-9]\d?,[1-9]\d? 1000x740$') 'the space beside the tabs moves the window'
+[Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
+[Win]::Click(600, 25); Start-Sleep -Milliseconds 80; [Win]::Click(600, 25); Start-Sleep 2; Shot 'maximised'
+$free = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+Write-Host "     the screen leaves $($free.X),$($free.Y) $($free.Width)x$($free.Height)"
+Check ([Win]::IsZoomed($window)) 'two clicks beside the tabs maximise the window'
+[Win]::Click(600, 25); Start-Sleep -Milliseconds 80; [Win]::Click(600, 25); Start-Sleep 2
+Check (-not [Win]::IsZoomed($window)) 'two more restore it'
+[Win]::MoveWindow($window, 0, 0, 1000, 740, $true) | Out-Null; Start-Sleep 1
+
 Go 'https://example.com/'; Shot 'website'; Expect 'Example Domain' 'a website opens'
 Go 'https://www.rust-lang.org/' 10; Shot 'second-website'; Expect 'Rust' 'a second website opens'
 Send '%{LEFT}' 5; Shot 'back'; Expect 'Example Domain' 'Alt+Left goes back while a page has the keyboard'

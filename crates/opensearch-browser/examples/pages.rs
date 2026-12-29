@@ -27,11 +27,11 @@ fn main() -> std::io::Result<()> {
     ]
     .map(|(t, u)| SavedPage { title: t.into(), url: u.into() })
     .to_vec();
-    let home = |saved, route, vault, recent| render_home_html(&HomeView { saved, words: &words, route, vault, recent });
+    let home = |saved, route, vault, recent| render_home_html(&HomeView { saved, words: &words, route, vault, recent, stopped: if saved == 0 { 0 } else { 1318 }, web_search: saved != 5 });
     write("home", home(1204, Route::Direct, VaultState::Open, &recent))?;
-    write("home-locked", home(5, Route::Tor, VaultState::Locked, &recent))?;
     write("home-empty", home(0, Route::Direct, VaultState::Missing, &[]))?;
     write("home-offline", home(5, Route::Offline, VaultState::Missing, &recent))?;
+    write("home-tor", home(5, Route::Tor, VaultState::Locked, &recent))?;
 
     let hit = |title: &str, url: &str, snippet: &str| SearchResult {
         doc_id: 0,
