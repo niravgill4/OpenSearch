@@ -25,6 +25,7 @@ pub enum WebEvent {
     Started { tab: u64 },
     Finished { tab: u64 },
     Title { tab: u64, title: String },
+    Downloaded { url: String, path: Option<PathBuf>, success: bool },
     /// A link that asks for a tab of its own.
     NewTab { from: u64, url: String },
     /// The page tried to go to `url`, which was stopped for the reason given.
@@ -330,7 +331,7 @@ fn website_handlers<'a>(
     rules: NavigationRules,
     send: impl Fn(WebEvent) + Clone + 'static,
 ) -> WebViewBuilder<'a> {
-    let (stopped, opened, titled, loaded) = (send.clone(), send.clone(), send.clone(), send);
+    let (stopped, opened, titled, saved, loaded) = (send.clone(), send.clone(), send.clone(), send.clone(), send);
     builder
         .with_navigation_handler(move |url| match rules.stops(&site, &url) {
             Some(reason) => {
@@ -345,6 +346,13 @@ fn website_handlers<'a>(
             }
             false
         })
+        .with_download_started_handler(|_, path| {
+            if path.parent().is_none_or(|folder| folder.as_os_str().is_empty()) {
+                *path = crate::paths::downloads_folder().join(&*path);
+            }
+            true
+        })
+        .with_download_completed_handler(move |url, path, success| saved(WebEvent::Downloaded { url, path, success }))
         .with_document_title_changed_handler(move |title| titled(WebEvent::Title { tab, title }))
         .with_on_page_load_handler(move |event, _| {
             loaded(match event {

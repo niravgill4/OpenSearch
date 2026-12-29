@@ -12,7 +12,7 @@ use opensearch_docs::zim::Zim;
 use opensearch_index::DocumentInput;
 use opensearch_net::{FingerprintShield, IsolationPartition};
 
-use super::{clean_path, Form};
+use super::clean_path;
 use crate::app::{now, Job, OpenSearchApp};
 use crate::pages::offline::{self, ArchiveView};
 use crate::search_page::count;

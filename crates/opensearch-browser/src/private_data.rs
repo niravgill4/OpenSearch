@@ -17,6 +17,7 @@ use opensearch_identity::Secret;
 use opensearch_vault::Vault;
 use serde::{Deserialize, Serialize};
 
+use crate::features::Syncing;
 use crate::library::Library;
 
 const MAGIC: &[u8; 4] = b"OSM2";
@@ -61,6 +62,7 @@ pub struct PrivateData {
     pub archives: Vec<PathBuf>,
     /// Signs the topic packs this user makes.
     pub pack_key: Option<PackKey>,
+    pub syncing: Syncing,
 }
 
 /// What making email aliases needs.

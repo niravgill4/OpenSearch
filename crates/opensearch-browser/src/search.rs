@@ -1,6 +1,8 @@
 //! Searching: this computer first, then the web, each search belonging to the tab that made it.
 
 use opensearch_ai::{synthesize_extractive_overview, HybridSearchResult};
+use opensearch_guard::providers::Provider;
+use opensearch_guard::rules::RankAction;
 use opensearch_ranker::SearchResult;
 
 use crate::app::OpenSearchApp;
@@ -48,15 +50,95 @@ impl OpenSearchApp {
             page: 1,
             next_form: None,
             waiting: 0,
+            asked: 0,
         });
         self.tab_mut().needs_redraw = true;
+        self.rank(id);
         if self.may_search_web() && !enough {
-            self.ask_web(id, query, None);
+            self.ask_sources(id, query, None);
         }
     }
 
     fn may_search_web(&self) -> bool {
         self.settings.web_search && !self.is_offline()
+    }
+
+    /// Asks every source the user chose. `form` is what DuckDuckGo gave for its next page.
+    fn ask_sources(&mut self, tab: u64, query: &str, form: NextForm) {
+        let page = self.search_in(tab, query).map_or(1, |s| {
+            s.asked += 1;
+            s.asked
+        });
+        for source in self.settings.web_sources.clone() {
+            match source {
+                Provider::DuckDuckGo if page == 1 || form.as_ref().is_some_and(|f| !f.is_empty()) => {
+                    self.ask_web(tab, query, form.clone());
+                }
+                Provider::DuckDuckGo => {}
+                other => self.ask_source(tab, query, other, page),
+            }
+        }
+    }
+
+    fn ask_source(&mut self, tab: u64, query: &str, source: Provider, page: u32) {
+        let Some(url) = source.request_url(query, page) else {
+            return;
+        };
+        let query = query.to_string();
+        self.waiting(tab, 1);
+        self.fetch(&url, "search", move |app, answer| {
+            let Some(search) = app.search_in(tab, &query) else {
+                return;
+            };
+            search.waiting = search.waiting.saturating_sub(1);
+            let hits = answer.and_then(|page| {
+                source.parse(&page.body).map_err(|e| format!("{} gave no results: {e}.", source.name()))
+            });
+            let error = match hits {
+                Ok(hits) => {
+                    if !hits.is_empty() && search.next_form.is_none() {
+                        // There may be more, though this source gives no form for it.
+                        search.next_form = Some(Vec::new());
+                    }
+                    let hits = hits.into_iter().enumerate().map(|(at, hit)| SearchResult {
+                        doc_id: u32::MAX,
+                        url: hit.url,
+                        title: hit.title,
+                        snippet: hit.snippet,
+                        score: 1.0 / (at + 1) as f32,
+                    });
+                    add_hits(search, hits.collect());
+                    None
+                }
+                Err(e) => Some(e),
+            };
+            app.rank(tab);
+            if let Some(tab) = app.tab_by_id(tab) {
+                tab.needs_redraw = true;
+                if error.is_some() {
+                    tab.error = error;
+                }
+            }
+        });
+    }
+
+    /// Puts results in the order the user's own rules ask for, and drops blocked websites.
+    fn rank(&mut self, tab: u64) {
+        let rules = self.private.ranking.clone();
+        if rules.sites.is_empty() {
+            return;
+        }
+        if let Some(search) = self.tab_by_id(tab).and_then(|t| t.search.as_mut()) {
+            let results = &mut search.response.results;
+            results.retain(|r| rules.action_for(&r.url) != Some(RankAction::Block));
+            results.sort_by_key(|r| match rules.action_for(&r.url) {
+                Some(RankAction::Pin) => 0,
+                Some(RankAction::Boost) => 1,
+                Some(RankAction::Lower) => 3,
+                _ => 2,
+            });
+            search.response.total_hits = results.len();
+        }
     }
 
     fn ask_web(&mut self, tab: u64, query: &str, form: NextForm) {
@@ -79,13 +161,14 @@ impl OpenSearchApp {
                     let (hits, next_form) = parse_ddg_html(&page.body);
                     let refused = hits.is_empty() && (page.status != 200 || page.body.contains("anomaly"));
                     add_hits(search, hits);
-                    search.next_form = next_form;
+                    search.next_form = next_form.or(search.next_form.take());
                     refused.then(|| {
                         "The search site refused to answer, which often passes in a few minutes.".to_string()
                     })
                 }
             };
             search.page = search.page.clamp(1, pages(search));
+            app.rank(tab);
             if let Some(tab) = app.tab_by_id(tab) {
                 tab.needs_redraw = true;
                 if error.is_some() {
@@ -185,7 +268,7 @@ impl OpenSearchApp {
         } else if let (true, 0, Some(form)) = (may_search_web, search.waiting, search.next_form.take()) {
             search.page = wanted;
             let query = search.query.clone();
-            self.ask_web(id, &query, Some(form));
+            self.ask_sources(id, &query, Some(form));
         }
         self.tab_mut().needs_redraw = true;
     }

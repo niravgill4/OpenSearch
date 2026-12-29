@@ -23,6 +23,8 @@ pub mod webview_args;
 #[cfg(windows)]
 mod webview_windows;
 #[cfg(windows)]
+mod windows_connections;
+#[cfg(windows)]
 mod windows_hello;
 mod webviews;
 

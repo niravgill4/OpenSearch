@@ -38,6 +38,8 @@ pub struct Search {
     pub next_form: Option<Vec<(String, String)>>,
     /// Web requests still running.
     pub waiting: usize,
+    /// How many pages of web results were asked for.
+    pub asked: u32,
 }
 
 struct Entry {
@@ -220,6 +222,7 @@ impl Tab {
     pub fn show_website(&mut self) {
         self.html = None;
         self.article = None;
+        self.needs_redraw = true;
     }
 
     /// The WebView reports its address. Returns whether the user has moved to a new page, by
@@ -412,6 +415,7 @@ mod tests {
             page: 1,
             next_form: None,
             waiting: 0,
+            asked: 1,
         });
         tab.search.as_mut().unwrap().page = 3;
         tab.arrive();
