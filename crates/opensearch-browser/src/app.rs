@@ -626,6 +626,7 @@ impl OpenSearchApp {
             }
         }
 
+        let home_drawn = !on_web && self.tab().needs_redraw && self.tab().url() == HOME;
         if on_web && self.tab().needs_load {
             let url = self.tab().url().to_string();
             if let Some(webview) = self.webviews.get(id, pane) {
@@ -640,6 +641,12 @@ impl OpenSearchApp {
             self.tab_mut().needs_redraw = false;
         }
         self.webviews.show_only(id, pane, bounds);
+        // The home page's search field is ready to type in, unless the user is in the address bar.
+        if home_drawn && ctx.memory(|m| m.focused().is_none()) {
+            if let Some(webview) = self.webviews.get(id, pane) {
+                let _ = webview.focus();
+            }
+        }
     }
 
     /// Handles everything that happened since the last frame.
@@ -913,6 +920,7 @@ impl OpenSearchApp {
             "switch_tab" => {
                 if let Some(at) = self.tabs.iter().position(|t| t.id.to_string() == value) {
                     self.active = at;
+                    self.refresh_stopped_count();
                 }
             }
             "back" => self.step(false),
@@ -981,8 +989,14 @@ impl OpenSearchApp {
     }
 
     fn set_mode(&mut self, mode: &str) {
-        self.offline.store(mode == "offline", Ordering::Relaxed);
-        if mode == "offline" {
+        let offline = mode == "offline";
+        if self.offline.swap(offline, Ordering::Relaxed) != offline {
+            for tab in self.tabs.iter_mut().filter(|t| t.url() == HOME) {
+                tab.needs_redraw = true;
+            }
+        }
+        // `online` goes back to the connection each tab had.
+        if offline || mode == "online" {
             return;
         }
         let route = match mode {
@@ -1009,6 +1023,21 @@ impl OpenSearchApp {
             } else {
                 tab.needs_redraw = tab.url() != WELCOME;
             }
+        }
+    }
+
+    /// Brings the count on a home page up to date without drawing the page again, which would
+    /// lose what is typed there.
+    fn refresh_stopped_count(&self) {
+        let tab = self.tab();
+        if tab.url() != HOME {
+            return;
+        }
+        if let Some(webview) = self.webviews.get(tab.id, Pane::Own) {
+            let count = crate::search_page::grouped(self.filters.stopped(), "", "").0;
+            let _ = webview.evaluate_script(&format!(
+                "{{const n=document.getElementById('stopped');if(n)n.textContent='{count}'}}"
+            ));
         }
     }
 

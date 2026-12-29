@@ -12,7 +12,12 @@ const SCRIPT: &str = include_str!("../assets/ui/ui.js");
 const TEXT_FONT: &str = include_str!("../assets/fonts/text.css");
 const MONO_FONT: &str = include_str!("../assets/fonts/mono.css");
 
-const NAME: &str = "Open<span>Search</span>";
+// Photographs for tiles, each a class of its own. Pages only carry the ones they show.
+const STARS: &str = include_str!("../assets/photos/stars.css");
+const BEACH: &str = include_str!("../assets/photos/beach.css");
+const HILLS: &str = include_str!("../assets/photos/hills.css");
+const MIST: &str = include_str!("../assets/photos/mist.css");
+
 const PER_PAGE: usize = 10;
 
 /// An image found by a web search.
@@ -59,6 +64,10 @@ pub struct HomeView<'a> {
     pub vault: VaultState,
     /// The latest saved pages, newest first.
     pub recent: &'a [SavedPage],
+    /// Requests to ads and trackers stopped since the browser was opened.
+    pub stopped: usize,
+    /// The web is searched as well as the library.
+    pub web_search: bool,
 }
 
 pub struct ResultsView<'a> {
@@ -82,9 +91,23 @@ pub struct ResultsView<'a> {
 ///
 /// Plain elements are styled already. Classes for use in `body`: `primary` and `danger` on
 /// buttons, `note` on a status message, `actions` around a group of buttons, `row` around an
-/// input with its button.
+/// input with its button. The page is one white tile; `<main class="board">` holds several.
 pub fn page_shell(title: &str, body: &str) -> String {
     page(title, "", &format!("<main>{body}</main>"))
+}
+
+/// Icons of the Phosphor font in `assets/fonts/text.css`, which holds only the ones used.
+mod icon {
+    pub const ARROW: &str = "\u{e06c}";
+    pub const SEARCH: &str = "\u{e30c}";
+    pub const FILE: &str = "\u{e23a}";
+    pub const ARTICLE: &str = "\u{e0a8}";
+    pub const LOCKED: &str = "\u{e308}";
+    pub const UNLOCKED: &str = "\u{e30a}";
+}
+
+fn ph(icon: &str) -> String {
+    format!(r#"<i class="ph" aria-hidden="true">{icon}</i>"#)
 }
 
 fn page(title: &str, extra_style: &str, body: &str) -> String {
@@ -108,6 +131,7 @@ pub fn render_welcome_html(tor_default: bool, sec_level: &str, offline_only: boo
     };
     let routes = choices(
         "route",
+        ["photo hills", "photo stars", "photo mist"],
         "set_mode:",
         route,
         &[
@@ -119,6 +143,7 @@ pub fn render_welcome_html(tor_default: bool, sec_level: &str, offline_only: boo
     let level = sec_level.to_ascii_lowercase();
     let levels = choices(
         "level",
+        ["mint", "yellow", "coral"],
         "set_sec:",
         &level,
         &[
@@ -129,30 +154,31 @@ pub fn render_welcome_html(tor_default: bool, sec_level: &str, offline_only: boo
     );
     page(
         "Welcome",
-        "",
+        &[HILLS, STARS, MIST].concat(),
         &format!(
-            r#"<main class="setup">
-<h1>Set up OpenSearch</h1>
-<p>OpenSearch searches the pages and files you add to your library, and the web. Your library stays on this computer. This is beta 0.1, so expect rough edges.</p>
+            r#"<main class="board setup">
+<div class="tile"><div><h1>Set up OpenSearch</h1>
+<p>It searches the pages and files you add to your library, and the web. Your library stays on this computer. This is beta 0.1, so expect rough edges.</p></div>
+<div class="actions">
+<button data-send="open_vault_onboarding">Create a vault first</button>
+<button class="primary" data-send="finish_onboarding">Start browsing</button>
+</div></div>
 <fieldset><legend>How should pages load?</legend>{routes}</fieldset>
 <fieldset><legend>How much should be blocked?</legend>{levels}</fieldset>
-<p class="quiet">You can change both at any time from the button at the left of the address bar.</p>
-<div class="actions">
-<button class="primary" data-send="finish_onboarding">Start browsing</button>
-<button data-send="open_vault_onboarding">Create a vault first</button>
-</div>
 </main>"#
         ),
     )
 }
 
-fn choices(name: &str, prefix: &str, current: &str, options: &[(&str, &str, &str)]) -> String {
+/// One tile for each option, in the colours of `looks`.
+fn choices(name: &str, looks: [&str; 3], prefix: &str, current: &str, options: &[(&str, &str, &str); 3]) -> String {
     let rows: String = options
         .iter()
-        .map(|(value, label, effect)| {
+        .zip(looks)
+        .map(|((value, label, effect), look)| {
             let checked = if *value == current { " checked" } else { "" };
             format!(
-                r#"<label><input type="radio" name="{name}" data-send="{prefix}{value}"{checked}><b>{label}</b><span>{effect}</span></label>"#
+                r#"<label class="tile {look}"><span class="title">{label}</span><span>{effect}</span><input type="radio" name="{name}" data-send="{prefix}{value}"{checked}></label>"#
             )
         })
         .collect();
@@ -175,12 +201,13 @@ pub fn render_vault_html(
         "Your passphrase"
     };
     let (state, intro) = if unlocked {
-        ("Open", "Your library is written to the vault when you close OpenSearch.")
+        ("Open", "Your library is written to the vault while you work and when you close OpenSearch.")
     } else if vault_exists {
         ("Locked", "Enter your passphrase to load your library.")
     } else {
         ("Not created", "Your library is only in memory now and is lost when you close OpenSearch. A vault keeps it on this computer, encrypted.")
     };
+    let lock = ph(if unlocked { icon::UNLOCKED } else { icon::LOCKED }).replace("ph", "ph big");
     let form = if unlocked {
         r#"<div class="actions"><button class="primary" data-send="vault_save">Save library now</button></div>"#.to_string()
     } else {
@@ -200,9 +227,9 @@ pub fn render_vault_html(
         )
     };
     let erase = if vault_exists || doc_count > 0 {
-        r#"<h2>Erase everything</h2>
+        r#"<section class="tile coral whole"><h2>Erase everything</h2>
 <p>Destroys the vault, its key and your library on this computer. This cannot be undone.</p>
-<div class="actions"><button class="danger" data-send="vault_wipe" data-ask="Destroy the vault, its key and your library? This cannot be undone.">Erase everything</button></div>"#
+<div class="actions"><button class="danger" data-send="vault_wipe" data-ask="Destroy the vault, its key and your library? This cannot be undone.">Erase everything</button></div></section>"#
     } else {
         ""
     };
@@ -210,14 +237,19 @@ pub fn render_vault_html(
         "Vault",
         "",
         &format!(
-            r#"<main>
+            r#"<main class="board">
+<section class="tile lead wide-7">
 <h1>Vault</h1>
 <p>{intro}</p>
 {note}{form}
-<dl><dt>Vault</dt><dd>{state}</dd><dt>Library</dt><dd>{saved}</dd><dt>Opens with</dt><dd>{key}</dd></dl>
-{erase}
 <details><summary>How the vault is encrypted</summary>
 <p>Each part of the file is encrypted twice, with XChaCha20-Poly1305 and then AES-256-GCM. The keys come from your passphrase through Argon2id, which makes guessing slow.</p></details>
+</section>
+<section class="tile dark state wide-5" aria-label="State of the vault">
+{lock}<p>{state}</p>
+<dl><dt>Library</dt><dd>{saved}</dd><dt>Opens with</dt><dd>{key}</dd></dl>
+</section>
+{erase}
 </main>"#
         ),
     )
@@ -230,30 +262,31 @@ pub fn render_index_html(
     default_folder: &str,
     status_msg: Option<&str>,
 ) -> String {
-    let saved = if doc_count == 0 {
-        "Your library is empty. Pages and files you add here can be searched without the internet.".to_string()
-    } else {
-        format!(
-            "{} you can search without the internet.",
-            count(doc_count, "page or file", "pages and files")
-        )
-    };
+    let (number, unit) = grouped(doc_count, "page or file", "pages and files");
     page(
         "Library",
-        "",
+        BEACH,
         &format!(
-            r#"<main>
+            r#"<main class="board">
+<section class="tile lead wide-8">
 <h1>Library</h1>
-<p>{saved}</p>
+<p>Everything here can be searched and read without the internet.</p>
 {note}
+<p class="number">{number}</p><p>{unit}</p>
+</section>
+<div class="tile photo beach wide-4"></div>
+<section class="tile mint half">
 <h2>Add a folder</h2>
 <form data-send="index_folder:"><label for="folder">Folder on this computer</label>
 <div class="row"><input id="folder" value="{folder}" spellcheck="false" required><button class="primary">Add folder</button></div></form>
 <p class="quiet">Adds PDF, Word, PowerPoint and Excel files, books, text, web pages, code and the names of pictures, including those in subfolders. Scanned pages have no text to find.</p>
+</section>
+<section class="tile yellow half">
 <h2>Add a website</h2>
 <form data-send="crawl:"><label for="site">Address of a page</label>
 <div class="row"><input id="site" value="{url}" placeholder="example.com/articles" spellcheck="false" required><button class="primary">Add website</button></div></form>
 <p class="quiet">Saves that page and pages it links to, up to 15 in total, using this tab’s connection.</p>
+</section>
 </main>"#,
             note = note(status_msg),
             folder = escape_html(default_folder),
@@ -264,65 +297,73 @@ pub fn render_index_html(
 
 /// The new tab page (`opensearch://home`).
 pub fn render_home_html(view: &HomeView) -> String {
-    let (route, reach) = match view.route {
-        Route::Direct => ("direct", "Searches your library first, then the web over a direct connection."),
-        Route::Tor => ("tor", "Searches your library first, then the web through Tor."),
-        Route::Vpn => ("vpn", "Searches your library first, then the web through your VPN."),
-        Route::Mixnet => ("mixnet", "Searches your library first, then the web through the mixnet."),
-        Route::Offline => ("offline", "You are offline. Only your library is searched."),
+    let (photo, look, title, effect, command, action) = match view.route {
+        Route::Direct | Route::Vpn | Route::Mixnet => {
+            (STARS, "stars", "Go through Tor", "Sites see a Tor address instead of yours.", "new_tab:tor", "New Tor tab")
+        }
+        Route::Tor => {
+            (STARS, "stars", "This tab uses Tor", "Sites see a Tor address instead of yours.", "set_mode:direct", "Use a direct connection")
+        }
+        Route::Offline => {
+            (MIST, "mist", "You are offline", "Nothing is sent, from any tab.", "set_mode:online", "Go online")
+        }
     };
-    let library = if view.saved == 0 {
-        r#"<header><h2>Your library is empty</h2></header>
+    let saved = if view.saved == 0 {
+        r#"<h2>Your library is empty</h2>
 <p>Add a folder of notes or a website, and you can find anything in it from here, even offline.</p>
-<div class="actions"><button data-send="open_index">Add to library</button></div>"#
+<div class="actions end"><button class="primary" data-send="open_index">Add to library</button></div>"#
             .to_string()
     } else {
         let pages: String = view
             .recent
             .iter()
+            .take(5)
             .map(|p| {
+                let kind = if p.url.starts_with("file://") { icon::FILE } else { icon::ARTICLE };
                 format!(
-                    r#"<li><a href="{}" data-nav><span>{}</span><span>{}</span></a></li>"#,
-                    escape_html(&p.url),
+                    r#"<li><a href="{url}" title="{url}" data-nav>{}<span>{}</span></a></li>"#,
+                    ph(kind),
                     escape_html(&p.title),
-                    escape_html(&place(&p.url).0),
+                    url = escape_html(&p.url),
                 )
             })
             .collect();
-        let list = if pages.is_empty() {
-            String::new()
-        } else {
-            format!(r#"<ul class="pages">{pages}</ul>"#)
-        };
+        let (number, unit) = grouped(view.saved, "page", "pages");
         format!(
-            r#"<header><h2>Library</h2><span class="quiet">{}</span><button class="link" data-send="open_index">Add more</button></header>{list}"#,
-            count(view.saved, "page", "pages")
+            r#"<h2>Recently saved</h2><ul>{pages}</ul>
+<p class="number">{number}</p><button class="link" data-send="open_index">{unit} in your library</button>"#
         )
     };
-    let vault = match view.vault {
-        VaultState::Open => "",
-        VaultState::Locked => {
-            r#"<p class="note">Your vault is locked, so pages saved in it are not searched. <button class="link" data-send="open_vault">Unlock vault</button></p>"#
-        }
-        VaultState::Missing if view.saved > 0 => {
-            r#"<p class="note">Your library is lost when you close OpenSearch. <button class="link" data-send="open_vault">Create a vault to keep it</button></p>"#
-        }
-        VaultState::Missing => "",
+    let (lock, vault, vault_action) = match view.vault {
+        VaultState::Open => (icon::UNLOCKED, "Vault", "Open"),
+        VaultState::Locked => (icon::LOCKED, "Vault", "Unlock to search it"),
+        VaultState::Missing => (icon::UNLOCKED, "No vault", "Create one"),
     };
+    let web = if view.route == Route::Offline {
+        r#"<div class="tile mint web"><h2>Web search</h2><p class="end">Not while you are offline.</p></div>"#.to_string()
+    } else {
+        format!(
+            r#"<label class="tile mint web"><span class="title">Web search</span><input type="checkbox" data-send="web_search"{}><span class="off">Off, library only</span><span class="on">On</span></label>"#,
+            if view.web_search { " checked" } else { "" }
+        )
+    };
+    let (stopped, requests) = grouped(view.stopped, "request", "requests");
     page(
         "New tab",
-        "",
+        &[photo, BEACH].concat(),
         &format!(
-            r#"<div class="band {route}">
-<h1 class="name">{NAME}</h1>
-{search}
-<p class="reach">{reach}</p>
-</div>
-<main class="home">
-{library}
-{vault}
+            r#"<main class="board home">
+<section class="tile find"><h1>What are you looking for?</h1>{search}</section>
+<section class="tile photo {look} route"><h2>{title}</h2><p>{effect}</p><button class="end" data-send="{command}">{action}</button></section>
+<section class="tile yellow saved">{saved}</section>
+<section class="tile coral stopped"><h2>Ads and trackers</h2><p class="number end" id="stopped">{stopped}</p><p>{requests} stopped since you opened OpenSearch</p></section>
+<button class="tile dark vault" data-send="open_vault"><span class="title">{vault}</span>{lock}<span>{vault_action}</span></button>
+{web}
+<button class="tile photo beach low add" data-send="open_index"><span class="title">Add to your library</span><span class="go">Folders and websites, to search offline {arrow}</span></button>
 </main>"#,
             search = search_form("", view.words, true),
+            lock = ph(lock).replace("ph", "ph big"),
+            arrow = ph(icon::ARROW),
         ),
     )
 }
@@ -342,14 +383,12 @@ fn search_form(value: &str, words: &[String], home: bool) -> String {
     } else {
         r#" role="combobox" aria-expanded="false" aria-controls="words" aria-autocomplete="list""#
     };
-    let (focus, hint) = if home {
-        (" autofocus", " placeholder=\"Search your library and the web\"")
-    } else {
-        ("", "")
-    };
+    let focus = if home { " autofocus" } else { "" };
     format!(
-        r#"<form class="search" role="search" data-send="search:"><div class="field"><input value="{}" aria-label="Search" autocomplete="off" spellcheck="false"{hint}{combobox}{focus}>{suggestions}</div><button class="primary">Search</button></form>"#,
-        escape_html(value)
+        r#"<form class="search" role="search" data-send="search:"><div class="field">{}<input value="{}" aria-label="Search" placeholder="Search your library and the web" autocomplete="off" spellcheck="false"{combobox}{focus}><button class="primary" aria-label="Search">{}</button>{suggestions}</div></form>"#,
+        ph(icon::SEARCH),
+        escape_html(value),
+        ph(icon::ARROW),
     )
 }
 
@@ -362,29 +401,28 @@ pub fn render_serp_html(view: &ResultsView) -> String {
             format!(r#"<button data-send="tab:{key}"{current}>{label}</button>"#)
         })
         .collect();
-    let (wide, content) = match view.tab {
-        "images" => (" wide", images_html(view)),
-        "ai" => (
-            "",
-            excerpts_html(view).unwrap_or_else(|| {
-                format!(
-                    "<section><h1 class=\"count\">No excerpts for “{}”</h1><p class=\"quiet\">Excerpts are quoted from pages that match your search.</p></section>",
+    let found = |inner: String| format!(r#"<section class="tile found wide">{inner}</section>"#);
+    let content = match view.tab {
+        "images" => found(images_html(view)),
+        "ai" => excerpts_html(view).map(|quotes| quotes.replacen("quotes", "quotes whole", 1)).unwrap_or_else(|| {
+                found(format!(
+                    "<h1>No excerpts for “{}”</h1><p>Excerpts are quoted from pages that match your search.</p>",
                     escape_html(view.query)
-                )
+                ))
             }),
-        ),
         _ => {
             let side = if view.tab == "all" { excerpts_html(view) } else { None };
-            ("", format!("{}{}", hits_html(view), side.unwrap_or_default()))
+            let wide = if side.is_some() { "" } else { " wide" };
+            format!(r#"<section class="tile found{wide}">{}</section>{}"#, hits_html(view), side.unwrap_or_default())
         }
     };
     page(
         view.query,
         "",
         &format!(
-            r#"<header class="bar"><div class="top"><button class="name" data-send="home" aria-label="OpenSearch home">{NAME}</button>{search}</div>
-<nav aria-label="Kind of result">{filters}</nav></header>
-<main class="results{wide}">{content}</main>"#,
+            r#"<main class="board results">
+<header class="tile ask">{search}<nav class="kinds" aria-label="Kind of result">{filters}</nav></header>
+{content}</main>"#,
             search = search_form(view.query, &[], false),
         ),
     )
@@ -400,7 +438,7 @@ fn hits_html(view: &ResultsView) -> String {
     let waiting = if view.searching { " Searching the web…" } else { "" };
     if hits.is_empty() {
         if view.searching {
-            return r#"<section><p class="count" role="status">Searching the web…</p></section>"#.to_string();
+            return r#"<p class="count" role="status">Searching the web…</p>"#.to_string();
         }
         let advice = if view.tab == "local" {
             r#"<p>Only files you have added are searched here.</p><div class="actions"><button data-send="open_index">Add a folder</button></div>"#
@@ -410,7 +448,7 @@ fn hits_html(view: &ResultsView) -> String {
             "<p>Only your library was searched, because web search is off or you are offline.</p>"
         };
         return format!(
-            "<section><h1>Nothing found for “{}”</h1>{advice}</section>",
+            "<h1>Nothing found for “{}”</h1>{advice}",
             escape_html(view.query)
         );
     }
@@ -425,7 +463,7 @@ fn hits_html(view: &ResultsView) -> String {
             let (host, path) = place(&hit.url);
             let path = if path.is_empty() { String::new() } else { format!(" {}", escape_html(&path)) };
             format!(
-                r#"<li><a href="{url}" data-nav>{title}</a><p class="where"><b>{host}</b>{path}</p><p>{snippet}</p></li>"#,
+                r#"<li><p class="where"><b>{host}</b>{path}</p><a href="{url}" data-nav>{title}</a><p>{snippet}</p></li>"#,
                 url = escape_html(&hit.url),
                 title = escape_html(&hit.title),
                 host = escape_html(&host),
@@ -449,7 +487,7 @@ fn hits_html(view: &ResultsView) -> String {
         count(hits.len(), "result", "results")
     };
     format!(
-        r#"<section><p class="count" role="status">{total}.{waiting}</p><ol class="hits">{items}</ol>{pager}</section>"#
+        r#"<p class="count" role="status">{total}.{waiting}</p><ol class="hits">{items}</ol>{pager}"#
     )
 }
 
@@ -500,7 +538,7 @@ fn excerpts_html(view: &ResultsView) -> Option<String> {
         ));
         rest = &rest[end + marker.len()..];
     }
-    Some(format!(r#"<aside class="quotes"><h2>Quoted from matching pages</h2><ol>{items}</ol></aside>"#))
+    Some(format!(r#"<aside class="tile yellow quotes"><h2>Quoted from matching pages</h2><ol>{items}</ol></aside>"#))
 }
 
 /// A saved file (`file://`).
@@ -568,6 +606,12 @@ fn note(message: Option<&str>) -> String {
 
 /// `1 page`, `1,204 pages`.
 pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
+    let (number, unit) = grouped(n, one, many);
+    format!("{number} {unit}")
+}
+
+/// A number with its thousands apart, and the word that goes with it.
+pub(crate) fn grouped<'a>(n: usize, one: &'a str, many: &'a str) -> (String, &'a str) {
     let digits = n.to_string();
     let mut grouped = String::new();
     for (i, d) in digits.chars().enumerate() {
@@ -576,7 +620,7 @@ pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
         }
         grouped.push(d);
     }
-    format!("{grouped} {}", if n == 1 { one } else { many })
+    (grouped, if n == 1 { one } else { many })
 }
 
 /// Where a result lives: its site and path, or the file's name's folder for a file.

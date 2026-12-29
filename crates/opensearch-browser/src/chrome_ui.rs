@@ -1,18 +1,20 @@
-//! Draws the window around the page: tabs, address bar, connection panel, messages and status.
+//! Draws the window around the page: tabs, address bar, side panels and messages.
 //!
 //! `draw` reads a `ChromeView` and returns the commands the user asked for. It knows nothing
 //! about the application, so `examples/chrome.rs` can show it without a page or a network.
 //!
-//! The frame's colour is the connection the current tab uses: green direct, purple Tor, blue VPN,
-//! grey offline. Tabs on another connection keep their own colour.
+//! The window has no system frame: it draws its own buttons, and is moved by the space beside
+//! the tabs. Everything lies on one lavender ground, the same as the browser's own pages. The
+//! current tab says which connection it uses: black direct, violet Tor, mint VPN, yellow mixnet, grey offline.
 
 use eframe::egui::{
-    self, text::LayoutJob, Align, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect, Response, RichText, Rounding, Sense,
-    Shape, Stroke, TextFormat, Theme, Ui, Vec2, WidgetInfo, WidgetType,
+    self, text::LayoutJob, viewport::ResizeDirection, Align, Align2, Color32, CursorIcon, FontData,
+    FontDefinitions, FontFamily, FontId, Frame, Id, Key, Layout, Margin, Modifiers, Pos2, Rect,
+    Response, RichText, Sense, Stroke, TextFormat, Theme, Ui, Vec2, ViewportCommand,
+    WidgetInfo, WidgetType,
 };
 
-use crate::search_page::{count, Route};
+use crate::search_page::Route;
 
 pub struct TabView {
     pub id: u64,
@@ -87,85 +89,89 @@ struct Memory {
     hint: Option<String>,
 }
 
-// Page colours, the same as in assets/ui/base.css.
+/// Space around the page, where the window is resized: a page covers whatever is under it.
+pub const EDGE: f32 = 6.0;
+/// Space beside the tiles, the same as on the browser's own pages.
+const SIDE: f32 = 20.0;
+
+// Colours, the same as in assets/ui/base.css.
 struct Palette {
     page: Color32,
+    tile: Color32,
     ground: Color32,
-    field: Color32,
     ink: Color32,
     ink_2: Color32,
-    line: Color32,
     line_strong: Color32,
-    lamp: Color32,
-    danger: Color32,
-    danger_ground: Color32,
+    violet: Color32,
 }
 
 const LIGHT: Palette = Palette {
-    page: Color32::from_rgb(0xff, 0xff, 0xff),
-    ground: Color32::from_rgb(0xed, 0xf1, 0xef),
-    field: Color32::from_rgb(0xff, 0xff, 0xff),
-    ink: Color32::from_rgb(0x17, 0x21, 0x1d),
-    ink_2: Color32::from_rgb(0x51, 0x60, 0x5a),
-    line: Color32::from_rgb(0xd3, 0xdb, 0xd7),
-    line_strong: Color32::from_rgb(0x7c, 0x8a, 0x84),
-    lamp: Color32::from_rgb(0x0b, 0x5d, 0x46),
-    danger: Color32::from_rgb(0xa3, 0x27, 0x1b),
-    danger_ground: Color32::from_rgb(0xfb, 0xec, 0xea),
+    page: Color32::from_rgb(0xe9, 0xe6, 0xf0),
+    tile: Color32::WHITE,
+    ground: Color32::from_rgb(0xf0, 0xee, 0xf5),
+    ink: BLACK,
+    ink_2: Color32::from_rgb(0x5d, 0x5b, 0x68),
+    line_strong: Color32::from_rgb(0x85, 0x82, 0x93),
+    violet: VIOLET,
 };
 const DARK: Palette = Palette {
-    page: Color32::from_rgb(0x18, 0x20, 0x1d),
-    ground: Color32::from_rgb(0x22, 0x2c, 0x28),
-    field: Color32::from_rgb(0x11, 0x18, 0x15),
-    ink: Color32::from_rgb(0xe8, 0xee, 0xeb),
-    ink_2: Color32::from_rgb(0xa9, 0xb6, 0xb0),
-    line: Color32::from_rgb(0x34, 0x40, 0x3b),
-    line_strong: Color32::from_rgb(0x6f, 0x7f, 0x78),
-    lamp: Color32::from_rgb(0x86, 0xd1, 0xb2),
-    danger: Color32::from_rgb(0xf4, 0xa0, 0x96),
-    danger_ground: Color32::from_rgb(0x3a, 0x21, 0x1d),
+    page: Color32::from_rgb(0x15, 0x14, 0x1b),
+    tile: Color32::from_rgb(0x24, 0x22, 0x2d),
+    ground: Color32::from_rgb(0x33, 0x30, 0x3f),
+    ink: Color32::from_rgb(0xf1, 0xef, 0xf6),
+    ink_2: Color32::from_rgb(0xb6, 0xb2, 0xc3),
+    line_strong: Color32::from_rgb(0x8a, 0x86, 0x9a),
+    violet: Color32::from_rgb(0xb7, 0xa9, 0xff),
 };
-const MARK: Color32 = Color32::from_rgb(0xff, 0xe5, 0x6b);
-const FRAME_INK: Color32 = Color32::from_rgb(0xf2, 0xf7, 0xf5);
-const FRAME_INK_2: Color32 = Color32::from_rgb(0xc9, 0xd6, 0xd0);
+const BLACK: Color32 = Color32::from_rgb(0x17, 0x18, 0x1c);
+const VIOLET: Color32 = Color32::from_rgb(0x5b, 0x3d, 0xf0);
+const YELLOW: Color32 = Color32::from_rgb(0xff, 0xd4, 0x3b);
+const CORAL: Color32 = Color32::from_rgb(0xff, 0x7a, 0x59);
+const MINT: Color32 = Color32::from_rgb(0xa8, 0xe6, 0xc1);
+const GREY: Color32 = Color32::from_rgb(0x5d, 0x5b, 0x68);
 
-struct FrameColors {
-    strip: Color32,
-    bar: Color32,
-    hover: Color32,
-}
-
-fn frame_colors(route: Route) -> FrameColors {
+/// The fill and text colour that stand for a connection.
+fn route_colors(route: Route, p: &Palette) -> (Color32, Color32) {
     match route {
-        Route::Direct => FrameColors {
-            strip: Color32::from_rgb(0x07, 0x2f, 0x24),
-            bar: Color32::from_rgb(0x0b, 0x46, 0x35),
-            hover: Color32::from_rgb(0x17, 0x5a, 0x46),
-        },
-        Route::Tor => FrameColors {
-            strip: Color32::from_rgb(0x33, 0x1b, 0x4c),
-            bar: Color32::from_rgb(0x4a, 0x2a, 0x6b),
-            hover: Color32::from_rgb(0x5f, 0x3d, 0x82),
-        },
-        Route::Vpn => FrameColors {
-            strip: Color32::from_rgb(0x0a, 0x28, 0x45),
-            bar: Color32::from_rgb(0x12, 0x3b, 0x61),
-            hover: Color32::from_rgb(0x20, 0x51, 0x7e),
-        },
-        Route::Mixnet => FrameColors {
-            strip: Color32::from_rgb(0x3a, 0x22, 0x08),
-            bar: Color32::from_rgb(0x57, 0x34, 0x0f),
-            hover: Color32::from_rgb(0x6e, 0x46, 0x19),
-        },
-        Route::Offline => FrameColors {
-            strip: Color32::from_rgb(0x28, 0x2c, 0x2a),
-            bar: Color32::from_rgb(0x3b, 0x40, 0x3e),
-            hover: Color32::from_rgb(0x50, 0x56, 0x53),
-        },
+        Route::Direct => (p.ink, p.tile),
+        Route::Tor => (VIOLET, Color32::WHITE),
+        Route::Vpn => (MINT, BLACK),
+        Route::Mixnet => (YELLOW, BLACK),
+        Route::Offline => (GREY, Color32::WHITE),
     }
 }
 
-fn regular(size: f32) -> FontId {
+/// Characters of the Phosphor font, which holds only the ones used.
+mod icon {
+    pub const BACK: &str = "\u{e058}";
+    pub const FORWARD: &str = "\u{e06c}";
+    pub const RELOAD: &str = "\u{e036}";
+    pub const CLOSE: &str = "\u{e4f6}";
+    pub const PLUS: &str = "\u{e3d4}";
+    pub const MINIMISE: &str = "\u{e32a}";
+    pub const MAXIMISE: &str = "\u{e45e}";
+    pub const RESTORE: &str = "\u{e1cc}";
+    pub const HOME: &str = "\u{e2c2}";
+    pub const DIRECT: &str = "\u{e28e}";
+    pub const TOR: &str = "\u{e58e}";
+    pub const VPN: &str = "\u{e40c}";
+    pub const MIXNET: &str = "\u{e422}";
+    pub const OFFLINE: &str = "\u{e53c}";
+    pub const CHECK: &str = "\u{e182}";
+    pub const DOWN: &str = "\u{e136}";
+}
+
+fn route_icon(route: Route) -> &'static str {
+    match route {
+        Route::Direct => icon::DIRECT,
+        Route::Tor => icon::TOR,
+        Route::Vpn => icon::VPN,
+        Route::Mixnet => icon::MIXNET,
+        Route::Offline => icon::OFFLINE,
+    }
+}
+
+fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
 
@@ -173,25 +179,22 @@ fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
+fn icons(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("icons".into()))
+}
+
 /// Installs the fonts and the light and dark styles. Call once.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let fallback = fonts.families[&FontFamily::Proportional].clone();
-    let files: [(&str, &'static [u8]); 4] = [
-        ("regular", include_bytes!("../assets/fonts/AtkinsonNext-Regular-latin.ttf")),
-        ("regular-ext", include_bytes!("../assets/fonts/AtkinsonNext-Regular-latin-ext.ttf")),
-        ("semibold", include_bytes!("../assets/fonts/AtkinsonNext-SemiBold-latin.ttf")),
-        ("semibold-ext", include_bytes!("../assets/fonts/AtkinsonNext-SemiBold-latin-ext.ttf")),
+    let files: [(&str, &'static [u8], FontFamily); 3] = [
+        ("medium", include_bytes!("../assets/fonts/Onest-Medium.ttf"), FontFamily::Proportional),
+        ("semibold", include_bytes!("../assets/fonts/Onest-SemiBold.ttf"), FontFamily::Name("semibold".into())),
+        ("icons", include_bytes!("../assets/fonts/Phosphor.ttf"), FontFamily::Name("icons".into())),
     ];
-    for (name, bytes) in files {
+    for (name, bytes, family) in files {
         fonts.font_data.insert(name.to_string(), FontData::from_static(bytes));
-    }
-    for (family, names) in [
-        (FontFamily::Proportional, ["regular", "regular-ext"]),
-        (FontFamily::Name("semibold".into()), ["semibold", "semibold-ext"]),
-    ] {
-        let list = names.iter().map(|n| n.to_string()).chain(fallback.clone()).collect();
-        fonts.families.insert(family, list);
+        fonts.families.insert(family, [name.to_string()].into_iter().chain(fallback.clone()).collect());
     }
     ctx.set_fonts(fonts);
     // Pages are light when the system does not say, so the window is too.
@@ -202,10 +205,10 @@ pub fn install(ctx: &egui::Context) {
             let v = &mut style.visuals;
             v.override_text_color = Some(p.ink);
             v.panel_fill = p.page;
-            v.extreme_bg_color = p.field;
-            v.selection.bg_fill = if theme == Theme::Light { MARK } else { Color32::from_rgb(0x6e, 0x5c, 0x0c) };
+            v.extreme_bg_color = p.tile;
+            v.selection.bg_fill = if theme == Theme::Light { YELLOW } else { VIOLET };
             v.selection.stroke = Stroke::new(1.0_f32, p.ink);
-            v.text_cursor.stroke = Stroke::new(1.5_f32, p.lamp);
+            v.text_cursor.stroke = Stroke::new(1.5_f32, p.violet);
             style.spacing.item_spacing = Vec2::new(4.0, 0.0);
         });
     }
@@ -214,38 +217,40 @@ pub fn install(ctx: &egui::Context) {
 /// Draws the window around the page and returns what the user asked for, as app commands.
 pub fn draw(ctx: &egui::Context, view: &ChromeView) -> Vec<String> {
     // Fonts installed during a frame are ready in the next one.
-    if !ctx.fonts(|f| f.families().contains(&FontFamily::Name("semibold".into()))) {
+    if !ctx.fonts(|f| f.families().contains(&FontFamily::Name("icons".into()))) {
         ctx.request_repaint();
         return Vec::new();
     }
     let id = Id::new("chrome-memory");
     let mut mem: Memory = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
     let mut out = Vec::new();
+    // What the pointer is over is known only once everything is drawn, so it shows a frame later.
     let hint = mem.hint.take();
-    let palette = if ctx.theme() == Theme::Dark { &DARK } else { &LIGHT };
-    let colors = frame_colors(view.route());
+    let p = if ctx.theme() == Theme::Dark { &DARK } else { &LIGHT };
 
+    // Shows around the tiles in the window.
+    ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.screen_rect(), 0.0, p.page);
+    resize_edges(ctx);
     shortcuts(ctx, view, &mut out);
-    tab_strip(ctx, view, &colors, &mut mem, &mut out);
-    toolbar(ctx, view, &colors, palette, &mut mem, &mut out);
+    tab_strip(ctx, view, p, &mut mem, &mut out);
+    toolbar(ctx, view, p, hint, &mut mem, &mut out);
     if let Some(error) = &view.error {
-        message_bar(ctx, "error", error, &[("Dismiss", "dismiss")], palette.danger_ground, palette.danger, palette, &mut out);
+        message(ctx, "error", error, &[("Dismiss", "dismiss")], CORAL, &mut out);
     }
     if let Some(alert) = &view.alert {
-        message_bar(ctx, "alert", alert, &[("Why?", "page_alerts")], palette.danger_ground, palette.danger, palette, &mut out);
+        message(ctx, "alert", alert, &[("Why?", "page_alerts")], CORAL, &mut out);
     }
     if let Some(prompt) = &view.prompt {
         let choices: Vec<_> = prompt.choices.iter().map(|(l, c)| (l.as_str(), c.as_str())).collect();
-        message_bar(ctx, "prompt", &prompt.text, &choices, palette.ground, palette.lamp, palette, &mut out);
+        message(ctx, "prompt", &prompt.text, &choices, YELLOW, &mut out);
     }
-    status_bar(ctx, view, palette, hint);
     if mem.panel == Some(Panel::Page) && !view.website {
         mem.panel = None;
     }
     match mem.panel {
-        Some(Panel::Connection) => connection_panel(ctx, view, palette, &mut out),
-        Some(Panel::Page) => page_panel(ctx, view, palette, &mut mem, &mut out),
-        Some(Panel::Menu) => menu_panel(ctx, palette, &mut mem, &mut out),
+        Some(Panel::Connection) => connection_panel(ctx, view, p, &mut out),
+        Some(Panel::Page) => page_panel(ctx, view, p, &mut mem, &mut out),
+        Some(Panel::Menu) => menu_panel(ctx, p, &mut mem, &mut out),
         None => {}
     }
     if ctx.input(|i| i.key_pressed(Key::Escape)) && !mem.editing {
@@ -254,6 +259,47 @@ pub fn draw(ctx: &egui::Context, view: &ChromeView) -> Vec<String> {
 
     ctx.data_mut(|d| d.insert_temp(id, mem));
     out
+}
+
+fn is_maximised(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().maximized.unwrap_or(false))
+}
+
+/// Where the page goes in what the window leaves free. A website in a maximised window reaches
+/// the edges of the screen; otherwise the edges stay free for resizing.
+pub fn page_area(ctx: &egui::Context, website: bool) -> Rect {
+    let free = ctx.available_rect();
+    if website && is_maximised(ctx) {
+        return free;
+    }
+    Rect::from_min_max(free.min + Vec2::new(EDGE, 0.0), free.max - Vec2::splat(EDGE))
+}
+
+/// Resizes the window from its edges, which a window without a system frame has to do itself.
+fn resize_edges(ctx: &egui::Context) {
+    if is_maximised(ctx) {
+        return;
+    }
+    let Some(at) = ctx.input(|i| i.pointer.latest_pos()) else { return };
+    let window = ctx.screen_rect();
+    let near = |distance: f32| (0.0..EDGE).contains(&distance);
+    let (left, right) = (near(at.x - window.left()), near(window.right() - at.x));
+    let (top, bottom) = (near(at.y - window.top()), near(window.bottom() - at.y));
+    let (direction, cursor) = match (left, right, top, bottom) {
+        (true, _, true, _) => (ResizeDirection::NorthWest, CursorIcon::ResizeNorthWest),
+        (_, true, true, _) => (ResizeDirection::NorthEast, CursorIcon::ResizeNorthEast),
+        (true, _, _, true) => (ResizeDirection::SouthWest, CursorIcon::ResizeSouthWest),
+        (_, true, _, true) => (ResizeDirection::SouthEast, CursorIcon::ResizeSouthEast),
+        (true, ..) => (ResizeDirection::West, CursorIcon::ResizeWest),
+        (_, true, ..) => (ResizeDirection::East, CursorIcon::ResizeEast),
+        (_, _, true, _) => (ResizeDirection::North, CursorIcon::ResizeNorth),
+        (.., true) => (ResizeDirection::South, CursorIcon::ResizeSouth),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cursor);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+    }
 }
 
 fn shortcuts(ctx: &egui::Context, view: &ChromeView, out: &mut Vec<String>) {
@@ -274,67 +320,98 @@ fn shortcuts(ctx: &egui::Context, view: &ChromeView, out: &mut Vec<String>) {
     }
 }
 
-/// Gives a hand-drawn control its name for screen readers, a hint in the status bar (a tooltip
+/// Gives a hand-drawn control its name for screen readers, a hint in the address bar (a tooltip
 /// would be covered by the page) and a visible keyboard focus.
-fn finish(ui: &Ui, resp: &Response, kind: WidgetType, name: &str, hint: &str, mem: &mut Memory) {
+fn finish(ui: &Ui, resp: &Response, kind: WidgetType, name: &str, hint: &str, p: &Palette, mem: &mut Memory) {
     resp.widget_info(|| WidgetInfo::labeled(kind, ui.is_enabled(), name));
     if resp.hovered() || resp.has_focus() {
         mem.hint = Some(hint.to_string());
     }
+    focus_ring(ui, resp, resp.rect, p);
+}
+
+fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, p: &Palette) {
     if resp.has_focus() {
-        ui.painter().rect_stroke(resp.rect.shrink(1.0), 5.0, Stroke::new(2.0_f32, MARK));
+        ui.painter().rect_stroke(rect.shrink(1.0), rect.height().min(40.0) / 2.0, Stroke::new(2.5_f32, p.violet));
     }
 }
 
-fn tab_strip(ctx: &egui::Context, view: &ChromeView, colors: &FrameColors, mem: &mut Memory, out: &mut Vec<String>) {
-    let frame = Frame::none().fill(colors.strip).inner_margin(Margin { left: 8.0, right: 8.0, top: 6.0, bottom: 0.0 });
-    egui::TopBottomPanel::top("tabs").frame(frame).exact_height(40.0).show_separator_line(false).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let room = ui.available_width() - 150.0;
-            let width = (room / view.tabs.len().max(1) as f32 - 2.0).clamp(96.0, 220.0);
+fn tab_strip(ctx: &egui::Context, view: &ChromeView, p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
+    let frame = Frame::none().fill(p.page).inner_margin(Margin { left: SIDE, right: SIDE - 6.0, top: 6.0, bottom: 0.0 });
+    egui::TopBottomPanel::top("tabs").frame(frame).exact_height(50.0).show_separator_line(false).show(ctx, |ui| {
+        // Behind everything else, so that only the free space moves the window.
+        let free = ui.interact(ui.max_rect(), Id::new("move-window"), Sense::click_and_drag());
+        if free.double_clicked() {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximised(ctx)));
+        } else if free.drag_started_by(egui::PointerButton::Primary) {
+            // Only a window that has the keyboard may be moved, and the page may have it.
+            out.push("focus_chrome".into());
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        ui.horizontal_centered(|ui| {
+            // Beside the tabs: two buttons, some space to drag, and the window's own buttons.
+            let room = ui.available_width() - 76.0 - 60.0 - 126.0;
+            let most = (room / view.tabs.len().max(1) as f32 - 4.0).clamp(136.0, 230.0);
             egui::ScrollArea::horizontal()
                 .max_width(room)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_centered(|ui| {
                         for (i, tab) in view.tabs.iter().enumerate() {
-                            draw_tab(ui, tab, i == view.active, view, width, mem, out);
+                            draw_tab(ui, tab, i == view.active, view, most, p, mem, out);
                         }
                     });
                 });
-            if icon_button(ui, true, "New tab", "New tab (Ctrl+T)", colors, mem, draw_plus) {
+            if icon_button(ui, true, icon::PLUS, "New tab", "New tab (Ctrl+T)", p, mem) {
                 out.push("new_tab".into());
             }
-            if text_button(ui, "New Tor tab", "Open a tab that loads pages through Tor", false, colors, mem) {
+            if icon_button(ui, true, icon::TOR, "New Tor tab", "New tab through Tor", p, mem) {
                 out.push("new_tab:tor".into());
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, true, icon::CLOSE, "Close window", "Close OpenSearch", p, mem) {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                let big = is_maximised(ctx);
+                let (glyph, name) = if big { (icon::RESTORE, "Restore window") } else { (icon::MAXIMISE, "Maximise window") };
+                if icon_button(ui, true, glyph, name, name, p, mem) {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!big));
+                }
+                if icon_button(ui, true, icon::MINIMISE, "Minimise window", "Minimise window", p, mem) {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+            });
         });
     });
 }
 
-fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, width: f32, mem: &mut Memory, out: &mut Vec<String>) {
+/// A tab is as wide as its title, up to `most`.
+#[allow(clippy::too_many_arguments)]
+fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, most: f32, p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
     let route = if view.offline { Route::Offline } else { tab.route };
-    let own = frame_colors(route);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
-    let round = Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 };
-    let body = if active { rect } else { Rect::from_min_max(rect.min, rect.max - Vec2::new(0.0, 3.0)) };
-    if active {
-        ui.painter().rect_filled(body, round, own.bar);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(body, 6.0, own.hover);
-    } else if route != view.route() {
-        ui.painter().rect_filled(body, 6.0, own.bar);
-    }
+    let (fill, on_fill) = route_colors(route, p);
+    let color = if active { on_fill } else { p.ink };
+    // The connection is also a picture, for people who do not see the colours apart.
+    let marked = matches!(route, Route::Tor | Route::Vpn | Route::Mixnet);
+    let left = if marked { 38.0 } else { 17.0 };
+    let closable = view.tabs.len() > 1;
+    let right = if closable { 34.0 } else { 17.0 };
 
-    let closable = view.tabs.len() > 1 && (active || resp.contains_pointer());
-    let text_width = width - 22.0 - if closable { 20.0 } else { 0.0 };
-    let color = if active { FRAME_INK } else { FRAME_INK_2 };
     let title = if tab.loading { format!("{}…", tab.title) } else { tab.title.clone() };
-    let mut job = LayoutJob::simple_singleline(title, regular(13.5), color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(text_width.max(8.0));
+    let mut job = LayoutJob::simple_singleline(title, medium(14.0), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((most - left - right).max(12.0));
     let galley = ui.fonts(|f| f.layout_job(job));
-    let at = Pos2::new(rect.left() + 11.0, body.center().y - galley.size().y / 2.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(left + galley.size().x + right, 36.0), Sense::click());
+    if active {
+        ui.painter().rect_filled(rect, 18.0, fill);
+    } else if resp.contains_pointer() {
+        ui.painter().rect_filled(rect, 18.0, p.tile);
+    }
+    if marked {
+        let at = Pos2::new(rect.left() + 24.0, rect.center().y);
+        ui.painter().text(at, Align2::CENTER_CENTER, route_icon(route), icons(16.0), color);
+    }
+    let at = Pos2::new(rect.left() + left, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, color);
 
     let via = match route {
@@ -345,7 +422,7 @@ fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, width: 
         Route::Offline => "offline",
     };
     let name = format!("{}, {via}", tab.title);
-    finish(ui, &resp, WidgetType::SelectableLabel, &name, &name, mem);
+    finish(ui, &resp, WidgetType::SelectableLabel, &name, &name, p, mem);
     if active && ui.memory(|m| m.data.get_temp::<u64>(Id::new("shown-tab")) != Some(tab.id)) {
         ui.memory_mut(|m| m.data.insert_temp(Id::new("shown-tab"), tab.id));
         resp.scroll_to_me(None);
@@ -354,17 +431,14 @@ fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, width: 
         out.push(format!("switch_tab:{}", tab.id));
     }
     let mut close = resp.middle_clicked();
-    if closable {
-        let spot = Rect::from_center_size(Pos2::new(rect.right() - 15.0, body.center().y), Vec2::splat(20.0));
+    if closable && (active || resp.contains_pointer()) {
+        let spot = Rect::from_center_size(Pos2::new(rect.right() - 18.0, rect.center().y), Vec2::splat(24.0));
         let cross = ui.interact(spot, resp.id.with("close"), Sense::click());
         if cross.hovered() {
-            ui.painter().rect_filled(spot, 4.0, if active { own.hover } else { own.strip });
+            ui.painter().circle_filled(spot.center(), 12.0, color.gamma_multiply(0.2));
         }
-        let s = Stroke::new(1.5_f32, if cross.hovered() { FRAME_INK } else { FRAME_INK_2 });
-        let c = spot.center();
-        ui.painter().line_segment([c + Vec2::splat(-3.5), c + Vec2::splat(3.5)], s);
-        ui.painter().line_segment([c + Vec2::new(3.5, -3.5), c + Vec2::new(-3.5, 3.5)], s);
-        finish(ui, &cross, WidgetType::Button, &format!("Close {}", tab.title), "Close tab (Ctrl+W)", mem);
+        ui.painter().text(spot.center(), Align2::CENTER_CENTER, icon::CLOSE, icons(13.0), color);
+        finish(ui, &cross, WidgetType::Button, &format!("Close {}", tab.title), "Close tab (Ctrl+W)", p, mem);
         close |= cross.clicked();
     }
     if close {
@@ -372,52 +446,54 @@ fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, width: 
     }
 }
 
-fn toolbar(ctx: &egui::Context, view: &ChromeView, colors: &FrameColors, p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
-    let frame = Frame::none().fill(colors.bar).inner_margin(Margin::symmetric(8.0, 7.0));
-    egui::TopBottomPanel::top("toolbar").frame(frame).exact_height(48.0).show_separator_line(false).show(ctx, |ui| {
+fn toolbar(ctx: &egui::Context, view: &ChromeView, p: &Palette, hint: Option<String>, mem: &mut Memory, out: &mut Vec<String>) {
+    let frame = Frame::none().fill(p.page).inner_margin(Margin { left: SIDE - 6.0, right: SIDE, top: 0.0, bottom: 12.0 });
+    egui::TopBottomPanel::top("toolbar").frame(frame).exact_height(56.0).show_separator_line(false).show(ctx, |ui| {
         ui.horizontal_centered(|ui| {
-            if icon_button(ui, view.can_back, "Back", "Back (Alt+Left)", colors, mem, draw_back) {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if icon_button(ui, view.can_back, icon::BACK, "Back", "Back (Alt+Left)", p, mem) {
                 out.push("back".into());
             }
-            if icon_button(ui, view.can_forward, "Forward", "Forward (Alt+Right)", colors, mem, draw_forward) {
+            if icon_button(ui, view.can_forward, icon::FORWARD, "Forward", "Forward (Alt+Right)", p, mem) {
                 out.push("forward".into());
             }
             if view.tabs.get(view.active).is_some_and(|t| t.loading) {
-                if icon_button(ui, true, "Stop", "Stop loading", colors, mem, draw_cross) {
+                if icon_button(ui, true, icon::CLOSE, "Stop", "Stop loading", p, mem) {
                     out.push("stop".into());
                 }
-            } else if icon_button(ui, true, "Reload", "Reload (Ctrl+R)", colors, mem, draw_reload) {
+            } else if icon_button(ui, true, icon::RELOAD, "Reload", "Reload (Ctrl+R)", p, mem) {
                 out.push("reload".into());
             }
-            if icon_button(ui, true, "Home", "Home", colors, mem, draw_home) {
+            if icon_button(ui, true, icon::HOME, "Home", "Home", p, mem) {
                 out.push("home".into());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 let open = mem.panel == Some(Panel::Menu);
-                if text_button(ui, "Menu", "Everything else in OpenSearch", open, colors, mem) {
+                if text_button(ui, "Menu", "Everything else in OpenSearch", open, p, mem) {
                     mem.panel = if open { None } else { Some(Panel::Menu) };
                 }
-                if text_button(ui, "Library", "Pages and files you can search offline", false, colors, mem) {
+                if text_button(ui, "Library", "Pages and files you can search offline", false, p, mem) {
                     out.push("open_index".into());
                 }
                 if view.website {
                     let open = mem.panel == Some(Panel::Page);
-                    if text_button(ui, "This page", "Save, read or check this page", open, colors, mem) {
+                    if text_button(ui, "This page", "Save, read or check this page", open, p, mem) {
                         mem.panel = if open { None } else { Some(Panel::Page) };
                     }
                 }
                 ui.add_space(4.0);
-                address_bar(ui, view, colors, p, mem, out);
+                address_bar(ui, view, p, hint, mem, out);
             });
         });
     });
 }
 
-fn address_bar(ui: &mut Ui, view: &ChromeView, colors: &FrameColors, p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 4.0, 34.0), Sense::hover());
+fn address_bar(ui: &mut Ui, view: &ChromeView, p: &Palette, hint: Option<String>, mem: &mut Memory, out: &mut Vec<String>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, 44.0), Sense::hover());
     let edit_id = Id::new("address");
     let focused = ui.memory(|m| m.has_focus(edit_id));
-    ui.painter().rect(rect, 6.0, p.field, if focused { Stroke::new(2.0_f32, MARK) } else { Stroke::NONE });
+    ui.painter().rect(rect, 22.0, p.tile, if focused { Stroke::new(2.5_f32, p.violet) } else { Stroke::NONE });
 
     // The connection, which opens the panel.
     let panel_open = mem.panel == Some(Panel::Connection);
@@ -429,21 +505,40 @@ fn address_bar(ui: &mut Ui, view: &ChromeView, colors: &FrameColors, p: &Palette
         Route::Mixnet => "Mixnet",
         Route::Offline => "Offline",
     };
-    let galley = ui.painter().layout_no_wrap(label.to_string(), semibold(13.5), FRAME_INK);
-    let button = Rect::from_min_size(rect.min + Vec2::splat(4.0), Vec2::new(galley.size().x + 34.0, 26.0));
+    let (fill, ink) = if route == Route::Direct { (p.ground, p.ink) } else { route_colors(route, p) };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), semibold(13.5), ink);
+    let button = Rect::from_min_size(rect.min + Vec2::splat(6.0), Vec2::new(galley.size().x + 62.0, 32.0));
     let resp = ui.interact(button, Id::new("connection"), Sense::click());
-    let fill = if resp.hovered() || panel_open { colors.hover } else { colors.bar };
-    ui.painter().rect_filled(button, 4.0, fill);
-    ui.painter().galley(Pos2::new(button.left() + 10.0, button.center().y - galley.size().y / 2.0), galley, FRAME_INK);
-    let c = Pos2::new(button.right() - 13.0, button.center().y);
-    let up = if panel_open { -1.0 } else { 1.0 };
-    ui.painter().add(Shape::line(
-        vec![c + Vec2::new(-3.5, -1.75 * up), c + Vec2::new(0.0, 1.75 * up), c + Vec2::new(3.5, -1.75 * up)],
-        Stroke::new(1.5_f32, FRAME_INK),
-    ));
-    finish(ui, &resp, WidgetType::Button, &format!("Connection: {label}"), "Change the connection and what is blocked", mem);
+    ui.painter().rect_filled(button, 16.0, fill);
+    if resp.hovered() || panel_open {
+        ui.painter().rect_filled(button, 16.0, ink.gamma_multiply(0.1));
+    }
+    let middle = button.center().y;
+    ui.painter().text(Pos2::new(button.left() + 20.0, middle), Align2::CENTER_CENTER, route_icon(route), icons(16.0), ink);
+    ui.painter().galley(Pos2::new(button.left() + 33.0, middle - galley.size().y / 2.0), galley, ink);
+    ui.painter().text(Pos2::new(button.right() - 17.0, middle), Align2::CENTER_CENTER, icon::DOWN, icons(12.0), ink);
+    finish(ui, &resp, WidgetType::Button, &format!("Connection: {label}"), "Change the connection and what is blocked", p, mem);
     if resp.clicked() {
         mem.panel = if panel_open { None } else { Some(Panel::Connection) };
+    }
+
+    // What the pointer is on, or what the browser is doing, at the far end.
+    let news = match view.tor_progress {
+        _ if focused => String::new(),
+        Some(done) => {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            format!("Connecting to Tor, {:.0}%", done * 100.0)
+        }
+        None => hint.unwrap_or_else(|| view.status.clone()),
+    };
+    let mut end = rect.right() - 18.0;
+    if !news.is_empty() {
+        let mut job = LayoutJob::simple_singleline(news, medium(13.0), p.ink_2);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - button.right()) * 0.55);
+        let galley = ui.fonts(|f| f.layout_job(job));
+        end -= galley.size().x;
+        ui.painter().galley(Pos2::new(end, rect.center().y - galley.size().y / 2.0), galley, p.ink_2);
+        end -= 16.0;
     }
 
     // The address, with the site's name darker than the rest so a lookalike is easier to spot.
@@ -455,15 +550,15 @@ fn address_bar(ui: &mut Ui, view: &ChromeView, colors: &FrameColors, p: &Palette
         let (start, end) = site_range(text);
         for (part, color) in [(&text[..start], p.ink_2), (&text[start..end], p.ink), (&text[end..], p.ink_2)] {
             if !part.is_empty() {
-                job.append(part, 0.0, TextFormat::simple(regular(15.0), color));
+                job.append(part, 0.0, TextFormat::simple(medium(15.0), color));
             }
         }
         if text.is_empty() {
-            job.append("", 0.0, TextFormat::simple(regular(15.0), p.ink));
+            job.append("", 0.0, TextFormat::simple(medium(15.0), p.ink));
         }
         ui.fonts(|f| f.layout_job(job))
     };
-    let area = Rect::from_min_max(Pos2::new(button.right() + 10.0, rect.top()), rect.max - Vec2::new(10.0, 0.0));
+    let area = Rect::from_min_max(Pos2::new(button.right() + 12.0, rect.top()), Pos2::new(end, rect.bottom()));
     let edit = egui::TextEdit::singleline(&mut mem.address)
         .id(edit_id)
         .frame(false)
@@ -471,7 +566,7 @@ fn address_bar(ui: &mut Ui, view: &ChromeView, colors: &FrameColors, p: &Palette
         .desired_width(area.width())
         .vertical_align(Align::Center)
         .min_size(area.size())
-        .hint_text(RichText::new("Search or enter an address").font(regular(15.0)).color(p.ink_2))
+        .hint_text(RichText::new("Search or enter an address").font(medium(15.0)).color(p.ink_2))
         .layouter(&mut layouter);
     let resp = ui.put(area, edit);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, "Address and search"));
@@ -508,71 +603,52 @@ fn site_range(text: &str) -> (usize, usize) {
     (start, end)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn message_bar(
-    ctx: &egui::Context,
-    id: &str,
-    text: &str,
-    choices: &[(&str, &str)],
-    ground: Color32,
-    accent: Color32,
-    p: &Palette,
-    out: &mut Vec<String>,
-) {
-    let frame = Frame::none().fill(ground).inner_margin(Margin::symmetric(16.0, 9.0));
-    let show = |ui: &mut Ui| {
+/// A coloured tile above the page, with its choices as buttons.
+fn message(ctx: &egui::Context, id: &str, text: &str, choices: &[(&str, &str)], fill: Color32, out: &mut Vec<String>) {
+    let frame = Frame::none()
+        .fill(fill)
+        .rounding(26.0)
+        .outer_margin(Margin { left: SIDE, right: SIDE, top: 0.0, bottom: 12.0 })
+        .inner_margin(Margin { left: 24.0, right: 10.0, top: 9.0, bottom: 9.0 });
+    egui::TopBottomPanel::top(id.to_string()).frame(frame).show_separator_line(false).show(ctx, |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 18.0;
-            for (label, command) in choices.iter().rev() {
-                let button = egui::Button::new(RichText::new(*label).font(semibold(14.5)).color(accent)).frame(false);
-                if ui.add(button).clicked() {
+            for (i, (label, command)) in choices.iter().enumerate().rev() {
+                // The first choice stands out; the rest are plain.
+                let (back, ink) = if i == 0 { (BLACK, Color32::WHITE) } else { (Color32::from_white_alpha(120), BLACK) };
+                let galley = ui.painter().layout_no_wrap(label.to_string(), semibold(14.0), ink);
+                let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(32.0, 17.0), Sense::click());
+                let back = if resp.hovered() { back.gamma_multiply(0.85) } else { back };
+                ui.painter().rect_filled(rect, rect.height() / 2.0, back);
+                ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
+                focus_ring(ui, &resp, rect.expand(3.0), &LIGHT);
+                resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, *label));
+                if resp.clicked() {
                     out.push(command.to_string());
                 }
             }
             ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
-                ui.label(RichText::new(text).font(regular(14.5)).color(p.ink));
-            });
-        });
-    };
-    egui::TopBottomPanel::top(id.to_string()).frame(frame).show_separator_line(false).show(ctx, show);
-}
-
-fn status_bar(ctx: &egui::Context, view: &ChromeView, p: &Palette, hint: Option<String>) {
-    let frame = Frame::none().fill(p.page).inner_margin(Margin::symmetric(12.0, 0.0));
-    egui::TopBottomPanel::bottom("status").frame(frame).exact_height(26.0).show_separator_line(false).show(ctx, |ui| {
-        let top = ui.max_rect().expand2(Vec2::new(12.0, 0.0));
-        ui.painter().hline(top.x_range(), top.top(), Stroke::new(1.0_f32, p.line));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let right = match view.tor_progress {
-                Some(done) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
-                    format!("Connecting to Tor, {:.0}%", done * 100.0)
-                }
-                None => format!("{} in library", count(view.saved, "page", "pages")),
-            };
-            ui.label(RichText::new(right).font(regular(12.5)).color(p.ink_2));
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let left = hint.unwrap_or_else(|| view.status.clone());
-                ui.add(egui::Label::new(RichText::new(left).font(regular(12.5)).color(p.ink_2)).truncate());
+                ui.label(RichText::new(text).font(medium(14.5)).color(BLACK));
             });
         });
     });
 }
 
-/// A panel on one side of the page, scrolling when the window is short.
+/// A tile on one side of the page, scrolling when the window is short.
 fn side_panel(ctx: &egui::Context, right: bool, width: f32, p: &Palette, content: impl FnOnce(&mut Ui)) {
-    let frame = Frame::none().fill(p.page).inner_margin(Margin::symmetric(20.0, 0.0));
+    // The page keeps its own space to the panel.
+    let (before, after) = if right { (0.0, SIDE) } else { (SIDE, 0.0) };
+    let around = Frame::none().fill(p.page).inner_margin(Margin { left: before, right: after, top: 2.0, bottom: SIDE });
+    let tile = Frame::none().fill(p.tile).rounding(26.0).inner_margin(Margin::symmetric(16.0, 10.0));
     let panel = if right { egui::SidePanel::right("right-panel") } else { egui::SidePanel::left("left-panel") };
-    let shown = panel.frame(frame).exact_width(width).resizable(false).show_separator_line(false).show(ctx, |ui| {
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.add_space(18.0);
-            content(ui);
-            ui.add_space(18.0);
+    panel.frame(around).exact_width(width).resizable(false).show_separator_line(false).show(ctx, |ui| {
+        tile.show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.add_space(12.0);
+                content(ui);
+                ui.add_space(12.0);
+            });
         });
     });
-    let edge = shown.response.rect;
-    let x = if right { edge.left() + 0.5 } else { edge.right() - 0.5 };
-    ctx.layer_painter(egui::LayerId::background()).vline(x, edge.y_range(), Stroke::new(1.0_f32, p.line));
 }
 
 fn page_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
@@ -631,23 +707,20 @@ fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<
 
 /// Grouped rows that each send a command and close the panel.
 fn links(ctx: &egui::Context, groups: &[(&str, &[(&str, &str)])], p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
-    side_panel(ctx, true, 280.0, p, |ui| {
+    side_panel(ctx, true, 300.0, p, |ui| {
         for (i, (title, rows)) in groups.iter().enumerate() {
             if i > 0 {
                 ui.add_space(16.0);
             }
-            ui.label(RichText::new(*title).font(semibold(16.0)).color(p.ink));
-            ui.add_space(2.0);
+            heading(ui, title, p);
             for (label, command) in *rows {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
-                let row = rect.expand2(Vec2::new(8.0, 0.0));
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
                 if resp.hovered() {
-                    ui.painter().rect_filled(row, 5.0, p.ground);
+                    ui.painter().rect_filled(rect, 17.0, p.ground);
                 }
-                if resp.has_focus() {
-                    ui.painter().rect_stroke(row.shrink(1.0), 5.0, Stroke::new(2.0_f32, p.lamp));
-                }
-                ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, *label, regular(14.5), p.ink);
+                focus_ring(ui, &resp, rect, p);
+                let at = rect.left_center() + Vec2::new(12.0, 0.0);
+                ui.painter().text(at, Align2::LEFT_CENTER, *label, medium(14.5), p.ink);
                 resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, *label));
                 if resp.clicked() {
                     out.push(command.to_string());
@@ -659,7 +732,7 @@ fn links(ctx: &egui::Context, groups: &[(&str, &[(&str, &str)])], p: &Palette, m
 }
 
 fn connection_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, out: &mut Vec<String>) {
-    side_panel(ctx, false, 330.0, p, |ui| {
+    side_panel(ctx, false, 348.0, p, |ui| {
             heading(ui, "Connection", p);
             let route = match view.route() {
                 Route::Direct => "direct",
@@ -708,8 +781,11 @@ fn connection_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, out: &m
 }
 
 fn heading(ui: &mut Ui, text: &str, p: &Palette) {
-    ui.label(RichText::new(text).font(semibold(16.0)).color(p.ink));
-    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(RichText::new(text).font(semibold(17.0)).color(p.ink));
+    });
+    ui.add_space(6.0);
 }
 
 #[derive(PartialEq)]
@@ -721,113 +797,62 @@ enum Kind {
 /// A choice with its effect written under it. The whole row can be clicked.
 fn option(ui: &mut Ui, kind: Kind, on: bool, name: &str, effect: &str, p: &Palette) -> bool {
     let width = ui.available_width();
-    let left = 28.0;
+    let left = 44.0;
     let title = ui.painter().layout_no_wrap(name.to_string(), semibold(14.5), p.ink);
     let detail = (!effect.is_empty())
-        .then(|| ui.painter().layout(effect.to_string(), regular(13.5), p.ink_2, width - left));
-    let height = title.size().y + detail.as_ref().map_or(0.0, |d| d.size().y + 2.0) + 14.0;
+        .then(|| ui.painter().layout(effect.to_string(), medium(13.0), p.ink_2, width - left - 14.0));
+    let height = title.size().y + detail.as_ref().map_or(0.0, |d| d.size().y + 2.0) + 18.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    ui.add_space(2.0);
     let painter = ui.painter();
-    let c = Pos2::new(rect.left() + 9.0, rect.top() + 7.0 + title.size().y / 2.0);
-    let edge = Stroke::new(1.5_f32, if on || resp.hovered() { p.lamp } else { p.line_strong });
-    if kind == Kind::Radio {
-        painter.circle(c, 7.5, p.field, edge);
-        if on {
-            painter.circle_filled(c, 4.0, p.lamp);
-        }
-    } else {
-        let square = Rect::from_center_size(c, Vec2::splat(15.0));
-        painter.rect(square, 3.0, if on { p.lamp } else { p.field }, edge);
-        if on {
-            let tick = vec![c + Vec2::new(-3.5, 0.2), c + Vec2::new(-1.0, 2.8), c + Vec2::new(3.8, -2.8)];
-            painter.add(Shape::line(tick, Stroke::new(1.8_f32, p.page)));
-        }
+    if (on && kind == Kind::Radio) || resp.hovered() {
+        painter.rect_filled(rect, 18.0, p.ground);
     }
-    let at = rect.min + Vec2::new(left, 7.0);
+    let c = Pos2::new(rect.left() + 23.0, rect.top() + 9.0 + title.size().y / 2.0);
+    if on {
+        let round = if kind == Kind::Radio { 10.0 } else { 6.0 };
+        painter.rect_filled(Rect::from_center_size(c, Vec2::splat(20.0)), round, VIOLET);
+        painter.text(c, Align2::CENTER_CENTER, icon::CHECK, icons(13.0), Color32::WHITE);
+    } else {
+        let round = if kind == Kind::Radio { 9.5 } else { 6.0 };
+        painter.rect_stroke(Rect::from_center_size(c, Vec2::splat(19.0)), round, Stroke::new(1.5_f32, p.line_strong));
+    }
+    let at = rect.min + Vec2::new(left, 9.0);
     let below = title.size().y + 2.0;
     painter.galley(at, title, p.ink);
     if let Some(detail) = detail {
         painter.galley(at + Vec2::new(0.0, below), detail, p.ink_2);
     }
-    painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0_f32, p.line));
-    if resp.has_focus() {
-        painter.rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0_f32, p.lamp));
-    }
+    focus_ring(ui, &resp, rect, p);
     let role = if kind == Kind::Radio { WidgetType::RadioButton } else { WidgetType::Checkbox };
     resp.widget_info(|| WidgetInfo::selected(role, true, on, format!("{name}. {effect}")));
     resp.clicked() && !(kind == Kind::Radio && on)
 }
 
-fn text_button(ui: &mut Ui, label: &str, hint: &str, active: bool, colors: &FrameColors, mem: &mut Memory) -> bool {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), regular(14.0), FRAME_INK);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 20.0, 30.0), Sense::click());
-    if resp.hovered() || active {
-        ui.painter().rect_filled(rect, 5.0, colors.hover);
+fn text_button(ui: &mut Ui, label: &str, hint: &str, active: bool, p: &Palette, mem: &mut Memory) -> bool {
+    let color = if active { p.tile } else { p.ink };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), medium(14.0), color);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 28.0, 40.0), Sense::click());
+    if active {
+        ui.painter().rect_filled(rect, 20.0, p.ink);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 20.0, p.tile);
     }
-    ui.painter().galley(Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size()).min, galley, FRAME_INK);
-    finish(ui, &resp, WidgetType::Button, label, hint, mem);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+    finish(ui, &resp, WidgetType::Button, label, hint, p, mem);
     resp.clicked()
 }
 
-fn icon_button(
-    ui: &mut Ui,
-    enabled: bool,
-    name: &str,
-    hint: &str,
-    colors: &FrameColors,
-    mem: &mut Memory,
-    icon: fn(&egui::Painter, Pos2, Stroke),
-) -> bool {
+fn icon_button(ui: &mut Ui, enabled: bool, glyph: &str, name: &str, hint: &str, p: &Palette, mem: &mut Memory) -> bool {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, 30.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), sense);
     if enabled && resp.hovered() {
-        ui.painter().rect_filled(rect, 5.0, colors.hover);
+        ui.painter().circle_filled(rect.center(), 18.0, p.tile);
     }
-    let color = if enabled { FRAME_INK } else { FRAME_INK.gamma_multiply(0.35) };
-    icon(ui.painter(), rect.center(), Stroke::new(1.6_f32, color));
-    finish(ui, &resp, WidgetType::Button, name, hint, mem);
+    let color = if enabled { p.ink } else { p.ink.gamma_multiply(0.35) };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icons(18.0), color);
+    finish(ui, &resp, WidgetType::Button, name, hint, p, mem);
     enabled && resp.clicked()
-}
-
-fn line(p: &egui::Painter, c: Pos2, s: Stroke, points: &[(f32, f32)]) {
-    p.add(Shape::line(points.iter().map(|(x, y)| c + Vec2::new(*x, *y)).collect(), s));
-}
-
-fn draw_back(p: &egui::Painter, c: Pos2, s: Stroke) {
-    line(p, c, s, &[(6.0, 0.0), (-6.0, 0.0)]);
-    line(p, c, s, &[(-1.0, -5.0), (-6.0, 0.0), (-1.0, 5.0)]);
-}
-
-fn draw_forward(p: &egui::Painter, c: Pos2, s: Stroke) {
-    line(p, c, s, &[(-6.0, 0.0), (6.0, 0.0)]);
-    line(p, c, s, &[(1.0, -5.0), (6.0, 0.0), (1.0, 5.0)]);
-}
-
-fn draw_reload(p: &egui::Painter, c: Pos2, s: Stroke) {
-    let r = 5.8;
-    let arc = (0..=28)
-        .map(|i| {
-            let a = -0.35 - (i as f32 / 28.0) * 5.1;
-            c + Vec2::new(r * a.cos(), r * a.sin())
-        })
-        .collect();
-    p.add(Shape::line(arc, s));
-    line(p, c, s, &[(6.2, -6.2), (5.6, -1.9), (1.4, -2.4)]);
-}
-
-fn draw_home(p: &egui::Painter, c: Pos2, s: Stroke) {
-    line(p, c, s, &[(-6.8, 0.2), (0.0, -6.0), (6.8, 0.2)]);
-    line(p, c, s, &[(-4.8, -1.4), (-4.8, 5.8), (4.8, 5.8), (4.8, -1.4)]);
-}
-
-fn draw_plus(p: &egui::Painter, c: Pos2, s: Stroke) {
-    line(p, c, s, &[(-5.5, 0.0), (5.5, 0.0)]);
-    line(p, c, s, &[(0.0, -5.5), (0.0, 5.5)]);
-}
-
-fn draw_cross(p: &egui::Painter, c: Pos2, s: Stroke) {
-    line(p, c, s, &[(-4.8, -4.8), (4.8, 4.8)]);
-    line(p, c, s, &[(4.8, -4.8), (-4.8, 4.8)]);
 }
 
 #[cfg(test)]

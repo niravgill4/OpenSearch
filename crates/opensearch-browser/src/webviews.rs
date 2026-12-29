@@ -192,8 +192,10 @@ impl WebViews {
         let port = container.port.number();
         let mut context = WebContext::new(Some(container.folder.clone()));
 
+        // Shown until the page has loaded, so it is the window's own colour.
+        let [r, g, b, a] = ctx.style().visuals.panel_fill.to_array();
         let mut builder = WebViewBuilder::with_web_context(&mut context)
-            .with_background_color((24, 24, 24, 255))
+            .with_background_color((r, g, b, a))
             .with_bounds(rect(bounds))
             .with_visible(false)
             .with_proxy_config(ProxyConfig::Socks5(ProxyEndpoint {
