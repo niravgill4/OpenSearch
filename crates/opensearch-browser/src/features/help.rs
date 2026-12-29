@@ -206,12 +206,18 @@ impl OpenSearchApp {
 
     /// Compares the websites open in other tabs, in a new tab.
     fn compare_tabs(&mut self) {
-        let open: Vec<u64> =
-            self.tabs.iter().filter(|t| t.is_website() && !t.loading).map(|t| t.id).take(MAX_SOURCES).collect();
+        let open: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|t| t.is_website() && !t.loading && (t.html.is_none() || t.article.is_some() || t.help.is_some()))
+            .map(|t| t.id)
+            .take(MAX_SOURCES)
+            .collect();
         if open.len() < 2 {
             self.status = "Open at least two websites in tabs, then compare them.".to_string();
             return;
         }
+        self.status.clear();
         self.new_tab(self.default_route(), COMPARE_PAGE);
         let id = self.tab().id;
         self.tab_mut().help = Some(Help::new(Kind::Compare, Vec::new(), Found::Working(String::new())));

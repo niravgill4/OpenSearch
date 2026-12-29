@@ -4871,12 +4871,14 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+ "wat",
  "webview2-com",
  "wgpu",
  "windows 0.58.0",
  "windows-sys 0.59.0",
  "wry",
  "zeroize",
+ "zip",
  "zstd",
 ]
 

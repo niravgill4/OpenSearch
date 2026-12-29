@@ -123,7 +123,7 @@ impl OpenSearchApp {
         };
         let mut policy = Policy::new(&start);
         policy.trust(SEARCH_SITE);
-        self.new_tab(self.default_route(), &start);
+        self.new_tab(self.tab().route, &start);
         self.assistant = Some(Assistant {
             task: task.to_string(),
             steps: Vec::new(),

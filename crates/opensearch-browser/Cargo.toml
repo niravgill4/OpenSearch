@@ -56,3 +56,7 @@ rfd = { version = "0.15", default-features = false }
 eframe = { workspace = true, features = ["x11"] }
 # WebViews on Linux are GTK widgets, whose events the window loop has to pass on.
 gtk = "0.18"
+
+[dev-dependencies]
+wat = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

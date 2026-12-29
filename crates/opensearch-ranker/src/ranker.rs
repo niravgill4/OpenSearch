@@ -257,40 +257,86 @@ fn doc_matches_phrase(index: &InvertedIndex, doc_id: u32, phrase: &[String]) -> 
     false
 }
 
+/// Characters shown before the first match, and in all.
+const LEAD: usize = 40;
+const SNIPPET: usize = 180;
+
+/// The part of the text round the first match, with every match in `<b>`.
 fn build_snippet(doc: &StoredDocument, terms: &[String]) -> String {
-    let preview = &doc.body_preview;
-    let lower = preview.to_lowercase();
-    let first_hit = terms
-        .iter()
-        .filter_map(|t| lower.find(t.as_str()))
-        .min()
-        .unwrap_or(0);
+    let text: Vec<char> = doc.body_preview.chars().collect();
+    // One character each, so that positions stay the same as in the text.
+    let lower: Vec<char> = text.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let terms: Vec<Vec<char>> = terms.iter().map(|t| t.chars().collect()).collect();
+    let starts_word = |at: usize| at == 0 || !lower[at - 1].is_alphanumeric();
+    // Terms follow one another without spaces in some languages.
+    let matched = |at: usize| {
+        let found = terms.iter().filter(|t| t.len() >= 2 || !lower[at].is_ascii());
+        let found = found.filter(|t| !t.is_empty() && lower[at..].starts_with(t) && (starts_word(at) || !lower[at].is_ascii()));
+        found.map(Vec::len).max()
+    };
 
-    let start = first_hit.saturating_sub(40);
-    let slice_start = preview
-        .char_indices()
-        .map(|(i, _)| i)
-        .find(|&i| i >= start)
-        .unwrap_or(0);
-    let mut snippet: String = preview[slice_start..].chars().take(180).collect();
+    let first = (0..text.len()).find(|&at| matched(at).is_some()).unwrap_or(0);
+    let earliest = first.saturating_sub(LEAD);
+    let start = (earliest..first)
+        .find(|&at| starts_word(at) && lower[at].is_alphanumeric())
+        .unwrap_or(first);
+    let mut end = (start + SNIPPET).min(text.len());
+    if end < text.len() && text[end].is_alphanumeric() && text[end - 1].is_alphanumeric() {
+        let whole_words = (start..end).rev().find(|&at| !text[at].is_alphanumeric());
+        end = whole_words.filter(|&at| at > first).unwrap_or(end);
+    }
 
-    for term in terms {
-        if term.len() >= 2 {
-            // Simple case-insensitive highlight pass
-            let mut out = String::with_capacity(snippet.len() + 16);
-            let s_lower = snippet.to_lowercase();
-            let mut cursor = 0;
-            while let Some(pos) = s_lower[cursor..].find(term.as_str()) {
-                let abs = cursor + pos;
-                out.push_str(&snippet[cursor..abs]);
-                out.push_str("<b>");
-                out.push_str(&snippet[abs..abs + term.len()]);
-                out.push_str("</b>");
-                cursor = abs + term.len();
+    let mut snippet = String::with_capacity(end - start + 32);
+    let mut at = start;
+    while at < end {
+        match matched(at) {
+            Some(length) => {
+                snippet.push_str("<b>");
+                snippet.extend(&text[at..at + length]);
+                snippet.push_str("</b>");
+                at += length;
             }
-            out.push_str(&snippet[cursor..]);
-            snippet = out;
+            None => {
+                snippet.push(text[at]);
+                at += 1;
+            }
         }
     }
     snippet
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snippet(text: &str, terms: &[&str]) -> String {
+        let mut index = InvertedIndex::new();
+        let id = index.add_document(opensearch_index::DocumentInput {
+            url: "https://a.example/".into(),
+            domain: "a.example".into(),
+            title: String::new(),
+            headings: String::new(),
+            anchor_text: String::new(),
+            body: text.into(),
+            filetype: "html".into(),
+            timestamp_unix: 0,
+        });
+        let terms: Vec<String> = terms.iter().map(|t| t.to_string()).collect();
+        let doc = index.live_docs().find(|d| d.doc_id == id).unwrap().clone();
+        build_snippet(&doc, &terms)
+    }
+
+    #[test]
+    fn snippets_begin_and_end_with_whole_words() {
+        let text = "Lighthouse visits, summer 1974: bring boots, the causeway floods and nobody waits. ".repeat(5);
+        let found = snippet(&text, &["causeway"]);
+        assert!(found.starts_with("visits, summer 1974: bring boots, the <b>causeway</b>"), "{found}");
+        assert!(text.contains(&format!(" {} ", found.replace("<b>", "").replace("</b>", "").trim())), "{found}");
+    }
+
+    #[test]
+    fn letters_that_change_length_in_lower_case_do_not_move_the_match() {
+        assert_eq!(snippet("İİİİ İstanbul harbour", &["harbour"]), "İİİİ İstanbul <b>harbour</b>");
+        assert_eq!(snippet("the <b> tag, bold", &["b", "bold"]), "the <b> tag, <b>bold</b>");
+    }
 }
