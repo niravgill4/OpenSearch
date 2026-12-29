@@ -270,7 +270,8 @@ def owners(stop, seen):
     while not stop.wait(1):
         for line in run("netstat", "-ano", "-p", "TCP").splitlines():
             part = line.split()
-            if len(part) == 5 and part[2].endswith(":443"):
+            # A connection that was just closed belongs to process 0.
+            if len(part) == 5 and part[2].endswith(":443") and part[4] != "0":
                 seen[int(part[1].rsplit(":", 1)[1])] = int(part[4])
 
 
