@@ -687,6 +687,16 @@ impl OpenSearchApp {
 
     /// Shows the current page in `area`. Called once per frame.
     pub(crate) fn show_page(&mut self, ctx: &egui::Context, frame: &eframe::Frame, area: egui::Rect) {
+        crate::reached("X first frame");
+        for e in ctx.input(|i| i.events.clone()) {
+            let what = match e {
+                egui::Event::Text(t) => format!("text {t}"),
+                egui::Event::Key { key, pressed: true, .. } => format!("key {key:?}"),
+                egui::Event::WindowFocused(f) => format!("window focus {f}"),
+                _ => continue,
+            };
+            crate::since_start(&format!("X event {what}, address {}", ctx.memory(|m| m.has_focus(egui::Id::new("address")))));
+        }
         if let Some(s) = &self.starting {
             let seen = s.seen.replace(Instant::now());
             if seen.elapsed() > Duration::from_millis(100) {
@@ -807,6 +817,7 @@ impl OpenSearchApp {
         self.webviews.keep_hidden();
         // The home page's search field is ready to type in, unless the user is in the address bar.
         if (home_drawn || arrived) && ctx.memory(|m| m.focused().is_none()) {
+            crate::since_start("X page takes the keyboard");
             if let Some(webview) = self.webviews.get(id, pane) {
                 let _ = webview.focus();
             }

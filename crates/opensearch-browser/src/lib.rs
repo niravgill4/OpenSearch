@@ -49,6 +49,12 @@ pub fn begin() {
     BEGAN.get_or_init(std::time::Instant::now);
 }
 
+pub(crate) fn since_start(what: &str) {
+    if let Some(b) = BEGAN.get() {
+        timing(what, *b);
+    }
+}
+
 /// Writes how long after the start something was reached, once for each `what`.
 pub(crate) fn reached(what: &'static str) {
     static REACHED: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
