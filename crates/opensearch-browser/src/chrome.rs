@@ -25,7 +25,7 @@ impl OpenSearchApp {
                 .map(|t| TabView {
                     id: t.id,
                     title: t.title().to_string(),
-                    tor: t.route == Route::Tor,
+                    route: shown_route(t.route),
                     loading: t.loading || t.search.as_ref().is_some_and(|s| s.waiting > 0),
                 })
                 .collect(),
@@ -44,6 +44,11 @@ impl OpenSearchApp {
             tor_for_new_tabs: self.settings.tor_for_new_tabs,
             saved: self.saved,
             error: tab.error.clone(),
+            alert: tab.alert.clone(),
+            prompt: None,
+            website: tab.is_website(),
+            bookmarked: false,
+            vpn: !self.settings.vpn_proxy.is_empty(),
             status: match tor {
                 Some(TorStatus::Error(e)) => format!("Tor could not connect: {e}"),
                 _ => self.status.clone(),
@@ -123,14 +128,22 @@ impl OpenSearchApp {
         search_page::render_home_html(&HomeView {
             saved: self.saved,
             words: &library.words("", SUGGESTED_WORDS),
-            route: match self.tab().route {
-                _ if self.is_offline() => search_page::Route::Offline,
-                Route::Tor => search_page::Route::Tor,
-                _ => search_page::Route::Direct,
+            route: if self.is_offline() {
+                search_page::Route::Offline
+            } else {
+                shown_route(self.tab().route)
             },
             vault: self.vault_state(),
             recent: &recent,
         })
+    }
+}
+
+fn shown_route(route: Route) -> search_page::Route {
+    match route {
+        Route::Direct => search_page::Route::Direct,
+        Route::Tor => search_page::Route::Tor,
+        Route::Vpn => search_page::Route::Vpn,
     }
 }
 

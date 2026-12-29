@@ -1,7 +1,10 @@
 // Shared by every internal page. Commands reach the browser only through osSend, which is
 // given to the browser's own pages and never to a website.
-//   data-send="command"         on a button or radio sends that command when used
-//   <form data-send="prefix:">  sends the prefix followed by the form's first input
+//   data-send="command"         on a button or radio sends that command when used; a select sends
+//                               command:value and a checkbox command:on or command:off
+//   <form data-send="prefix:">  sends the prefix followed by the form's first input,
+//                               trimmed unless the form also has data-exact
+//   <form data-send-all="prefix:">  sends the prefix followed by every named field as JSON
 //   data-nav                    on a link opens its address through the browser
 //   data-ask="question"         asks before sending
 document.addEventListener('click', (e) => {
@@ -21,14 +24,30 @@ document.addEventListener('click', (e) => {
   }
 });
 document.addEventListener('change', (e) => {
-  if (e.target.matches('input[type=radio][data-send]')) osSend(e.target.dataset.send);
+  const { target } = e;
+  if (target.matches('input[type=radio][data-send]')) osSend(target.dataset.send);
+  else if (target.matches('select[data-send]')) osSend(target.dataset.send + ':' + target.value);
+  else if (target.matches('input[type=checkbox][data-send]')) {
+    osSend(target.dataset.send + (target.checked ? ':on' : ':off'));
+  }
 });
 document.addEventListener('submit', (e) => {
+  if (e.target.dataset.sendAll) {
+    e.preventDefault();
+    const values = {};
+    for (const field of e.target.elements) {
+      if (!field.name || field.disabled) continue;
+      if (field.type === 'checkbox') values[field.name] = field.checked;
+      else if (field.type !== 'radio' || field.checked) values[field.name] = field.value;
+    }
+    osSend(e.target.dataset.sendAll + JSON.stringify(values));
+    return;
+  }
   const prefix = e.target.dataset.send;
   if (!prefix) return;
   e.preventDefault();
   const input = e.target.querySelector('input');
-  const value = input.type === 'password' ? input.value : input.value.trim();
+  const value = 'exact' in e.target.dataset ? input.value : input.value.trim();
   if (value) osSend(prefix + value);
   else input.focus();
 });

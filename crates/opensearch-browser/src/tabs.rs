@@ -50,6 +50,8 @@ pub struct Tab {
     pub loading: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
+    /// A warning about the page, such as a likely scam.
+    pub alert: Option<String>,
     pub search: Option<Search>,
     /// The site whose cookies and storage the tab uses.
     pub container: String,
@@ -77,6 +79,7 @@ impl Tab {
             loading: false,
             error: None,
             notice: None,
+            alert: None,
             search: None,
             container: String::new(),
             html: None,
@@ -147,6 +150,7 @@ impl Tab {
         self.loading = self.is_website();
         self.error = None;
         self.notice = None;
+        self.alert = None;
         self.html = None;
         if search_query(self.url()) != self.search.as_ref().map(|s| s.query.clone()) {
             self.search = None;
@@ -209,6 +213,7 @@ impl Tab {
             self.visit += 1;
             self.error = None;
             self.notice = None;
+            self.alert = None;
             self.settled = !self.loading;
             self.entered = Instant::now();
         }

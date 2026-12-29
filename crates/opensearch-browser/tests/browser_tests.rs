@@ -199,7 +199,8 @@ fn test_google_html_templates_and_snippet_normalization() {
 
     let vault_page = render_vault_html(false, false, true, 12, None);
     assert!(vault_page.contains("Create vault"));
-    assert!(vault_page.contains("vault_submit:"));
+    // A passphrase is sent as typed, spaces included, whether or not it is shown.
+    assert!(vault_page.contains(r#"data-send="vault_submit:" data-exact"#));
 
     let index_page = render_index_html(12, "https://example.com", "C:\\docs", None);
     assert!(index_page.contains("index_folder:"));
@@ -267,6 +268,6 @@ fn test_found_words_are_marked_without_breaking_the_markup() {
     let page = results("mark amp", &hit("A mark & more"), &[], "all", false);
     assert!(page.contains("A <mark>mark</mark> &amp; more"));
     // Letters whose lower case is longer than they are.
-    let page = results("stanbul", &hit("\u{130}\u{130}stanbul"), &[], "all", false);
-    assert!(page.contains("\u{130}\u{130}<mark>stanbul</mark>"));
+    let page = results("stanbul", &hit("\u{130}\u{130} stanbul"), &[], "all", false);
+    assert!(page.contains("\u{130}\u{130} <mark>stanbul</mark>"));
 }

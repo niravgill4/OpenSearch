@@ -1,9 +1,10 @@
 //! Shows the window without pages or a network, to work on how it looks:
-//! `cargo run -p opensearch-browser --example chrome -- [tor|offline|error|many] [dark]`
+//! `cargo run -p opensearch-browser --example chrome -- [tor|vpn|offline|error|alert|prompt|many] [dark]`
 //! Commands are printed instead of being carried out.
 
 use eframe::egui;
-use opensearch_browser::chrome_ui::{draw, install, ChromeView, TabView};
+use opensearch_browser::chrome_ui::{draw, install, ChromeView, Prompt, TabView};
+use opensearch_browser::search_page::Route;
 
 struct Demo(ChromeView);
 
@@ -19,14 +20,14 @@ impl eframe::App for Demo {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| args.iter().any(|a| a == name);
-    let tab = |id, title: &str, tor| TabView { id, title: title.into(), tor, loading: false };
+    let tab = |id, title: &str, route| TabView { id, title: title.into(), route, loading: false };
     let mut tabs = vec![
-        tab(1, "Tide table", false),
-        tab(2, "harbour-interviews.md", false),
-        tab(3, "New tab", true),
+        tab(1, "Tide table", if has("vpn") { Route::Vpn } else { Route::Direct }),
+        tab(2, "harbour-interviews.md", Route::Direct),
+        tab(3, "New tab", Route::Tor),
     ];
     if has("many") {
-        tabs.extend((4..24).map(|n| tab(n, "How to read a tide table: a guide", n % 5 == 0)));
+        tabs.extend((4..24).map(|n| tab(n, "How to read a tide table: a guide", if n % 5 == 0 { Route::Tor } else { Route::Direct })));
     }
     let view = ChromeView {
         active: if has("tor") { 2 } else { 0 },
@@ -42,6 +43,14 @@ fn main() -> eframe::Result<()> {
         tor_for_new_tabs: false,
         saved: 1204,
         error: has("error").then(|| "example.org did not answer. Check the address, or try again.".into()),
+        alert: has("alert").then(|| "This page asks for a card number on a site made 3 days ago.".into()),
+        prompt: has("prompt").then(|| Prompt {
+            text: "example.org wants to use your camera.".into(),
+            choices: vec![("Allow once".into(), "allow".into()), ("Don’t allow".into(), "deny".into())],
+        }),
+        website: !has("tor"),
+        bookmarked: false,
+        vpn: has("vpn"),
         status: String::new(),
     };
     let dark = has("dark");

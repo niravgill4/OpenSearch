@@ -35,6 +35,7 @@ pub type Job = Box<dyn FnOnce(&mut OpenSearchApp) + Send>;
 
 /// How long after a change the vault is written.
 const SAVE_AFTER: Duration = Duration::from_secs(45);
+const WELCOME: &str = "opensearch://welcome";
 const HISTORY_KEPT: usize = 20_000;
 
 /// Snaps a website's area to steps of 200 by 100 pixels, centred, so that sites do not learn the
@@ -146,7 +147,7 @@ impl OpenSearchApp {
             },
         );
         let (job_tx, job_rx) = mpsc::channel();
-        let first_page = if paths.onboarded.exists() { HOME } else { "opensearch://welcome" };
+        let first_page = if paths.onboarded.exists() { HOME } else { WELCOME };
 
         let mut app = Self {
             ctx: None,
@@ -801,20 +802,28 @@ impl OpenSearchApp {
         if mode == "offline" {
             return;
         }
-        let tor = mode == "tor";
-        self.settings.tor_for_new_tabs = tor;
-        self.save_settings();
-        if tor {
+        let route = match mode {
+            "tor" => Route::Tor,
+            "vpn" => Route::Vpn,
+            _ => Route::Direct,
+        };
+        if self.tab().url() == WELCOME {
+            // Setting up is about every tab, and elsewhere the choice is for this one.
+            self.settings.tor_for_new_tabs = route == Route::Tor;
+            self.save_settings();
+        }
+        if route == Route::Tor {
             self.wake_tor();
         }
         let tab = self.tab_mut();
-        let route = if tor { Route::Tor } else { Route::Direct };
         if tab.route != route {
             tab.route = route;
             // A website must not carry on over the old connection.
             if tab.is_website() {
                 tab.arrive();
                 self.arrived();
+            } else {
+                tab.needs_redraw = tab.url() != WELCOME;
             }
         }
     }
@@ -857,10 +866,10 @@ pub(crate) fn now() -> u64 {
 
 fn page_title(url: &str) -> &'static str {
     match url.strip_prefix("opensearch://").unwrap_or_default() {
-        "welcome" => "Welcome",
+        "welcome" => "Set up",
         "vault" => "Vault",
         "index" => "Library",
         "erased" => "Everything erased",
-        _ => "New tab",
+        _ => "Home",
     }
 }
