@@ -93,6 +93,24 @@ else { Write-Host "closed with $($app.ExitCode)" }
 Start-Sleep 3
 if (Test-Path $sessions) { $failures += 'website data was left behind after closing' } else { Pass 'website data is deleted when the browser closes' }
 Get-Content screenshots/errors-*.txt | Select-Object -First 60
+# A small sheet of every picture, in the log for readers who cannot download the pictures.
+$pictures = @(Get-ChildItem screenshots/*.png | Sort-Object Name)
+$rows = [math]::Ceiling($pictures.Count / 5)
+$sheet = New-Object System.Drawing.Bitmap 2000, ([int](300 * $rows))
+$g = [System.Drawing.Graphics]::FromImage($sheet); $g.InterpolationMode = 'HighQualityBicubic'
+for ($i = 0; $i -lt $pictures.Count; $i++) {
+  $p = [System.Drawing.Image]::FromFile($pictures[$i].FullName)
+  $g.DrawImage($p, 400 * ($i % 5), 300 * [math]::Floor($i / 5), 396, 297); $p.Dispose()
+}
+$g.Dispose()
+$jpeg = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+$quality = New-Object System.Drawing.Imaging.EncoderParameters 1
+$quality.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 60L
+$sheet.Save((Join-Path (Get-Location) 'screenshots/sheet.jpg'), $jpeg, $quality); $sheet.Dispose()
+$text = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path (Get-Location) 'screenshots/sheet.jpg')))
+Write-Host '::group::Pictures as text'
+for ($i = 0; $i -lt $text.Length; $i += 4000) { Write-Host "SHEET $($text.Substring($i, [math]::Min(4000, $text.Length - $i)))" }
+Write-Host '::endgroup::'
 if ($env:GITHUB_STEP_SUMMARY) {
   $lines = @('## What this build did on a new Windows computer', '', '| Check | Result |', '| --- | --- |')
   $lines += $passed | ForEach-Object { "| $_ | Passed |" }

@@ -172,7 +172,7 @@ impl OpenSearchApp {
                 unfinished.push(path.clone());
             }
         }
-        unfinished.extend(left_behind.into_iter().filter(|p| std::fs::remove_dir_all(p).is_err() && p.exists()));
+        unfinished.extend(left_behind);
         self.wipe_result = Some(unfinished);
         self.device_secret = load_or_create_device_secret(&self.paths.device_key).ok();
         self.open("opensearch://erased");

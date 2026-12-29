@@ -286,12 +286,26 @@ impl WebViews {
             let _ = pagelet.webview.clear_all_browsing_data();
         }
         self.panes.clear();
+        #[cfg(windows)]
+        crate::windows_connections::end_web_processes(std::time::Duration::from_secs(1));
         self.containers
             .drain()
             .map(|(_, container)| container.folder)
-            .filter(|folder| std::fs::remove_dir_all(folder).is_err() && folder.exists())
+            .filter(|folder| !delete_folder(folder))
             .collect()
     }
+}
+
+/// Deletes `folder`, trying again for a moment because Windows frees the files of a process a
+/// little after it ends. Returns whether it is gone.
+pub(crate) fn delete_folder(folder: &std::path::Path) -> bool {
+    for _ in 0..20 {
+        if std::fs::remove_dir_all(folder).is_ok() || !folder.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
 }
 
 /// Lets a hidden page use less memory.

@@ -35,7 +35,7 @@ use crate::features::{
 use crate::private_data::PrivateData;
 use crate::settings::Settings;
 use crate::tabs::{self, host_of, is_web_url, Route, Tab, Typed, HOME};
-use crate::webviews::{Answer, ContainerKey, NavigationRules, Pane, Port, Stop, WebEvent, WebViews};
+use crate::webviews::{delete_folder, Answer, ContainerKey, NavigationRules, Pane, Port, Stop, WebEvent, WebViews};
 
 /// Work to do on the window's thread when something slow has finished.
 pub type Job = Box<dyn FnOnce(&mut OpenSearchApp) + Send>;
@@ -1006,7 +1006,7 @@ impl Drop for OpenSearchApp {
         }
         self.save_vault_now();
         self.forget_session();
-        let _ = std::fs::remove_dir_all(&self.session_folder);
+        delete_folder(&self.session_folder);
     }
 }
 
