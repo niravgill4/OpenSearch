@@ -887,11 +887,12 @@ fn progress(ui: &Ui, bar: Rect, tab: &TabView, p: &Palette) {
     ui.painter().rect_filled(filled, 1.5, p.violet.gamma_multiply(shown));
 }
 
-/// The start page's tiles, where `base.css` puts them, until the page itself is there.
-pub fn start_page(ctx: &egui::Context, area: Rect) {
+/// The start page's tiles, where `base.css` puts them, until the page itself is there. Gives where
+/// the search field is.
+pub fn start_page(ctx: &egui::Context, area: Rect) -> Rect {
     // Narrower pages arrange their tiles in another way.
     if area.width() < 810.0 {
-        return;
+        return Rect::NOTHING;
     }
     const GAP: f32 = 14.0;
     const PHOTO: Color32 = Color32::from_rgb(0x3d, 0x3f, 0x4a);
@@ -933,6 +934,7 @@ pub fn start_page(ctx: &egui::Context, area: Rect) {
     let above = if quick > 0.0 { (inside.height() - heading - field - quick) / 2.0 } else { inside.height() - heading - field };
     let field = Rect::from_min_size(inside.min + Vec2::new(0.0, heading + above), Vec2::new(inside.width(), field));
     painter.rect_filled(field, field.height() / 2.0, p.ground);
+    field
 }
 
 /// Fills the place of a website that has not answered yet.

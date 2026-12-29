@@ -310,9 +310,6 @@ impl OpenSearchApp {
 
     /// Begins what the first page needs, before the window is shown.
     pub(crate) fn start_engine(&mut self) {
-        if std::env::var_os("OPENSEARCH_OLD_START").is_some() {
-            return;
-        }
         #[cfg(windows)]
         let engine = {
             let key = own_container(self.tab().route, self.tab().id);
@@ -688,8 +685,12 @@ impl OpenSearchApp {
             }
             crate::reached("window shown");
             // Everything else in the window can be used meanwhile.
-            if !on_web && self.starting.as_ref().is_some_and(Starting::is_waiting) {
-                self.draw_likeness(ctx, area);
+            if self.starting.as_ref().is_some_and(Starting::is_waiting) {
+                if on_web {
+                    self.draw_opening(ctx, area);
+                } else {
+                    self.draw_likeness(ctx, area);
+                }
                 return;
             }
             crate::reached("engine started");
@@ -752,9 +753,7 @@ impl OpenSearchApp {
         let waiting = on_web && self.tab().loading && self.tab().asked.elapsed() < LONGEST_WAIT;
         if waiting && self.webviews.is_blank(id, pane) {
             self.webviews.hide_all();
-            let tab = self.tab();
-            let host = host_of(tab.url()).unwrap_or_default();
-            crate::chrome_ui::opening(ctx, area, &host, tab.route == Route::Tor, tab.asked.elapsed().as_secs_f32());
+            self.draw_opening(ctx, area);
         } else {
             self.webviews.show_only(id, pane, bounds);
         }
@@ -779,8 +778,19 @@ impl OpenSearchApp {
     /// Draws what the first page will look like in its place.
     fn draw_likeness(&self, ctx: &egui::Context, area: egui::Rect) {
         if self.starting.is_some() && self.tab().url() == HOME {
-            crate::chrome_ui::start_page(ctx, area);
+            // Its search field can't be typed in yet, and the address bar does the same.
+            let field = crate::chrome_ui::start_page(ctx, area);
+            if ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|at| field.contains(at))) {
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new("address")));
+            }
         }
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    fn draw_opening(&self, ctx: &egui::Context, area: egui::Rect) {
+        let tab = self.tab();
+        let host = host_of(tab.url()).unwrap_or_default();
+        crate::chrome_ui::opening(ctx, area, &host, tab.route == Route::Tor, tab.asked.elapsed().as_secs_f32());
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 
