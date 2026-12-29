@@ -304,13 +304,12 @@ impl OpenSearchApp {
         };
         let route = app.default_route();
         app.add_first_tab(route, first_page);
-        app.start_engine();
         crate::reached("browser made");
         app
     }
 
-    /// Begins what the first page needs, before there is a window to show it in.
-    fn start_engine(&mut self) {
+    /// Begins what the first page needs, before the window is shown.
+    pub(crate) fn start_engine(&mut self) {
         if std::env::var_os("OPENSEARCH_OLD_START").is_some() {
             return;
         }

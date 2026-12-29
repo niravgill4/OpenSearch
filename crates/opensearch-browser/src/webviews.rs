@@ -263,7 +263,7 @@ impl WebViews {
     #[cfg(windows)]
     pub fn start_engine(&self, key: &ContainerKey) -> Option<crate::engine_windows::Engine> {
         let container = self.containers.get(key)?;
-        Some(crate::engine_windows::Engine::start(container.folder.clone(), browser_args(container.port.number())))
+        crate::engine_windows::Engine::start(&container.folder, browser_args(container.port.number())).ok()
     }
 
     pub fn has_spare(&self, level: SecurityLevel) -> bool {

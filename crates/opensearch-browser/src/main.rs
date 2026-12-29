@@ -26,13 +26,11 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    // Made before the window, so that what is slow to start does so while the window is made.
-    let app = if std::env::var_os("OPENSEARCH_OLD_START").is_none() { Some(OpenSearchApp::new()) } else { None };
     let ended = eframe::run_native(
         "OpenSearch",
         native_options,
         Box::new(|window| {
-            let app = app.unwrap_or_else(OpenSearchApp::new);
+            let mut app = OpenSearchApp::new();
             app.dress(&window.egui_ctx);
             Ok(Box::new(app))
         }),

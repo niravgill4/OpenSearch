@@ -109,15 +109,20 @@ function Outside {
 }
 
 # How long starting takes, before and after. For an experiment.
-foreach ($old in '1', $null, '1', $null, '1', $null) {
+$run = 0
+foreach ($old in $null, $null, '1', $null, $null, '1', $null, $null, $null, '1', $null, $null, $null, $null, $null) {
   $env:OPENSEARCH_OLD_START = $old
-  $log = "screenshots/errors-start$($script:n++)$old.txt"
+  $log = "screenshots/errors-start$((++$run))-$old.txt"
   $a = Start-Process $Browser -PassThru -RedirectStandardError $log
   $look = [System.Diagnostics.Stopwatch]::StartNew(); $k = 0
-  while ($look.Elapsed.TotalSeconds -lt 14) { if ($script:n -ge 3 -and $k -lt 5) { Shot "start-$old-$([int]$look.ElapsedMilliseconds)"; $k++ }; Start-Sleep -Milliseconds 400 }
-  Write-Host "old=$old"; Get-Content $log | Select-Object -First 30 | Write-Host
+  while ($look.Elapsed.TotalSeconds -lt 30 -and -not (Select-String -Quiet 'first page' $log)) {
+    if ($run -le 1 -and $k -lt 7) { Shot "start-$old-$([int]$look.ElapsedMilliseconds)"; $k++ }
+    Start-Sleep -Milliseconds 300
+  }
+  Write-Host "old=$old, $([int]$look.ElapsedMilliseconds) ms"; Get-Content $log | Select-Object -First 30 | Write-Host
+  Start-Sleep 3
   $a.Refresh(); $a.CloseMainWindow() | Out-Null; if (-not $a.WaitForExit(20000)) { Write-Host 'did not close'; $a.Kill() }
-  Start-Sleep 2
+  Start-Sleep 1
 }
 $env:OPENSEARCH_OLD_START = $null
 Start-Browser; Shot 'home'; Start-Sleep 10; Shot 'home-later'

@@ -231,7 +231,8 @@ fn local_file_html(path: &str) -> String {
 
 impl OpenSearchApp {
     /// Gives the window its fonts and colours. Call before its first frame.
-    pub fn dress(&self, ctx: &egui::Context) {
+    pub fn dress(&mut self, ctx: &egui::Context) {
+        self.start_engine();
         chrome_ui::install(ctx);
         crate::reached("window made");
     }
