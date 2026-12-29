@@ -14,6 +14,8 @@ pub enum NetError {
     #[error("invalid URL: {0}")]
     InvalidUrl(#[from] url::ParseError),
 
+    #[error("download failed: {0}")]
+    Download(&'static str),
     #[error("mixnet / oblivious routing error: {0}")]
     Mixnet(String),
 }

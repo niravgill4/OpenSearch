@@ -42,12 +42,16 @@ webview2-com = "0.33"
 windows = { version = "0.58", features = [
   "Foundation",
   "Security_Credentials_UI",
+  "Win32_Media_Audio",
+  "Win32_Media_Speech",
   "Win32_NetworkManagement_IpHelper",
   "Win32_Networking_WinSock",
+  "Win32_System_Com",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Threading",
   "Win32_System_WinRT",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
 rfd = { version = "0.15", default-features = false }

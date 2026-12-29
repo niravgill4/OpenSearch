@@ -12,7 +12,7 @@ use opensearch_docs::zim::Zim;
 use opensearch_index::DocumentInput;
 use opensearch_net::{FingerprintShield, IsolationPartition};
 
-use super::clean_path;
+use super::{clean_path, Form};
 use crate::app::{now, Job, OpenSearchApp};
 use crate::pages::offline::{self, ArchiveView};
 use crate::search_page::count;
@@ -37,7 +37,10 @@ impl OpenSearchApp {
                     self.open("opensearch://offline");
                 }
             }
-            "trip" => self.pack_for_trip(value),
+            "trip" => {
+                let form = Form::read(value);
+                self.pack_for_trip(form.text("topic"), form.text("map"));
+            }
             "archive_add" => {
                 let file = clean_path(value);
                 match Zim::open(&file).and_then(|mut zim| zim.metadata()) {
@@ -107,6 +110,7 @@ impl OpenSearchApp {
                     .collect();
                 offline::offline(
                     &self.private.offline_sites,
+                    &self.private.maps,
                     &archives,
                     self.last_website().as_deref().unwrap_or_default(),
                     self.vault.is_some(),
@@ -202,8 +206,11 @@ impl OpenSearchApp {
     }
 
     /// Searches the web and saves the pages it finds.
-    fn pack_for_trip(&mut self, topic: &str) {
-        let (tab, topic) = (self.tab().id, topic.trim().to_string());
+    fn pack_for_trip(&mut self, topic: &str, map: &str) {
+        let (tab, topic, map) = (self.tab().id, topic.trim().to_string(), map.to_string());
+        if topic.is_empty() {
+            return self.tell(tab, "Say where you are going, or what about.");
+        }
         let client = match self.client(self.tab().route, &format!("trip-{tab}")) {
             Ok(client) => client,
             Err(e) => return self.tell(tab, e),
@@ -234,7 +241,10 @@ impl OpenSearchApp {
                 report(Box::new(move |app: &mut OpenSearchApp| app.tell(tab, words)));
             }
             Box::new(move |app: &mut OpenSearchApp| {
-                app.site_saved(tab, epoch, trip, "No pages could be saved. The search site may have refused, which often passes in a few minutes.")
+                app.site_saved(tab, epoch, trip, "No pages could be saved. The search site may have refused, which often passes in a few minutes.");
+                if epoch == app.vault_epoch && !map.is_empty() {
+                    app.map_for_trip(tab, &topic, &map);
+                }
             }) as Job
         });
     }

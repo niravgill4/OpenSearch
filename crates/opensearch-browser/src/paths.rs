@@ -38,6 +38,11 @@ impl Paths {
         self.vault.with_file_name("opensearch.recovery")
     }
 
+    /// Encrypted maps, whose names and keys are in the vault.
+    pub fn maps(&self) -> PathBuf {
+        self.settings.with_file_name("maps")
+    }
+
     pub fn addons(&self) -> PathBuf {
         self.settings.with_file_name("addons")
     }

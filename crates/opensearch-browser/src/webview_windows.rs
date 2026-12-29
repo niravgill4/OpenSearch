@@ -51,6 +51,7 @@ fn shortcut(key: u32, control: bool, alt: bool, shift: bool) -> Option<&'static 
         ('R', true, false) => "reload",
         ('L', true, false) => "edit_address",
         ('D', true, false) => "bookmark",
+        ('S', true, false) if shift => "voice",
         _ if key == F5 && !alt => "reload",
         _ if key == TAB && control => if shift { "previous_tab" } else { "next_tab" },
         _ if key == LEFT && alt && !control => "back",

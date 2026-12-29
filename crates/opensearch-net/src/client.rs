@@ -165,6 +165,40 @@ impl ShieldedClient {
     }
 }
 
+impl ShieldedClient {
+    /// Reads `len` bytes of a large file, starting at `start`. Cookies are neither sent nor kept.
+    pub async fn fetch_range(&self, url: &str, start: u64, len: u64) -> Result<Vec<u8>, NetError> {
+        if self.blocker.should_block(url) {
+            return Err(NetError::BlockedByShield { url: url.to_string() });
+        }
+        let Some(last) = start.checked_add(len).and_then(|end| end.checked_sub(1)) else {
+            return Ok(Vec::new());
+        };
+        let mut response = self
+            .http
+            .get(url)
+            .header(reqwest::header::RANGE, format!("bytes={start}-{last}"))
+            // Compression would count different bytes.
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await?
+            .error_for_status()?;
+        // A server that ignores the range would send all of it.
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(NetError::Download("the server does not send parts of files"));
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            out.extend_from_slice(&chunk);
+            if out.len() as u64 > len {
+                return Err(NetError::Download("the server sent more than was asked for"));
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl PageFetcher for ShieldedClient {
     fn fetch<'a>(
         &'a self,

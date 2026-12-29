@@ -257,6 +257,7 @@ fn shortcuts(ctx: &egui::Context, view: &ChromeView, out: &mut Vec<String>) {
     };
     key(Modifiers::COMMAND, Key::T, "new_tab".into());
     key(Modifiers::COMMAND, Key::R, "reload".into());
+    key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S, "voice".into());
     key(Modifiers::ALT, Key::ArrowLeft, "back".into());
     key(Modifiers::ALT, Key::ArrowRight, "forward".into());
     if let Some(tab) = view.tabs.get(view.active) {
@@ -595,6 +596,7 @@ fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<
                 ("Saved for offline", "go:opensearch://offline"),
                 ("Ask your library", "go:opensearch://ask"),
                 ("Assistant", "go:opensearch://assistant"),
+                ("Spoken commands", "go:opensearch://voice"),
             ],
         ),
         (

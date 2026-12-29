@@ -177,7 +177,7 @@ fn every_page_of_the_browser_exists_and_its_buttons_do_something() {
     let names = [
         "memory", "bookmarks", "projects", "offline", "passwords", "aliases", "receipt", "leaks", "import",
         "personas", "nearby", "settings", "sync", "recovery", "travel", "downloads", "site?site=example.com",
-        "ask", "compare", "model", "assistant", "addons",
+        "ask", "compare", "model", "assistant", "addons", "voice",
     ];
     for name in names {
         app.open(&format!("opensearch://{name}"));
@@ -200,12 +200,14 @@ const FEATURES: &str = concat!(
     include_str!("features/bring.rs"),
     include_str!("features/checks.rs"),
     include_str!("features/devices.rs"),
+    include_str!("features/maps.rs"),
     include_str!("features/mod.rs"),
     include_str!("features/offline.rs"),
     include_str!("features/organise.rs"),
     include_str!("features/preferences.rs"),
     include_str!("features/proof.rs"),
     include_str!("features/reading.rs"),
+    include_str!("features/voice.rs"),
 );
 
 /// Commands `app.rs` handles itself.
@@ -213,6 +215,23 @@ const KNOWN: [&str; 15] = [
     "go", "open_vault", "back", "home", "remember_pages", "tor_default", "strict_sites", "set_sec", "letterbox",
     "device_first", "web_search", "open_index", "vault_wipe", "search", "nav",
 ];
+
+#[test]
+fn spoken_commands_are_done() {
+    let home = Home::new("voice");
+    let mut app = home.start();
+    let tabs = app.tabs.len();
+    app.heard("Open a new tab, please.");
+    assert_eq!(app.tabs.len(), tabs + 1);
+    app.heard("open example dot com");
+    assert_eq!(app.tab().url(), "https://example.com/");
+    app.heard("go back");
+    assert!(!app.tab().is_website());
+    app.heard("the tide is high");
+    assert!(app.status.contains("not a command"));
+    app.heard("close tab");
+    assert_eq!(app.tabs.len(), tabs);
+}
 
 #[test]
 fn a_bookmark_a_project_and_a_rule_for_a_website_are_kept() {

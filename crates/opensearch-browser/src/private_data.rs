@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use opensearch_ai::Embedder;
+use opensearch_docs::maps::{Area, MapKey};
 use opensearch_docs::offline::OfflineSite;
 use opensearch_docs::packs::PackKey;
 use opensearch_docs::reader::Highlight;
@@ -60,9 +61,22 @@ pub struct PrivateData {
     pub offline_sites: Vec<OfflineSite>,
     /// Wikipedia and other ZIM files on this computer.
     pub archives: Vec<PathBuf>,
+    pub maps: Vec<SavedMap>,
     /// Signs the topic packs this user makes.
     pub pack_key: Option<PackKey>,
     pub syncing: Syncing,
+}
+
+/// A map of one area, in an encrypted file of its own.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedMap {
+    pub name: String,
+    pub area: Area,
+    pub saved_at: u64,
+    pub bytes: u64,
+    /// The file's name, which says nothing about the place.
+    pub file: String,
+    pub key: MapKey,
 }
 
 /// What making email aliases needs.
@@ -120,6 +134,7 @@ impl PrivateData {
         self.highlights.extend(newer.highlights);
         self.offline_sites.extend(newer.offline_sites);
         self.archives.extend(newer.archives);
+        self.maps.extend(newer.maps);
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {

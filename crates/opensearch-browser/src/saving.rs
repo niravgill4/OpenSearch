@@ -65,6 +65,7 @@ impl OpenSearchApp {
                 drop(current);
                 let newer = std::mem::replace(&mut self.private, private);
                 self.private.merge(newer);
+                self.delete_lost_maps();
                 self.filters.ads().read().unwrap().apply_settings(&self.private.ads);
                 self.vault = Some(Arc::new(Mutex::new(vault)));
                 if had_more {
@@ -149,6 +150,7 @@ impl OpenSearchApp {
             tab.help = None;
         }
         self.assistant = None;
+        self.open_map = None;
         self.redraw_own_pages();
     }
 
@@ -170,6 +172,11 @@ impl OpenSearchApp {
         for path in [&self.paths.device_key, &self.paths.vault, &with_new(&self.paths.vault), &self.paths.recovery()] {
             if destroy(path).is_err() {
                 unfinished.push(path.clone());
+            }
+        }
+        for file in std::fs::read_dir(self.paths.maps()).into_iter().flatten().flatten() {
+            if destroy(&file.path()).is_err() {
+                unfinished.push(file.path());
             }
         }
         unfinished.extend(left_behind);

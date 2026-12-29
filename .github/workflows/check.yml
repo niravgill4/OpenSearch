@@ -27,6 +27,19 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
       - run: cargo test --workspace --locked --no-fail-fast
+      - if: runner.os == 'Windows'
+        run: cargo test -p opensearch-browser --lib --locked -- --nocapture a_spoken_command
+
+  # Uses services on the internet that can be down, so it does not decide whether a build is good.
+  real-services:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+      - run: cargo test -p opensearch-browser --lib --locked -- --ignored --nocapture real_
 
   # Starts the real browser on Windows and uses it like a person would.
   try-it:

@@ -8,11 +8,13 @@ mod bring;
 mod checks;
 mod devices;
 mod help;
+mod maps;
 mod offline;
 mod organise;
 mod preferences;
 mod proof;
 mod reading;
+mod voice;
 
 use std::path::PathBuf;
 
@@ -41,6 +43,8 @@ impl OpenSearchApp {
             || self.help_command(name, value)
             || self.assistant_command(name, value)
             || self.addons_command(name, value)
+            || self.voice_command(name, value)
+            || self.maps_command(name, value)
             || self.choose_file(name, value)
     }
 
@@ -58,6 +62,8 @@ impl OpenSearchApp {
             .or_else(|| self.help_page(name))
             .or_else(|| self.assistant_page(name))
             .or_else(|| self.addons_page(name))
+            .or_else(|| self.voice_page(name))
+            .or_else(|| self.maps_page(name))
     }
 
     /// Shows the system's window for choosing a file, then runs `command:its location`.

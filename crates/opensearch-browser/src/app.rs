@@ -15,6 +15,7 @@ use eframe::egui;
 use opensearch_crawler::FetchedPage;
 use opensearch_ai::Embedder;
 use opensearch_assist::words::StaticEmbedder;
+use opensearch_docs::maps::KeptMap;
 use opensearch_guard::receipt::ReceiptLog;
 use opensearch_guard::report::signal_script;
 use opensearch_guard::rules::{Access, Permission, Setting, SitePermissions};
@@ -120,6 +121,10 @@ pub struct OpenSearchApp {
     pub(crate) addons: Vec<Arc<Installed>>,
     pub(crate) leaks: Vec<Check>,
     pub(crate) downloads: Vec<Download>,
+    /// Set to stop listening for a spoken command, while that goes on.
+    pub(crate) listening: Option<Arc<AtomicBool>>,
+    /// The map being looked at, by its file's name.
+    pub(crate) open_map: Option<(String, Arc<Mutex<KeptMap>>)>,
     changed_at: Option<Instant>,
     questions: Vec<Question>,
 
@@ -221,6 +226,8 @@ impl OpenSearchApp {
             addons,
             leaks: Vec::new(),
             downloads: Vec::new(),
+            listening: None,
+            open_map: None,
             changed_at: None,
             questions: Vec::new(),
             crawl_address: String::new(),
@@ -1036,6 +1043,7 @@ fn page_title(url: &str) -> &'static str {
         "offline" => "Saved for offline",
         "saved" => "Saved page",
         "archive" => "Archive",
+        "map" => "Map",
         "pack" => "Topic pack",
         "settings" => "Settings",
         "site" => "Website settings",
@@ -1051,6 +1059,7 @@ fn page_title(url: &str) -> &'static str {
         "model" => "Local model",
         "assistant" => "Assistant",
         "addons" => "Add-ons",
+        "voice" => "Spoken commands",
         "receipt" => "Privacy receipt",
         "versions" => "Earlier versions",
         "index" => "Library",

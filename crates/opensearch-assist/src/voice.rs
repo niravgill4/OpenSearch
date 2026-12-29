@@ -43,6 +43,63 @@ const BEFORE: &[&str] = &[
 ];
 const AFTER: &[&str] = &["please", "thanks", "thank you", "for me", "now"];
 
+/// Every phrase that is a whole command, for a recogniser that has to be told what to expect.
+pub const FIXED: &[&str] = &[
+    "back",
+    "go back",
+    "previous page",
+    "go to the previous page",
+    "forward",
+    "go forward",
+    "next page",
+    "go to the next page",
+    "new tab",
+    "open new tab",
+    "open a new tab",
+    "close tab",
+    "close the tab",
+    "close this tab",
+    "scroll",
+    "scroll down",
+    "page down",
+    "scroll up",
+    "page up",
+    "top",
+    "scroll to top",
+    "scroll to the top",
+    "go to the top",
+    "bottom",
+    "scroll to bottom",
+    "scroll to the bottom",
+    "go to the bottom",
+    "read",
+    "read this",
+    "read this page",
+    "read the page",
+    "read aloud",
+    "read this page aloud",
+    "read it to me",
+    "read this to me",
+    "read the page to me",
+    "stop",
+    "stop it",
+    "stop reading",
+    "cancel",
+    "be quiet",
+    "quiet",
+    "save",
+    "save this",
+    "save page",
+    "save this page",
+    "save the page",
+    "bookmark",
+    "bookmark this",
+    "bookmark this page",
+    "bookmark the page",
+    "add bookmark",
+    "add a bookmark",
+];
+
 fn fixed(phrase: &str) -> Option<Command> {
     Some(match phrase {
         "back" | "go back" | "previous page" | "go to the previous page" => Command::Back,
@@ -77,7 +134,7 @@ fn fixed(phrase: &str) -> Option<Command> {
 }
 
 /// Longer beginnings first.
-const SEARCH: &[&str] = &[
+pub const SEARCH: &[&str] = &[
     "search the web for",
     "search online for",
     "search for",
@@ -85,7 +142,7 @@ const SEARCH: &[&str] = &[
     "look up",
     "google",
 ];
-const OPEN: &[&str] = &["open up", "open", "go to", "visit", "take me to"];
+pub const OPEN: &[&str] = &["open up", "open", "go to", "visit", "take me to"];
 
 /// The command a sentence asks for, if it is one.
 pub fn parse(spoken: &str) -> Option<Command> {
