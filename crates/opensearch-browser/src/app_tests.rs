@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use sha2::Digest;
 
 use crate::app::OpenSearchApp;
 use crate::paths::Paths;
@@ -284,4 +285,42 @@ fn a_recovery_code_opens_the_vault_without_the_passphrase() {
     app.command(&format!("recovery_use:{}", serde_json::json!({"codes": format!("{}\n{}", codes[2], codes[0])})));
     until(&mut app, "the vault", |app| app.vault.is_some() && !app.vault_busy);
     assert!(app.vault.is_some(), "{}", app.status);
+}
+
+#[test]
+fn an_add_on_is_off_until_allowed_and_does_not_run_once_altered() {
+    let home = Home::new("addons");
+    let mut app = home.start();
+    let wasm = wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "run")))"#).unwrap();
+    let digest: String = sha2::Sha256::digest(&wasm).iter().map(|b| format!("{b:02x}")).collect();
+    let manifest = format!(
+        r#"{{"id":"plain-tides","name":"Plain tides","version":"1.0","permissions":["page_text"],"sites":["harbour.example"],"module":"a.wasm","sha256":"{digest}"}}"#
+    );
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in [("addon.json", manifest.as_bytes()), ("a.wasm", wasm.as_slice())] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, bytes).unwrap();
+    }
+    let file = app.paths.vault.with_file_name("tides.zip");
+    std::fs::write(&file, zip.finish().unwrap().into_inner()).unwrap();
+
+    app.open("opensearch://addons");
+    app.command(&format!("addon_add:{}", file.display()));
+    assert!(app.page_html().contains("Plain tides"), "{:?}", app.tab().notice);
+    assert!(app.settings.addons.is_empty());
+    let id = app.addons[0].id.clone();
+    app.command(&format!("addon_on:{id}:on"));
+    assert_eq!(app.settings.addons, [id.clone()]);
+
+    let kept = app.paths.addons().join(format!("{id}.zip"));
+    let mut bytes = std::fs::read(&kept).unwrap();
+    bytes.push(0);
+    std::fs::write(&kept, bytes).unwrap();
+    drop(app);
+    let mut app = home.start();
+    assert!(app.addons.is_empty());
+    std::fs::copy(&file, &kept).unwrap();
+    app.command(&format!("addon_add:{}", file.display()));
+    app.command(&format!("addon_remove:{id}"));
+    assert!(app.addons.is_empty() && app.settings.addons.is_empty() && !kept.exists());
 }

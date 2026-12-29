@@ -27,10 +27,6 @@ fn paragraphs(text: &str) -> String {
     text.split('\n').filter(|p| !p.trim().is_empty()).map(|p| format!("<p>{}</p>", escape_html(p))).collect()
 }
 
-fn mark(source: usize) -> String {
-    format!(" [{}]", source + 1)
-}
-
 fn table(table: &ComparisonTable) -> String {
     if table.rows.is_empty() {
         return "<p>These pages do not state anything that can be compared.</p>".to_string();
@@ -40,7 +36,7 @@ fn table(table: &ComparisonTable) -> String {
         .rows
         .iter()
         .map(|row| {
-            let cells: String = (0..table.sources.len())
+            let cells: String = (1..=table.sources.len())
                 .map(|at| match (row.found_in.contains(&at), row.unsupported.contains(&at)) {
                     (true, _) => "<td>Yes</td>",
                     (_, true) => "<td>Not found on the page</td>",
@@ -72,7 +68,7 @@ fn found(help: &Help) -> String {
         }
         Found::Quotes(quotes) => quotes
             .iter()
-            .map(|q| format!("<p>“{}”{}</p>", escape_html(&q.sentence), mark(q.source)))
+            .map(|q| format!("<p>“{}” [{}]</p>", escape_html(&q.sentence), q.source))
             .collect(),
         Found::Answer(answer) => {
             let doubtful = answer.sentences.iter().any(|s| s.support != Support::Supported);
@@ -80,9 +76,8 @@ fn found(help: &Help) -> String {
                 .sentences
                 .iter()
                 .map(|s| {
-                    let marks: String = s.citations.iter().map(|c| mark(*c)).collect();
                     let doubt = if s.support == Support::Supported { "" } else { " (not found in your pages)" };
-                    format!("<p>{}{marks}{doubt}</p>", escape_html(&s.text))
+                    format!("<p>{}{doubt}</p>", escape_html(&s.text))
                 })
                 .collect();
             let warning = if doubtful { "Parts of this answer are not in your pages. " } else { "" };
@@ -205,7 +200,7 @@ pub(crate) fn models(models: &Models, choices: &[ModelChoice], ram: Option<u64>,
         .iter()
         .map(|c| {
             format!(
-                "<tr><td>{}</td><td>{}</td><td>ollama pull {}</td></tr>",
+                "<li>{} Download it, {}, by typing this in a terminal: <code>ollama pull {}</code></li>",
                 escape_html(c.words),
                 size(c.download_bytes),
                 escape_html(c.name)
@@ -215,7 +210,7 @@ pub(crate) fn models(models: &Models, choices: &[ModelChoice], ram: Option<u64>,
     let suggested = if suggested.is_empty() {
         "<p>It is probably too little for a useful model.</p>".to_string()
     } else {
-        format!("<table><tr><th>Model</th><th>Download</th><th>Type this in a terminal</th></tr>{suggested}</table>")
+        format!("<ul>{suggested}</ul>")
     };
     let stop = if chosen.is_empty() { String::new() } else { format!(r#"<div class="actions">{}</div>"#, button("model_use:", "Stop using a model")) };
     page_shell(

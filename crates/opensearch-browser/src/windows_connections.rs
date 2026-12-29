@@ -1,7 +1,8 @@
-//! Finds the network connections of the processes that show websites.
+//! Looks after the processes that show websites: their network connections and their end.
 
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -11,11 +12,14 @@ use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+
+const WEB_PROCESS: &str = "msedgewebview2.exe";
 
 /// Remote addresses, other than this computer, that processes started by this one are
 /// connected to. `None` if Windows would not say.
 pub fn outside_connections() -> Option<Vec<String>> {
-    let ours = descendants(std::process::id())?;
+    let ours = web_processes()?;
     let mut outside = Vec::new();
     let v4 = table(AF_INET.0 as u32)?;
     let v6 = table(AF_INET6.0 as u32)?;
@@ -63,14 +67,46 @@ fn table(family: u32) -> Option<Vec<u64>> {
     None
 }
 
-fn descendants(root: u32) -> Option<HashSet<u32>> {
+/// Waits for the processes that showed websites to end, and ends those that do not. Until then
+/// they hold on to the files of the websites. Call it only when no page is open.
+pub fn end_web_processes(patience: Duration) {
+    let waiting = std::time::Instant::now();
+    loop {
+        let left = web_processes().unwrap_or_default();
+        if left.is_empty() {
+            return;
+        }
+        if waiting.elapsed() < patience {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        for id in left {
+            unsafe {
+                if let Ok(process) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, id) {
+                    let _ = TerminateProcess(process, 0);
+                    WaitForSingleObject(process, 1000);
+                    let _ = CloseHandle(process);
+                }
+            }
+        }
+        return;
+    }
+}
+
+/// The WebView2 processes this one started. Another persona's browser and its pages are not among
+/// them, though it may have been started from here.
+fn web_processes() -> Option<HashSet<u32>> {
+    let root = std::process::id();
     let mut parents = Vec::new();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
         let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
         while more {
-            parents.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+            if String::from_utf16_lossy(&entry.szExeFile[..length]).eq_ignore_ascii_case(WEB_PROCESS) {
+                parents.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            }
             more = Process32NextW(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);
