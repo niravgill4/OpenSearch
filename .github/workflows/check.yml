@@ -68,3 +68,15 @@ jobs:
         with:
           name: screenshots
           path: screenshots
+
+  # Opens well-known websites at the Safest level. Only when asked for, because it depends on them.
+  sites:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p opensearch-browser --locked
+      - shell: pwsh
+        run: .github/try-it.ps1 -Browser target/debug/opensearch-browser.exe -Sites

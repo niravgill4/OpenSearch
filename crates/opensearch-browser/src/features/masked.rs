@@ -52,7 +52,7 @@ impl OpenSearchApp {
             self.wake_tor();
         }
         let name = format!("masked-{}", new_token());
-        let port = self.open_port(&ContainerKey { route, name: name.clone() })?;
+        let port = self.open_port(&ContainerKey { route, name: name.clone(), interpreted: false })?;
         let connection = Connection { proxy_port: port.number(), https_only: true };
         let window = MaskedWindow::open(&firefox, self.session_folder.join(name), &connection, url)
             .map_err(|e| format!("Firefox could not be started: {e}."))?;

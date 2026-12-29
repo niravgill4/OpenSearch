@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// "standard", "safer" or "safest".
+    /// "standard", "safer", "safest" or "text".
     pub security: String,
     pub letterbox: bool,
     pub web_search: bool,
@@ -76,6 +76,7 @@ impl Settings {
     pub fn security_level(&self) -> SecurityLevel {
         match self.security.as_str() {
             "safest" => SecurityLevel::Safest,
+            "text" => SecurityLevel::TextOnly,
             "safer" => SecurityLevel::Safer,
             _ => SecurityLevel::Standard,
         }
