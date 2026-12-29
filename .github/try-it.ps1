@@ -49,7 +49,7 @@ function Start-Browser {
     throw "The browser did not open a window: $state."
   }
   # A debug build also has a console, which the process may name as its main window.
-  for ($i = 0; $i -lt 30 -and -not ($script:window = [Win]::FindWindow('Window Class', $null)).ToInt64(); $i++) { Start-Sleep 1 }
+  for ($i = 0; $i -lt 30 -and -not ($script:window = [Win]::FindWindow('Window Class', [NullString]::Value)).ToInt64(); $i++) { Start-Sleep 1 }
   Start-Sleep 5
   [Win]::MoveWindow($script:window, 0, 0, 1000, 740, $true) | Out-Null
   [Win]::SetForegroundWindow($script:window) | Out-Null
