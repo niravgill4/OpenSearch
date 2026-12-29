@@ -6,6 +6,7 @@ members = [
     "crates/opensearch-ranker",
     "crates/opensearch-crawler",
     "crates/opensearch-net",
+    "crates/opensearch-mixnet",
     "crates/opensearch-ipc",
     "crates/opensearch-browser",
     "crates/opensearch-ai",

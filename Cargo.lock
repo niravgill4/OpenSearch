@@ -5044,6 +5044,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "opensearch-mixnet"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "chacha20poly1305",
+ "data-encoding",
+ "ed25519-dalek",
+ "opensearch-vault",
+ "rand 0.8.8",
+ "rand_chacha 0.3.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "opensearch-net"
 version = "0.1.0"
 dependencies = [
