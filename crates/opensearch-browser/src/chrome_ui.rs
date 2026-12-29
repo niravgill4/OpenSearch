@@ -3,8 +3,8 @@
 //! `draw` reads a `ChromeView` and returns the commands the user asked for. It knows nothing
 //! about the application, so `examples/chrome.rs` can show it without a page or a network.
 //!
-//! The frame's colour is the connection the current tab uses: green direct, purple Tor, grey
-//! offline. Tabs on another connection keep their own colour.
+//! The frame's colour is the connection the current tab uses: green direct, purple Tor, blue VPN,
+//! grey offline. Tabs on another connection keep their own colour.
 
 use eframe::egui::{
     self, text::LayoutJob, Align, Align2, Color32, FontData, FontDefinitions, FontFamily, FontId,
@@ -17,7 +17,8 @@ use crate::search_page::{count, Route};
 pub struct TabView {
     pub id: u64,
     pub title: String,
-    pub tor: bool,
+    /// The tab's own connection, `Offline` excepted: that is `ChromeView::offline`.
+    pub route: Route,
     pub loading: bool,
 }
 
@@ -38,25 +39,47 @@ pub struct ChromeView {
     pub tor_for_new_tabs: bool,
     pub saved: usize,
     pub error: Option<String>,
+    /// A warning about the page, such as a likely scam. Its "Why?" sends `page_alerts`.
+    pub alert: Option<String>,
+    /// A question the page or browser is waiting on.
+    pub prompt: Option<Prompt>,
+    /// The current tab shows a website, so page actions apply.
+    pub website: bool,
+    pub bookmarked: bool,
+    /// A VPN proxy is set up, so it can be chosen.
+    pub vpn: bool,
     pub status: String,
+}
+
+/// A question with its answers, each a label and the command it sends. The last is the safe one.
+pub struct Prompt {
+    pub text: String,
+    pub choices: Vec<(String, String)>,
 }
 
 impl ChromeView {
     fn route(&self) -> Route {
         if self.offline {
             Route::Offline
-        } else if self.tabs.get(self.active).is_some_and(|t| t.tor) {
-            Route::Tor
         } else {
-            Route::Direct
+            self.tabs.get(self.active).map_or(Route::Direct, |t| t.route)
         }
     }
+}
+
+/// Panels sit beside the page rather than over it: a page is a separate window that would cover
+/// a menu. One is open at a time.
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Connection,
+    Page,
+    Menu,
 }
 
 /// What the window remembers between frames.
 #[derive(Clone, Default)]
 struct Memory {
-    panel_open: bool,
+    panel: Option<Panel>,
     address: String,
     editing: bool,
     hint: Option<String>,
@@ -65,6 +88,7 @@ struct Memory {
 // Page colours, the same as in assets/ui/base.css.
 struct Palette {
     page: Color32,
+    ground: Color32,
     field: Color32,
     ink: Color32,
     ink_2: Color32,
@@ -77,6 +101,7 @@ struct Palette {
 
 const LIGHT: Palette = Palette {
     page: Color32::from_rgb(0xff, 0xff, 0xff),
+    ground: Color32::from_rgb(0xed, 0xf1, 0xef),
     field: Color32::from_rgb(0xff, 0xff, 0xff),
     ink: Color32::from_rgb(0x17, 0x21, 0x1d),
     ink_2: Color32::from_rgb(0x51, 0x60, 0x5a),
@@ -88,6 +113,7 @@ const LIGHT: Palette = Palette {
 };
 const DARK: Palette = Palette {
     page: Color32::from_rgb(0x18, 0x20, 0x1d),
+    ground: Color32::from_rgb(0x22, 0x2c, 0x28),
     field: Color32::from_rgb(0x11, 0x18, 0x15),
     ink: Color32::from_rgb(0xe8, 0xee, 0xeb),
     ink_2: Color32::from_rgb(0xa9, 0xb6, 0xb0),
@@ -118,6 +144,11 @@ fn frame_colors(route: Route) -> FrameColors {
             strip: Color32::from_rgb(0x33, 0x1b, 0x4c),
             bar: Color32::from_rgb(0x4a, 0x2a, 0x6b),
             hover: Color32::from_rgb(0x5f, 0x3d, 0x82),
+        },
+        Route::Vpn => FrameColors {
+            strip: Color32::from_rgb(0x0a, 0x28, 0x45),
+            bar: Color32::from_rgb(0x12, 0x3b, 0x61),
+            hover: Color32::from_rgb(0x20, 0x51, 0x7e),
         },
         Route::Offline => FrameColors {
             strip: Color32::from_rgb(0x28, 0x2c, 0x2a),
@@ -173,6 +204,11 @@ pub fn install(ctx: &egui::Context) {
 
 /// Draws the window around the page and returns what the user asked for, as app commands.
 pub fn draw(ctx: &egui::Context, view: &ChromeView) -> Vec<String> {
+    // Fonts installed during a frame are ready in the next one.
+    if !ctx.fonts(|f| f.families().contains(&FontFamily::Name("semibold".into()))) {
+        ctx.request_repaint();
+        return Vec::new();
+    }
     let id = Id::new("chrome-memory");
     let mut mem: Memory = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
     let mut out = Vec::new();
@@ -184,11 +220,27 @@ pub fn draw(ctx: &egui::Context, view: &ChromeView) -> Vec<String> {
     tab_strip(ctx, view, &colors, &mut mem, &mut out);
     toolbar(ctx, view, &colors, palette, &mut mem, &mut out);
     if let Some(error) = &view.error {
-        error_bar(ctx, error, palette, &mut out);
+        message_bar(ctx, "error", error, &[("Dismiss", "dismiss")], palette.danger_ground, palette.danger, palette, &mut out);
+    }
+    if let Some(alert) = &view.alert {
+        message_bar(ctx, "alert", alert, &[("Why?", "page_alerts")], palette.danger_ground, palette.danger, palette, &mut out);
+    }
+    if let Some(prompt) = &view.prompt {
+        let choices: Vec<_> = prompt.choices.iter().map(|(l, c)| (l.as_str(), c.as_str())).collect();
+        message_bar(ctx, "prompt", &prompt.text, &choices, palette.ground, palette.lamp, palette, &mut out);
     }
     status_bar(ctx, view, palette, hint);
-    if mem.panel_open {
-        connection_panel(ctx, view, palette, &mut mem, &mut out);
+    if mem.panel == Some(Panel::Page) && !view.website {
+        mem.panel = None;
+    }
+    match mem.panel {
+        Some(Panel::Connection) => connection_panel(ctx, view, palette, &mut out),
+        Some(Panel::Page) => page_panel(ctx, view, palette, &mut mem, &mut out),
+        Some(Panel::Menu) => menu_panel(ctx, palette, &mut mem, &mut out),
+        None => {}
+    }
+    if ctx.input(|i| i.key_pressed(Key::Escape)) && !mem.editing {
+        mem.panel = None;
     }
 
     ctx.data_mut(|d| d.insert_temp(id, mem));
@@ -252,11 +304,7 @@ fn tab_strip(ctx: &egui::Context, view: &ChromeView, colors: &FrameColors, mem: 
 }
 
 fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, width: f32, mem: &mut Memory, out: &mut Vec<String>) {
-    let route = match (view.offline, tab.tor) {
-        (true, _) => Route::Offline,
-        (_, true) => Route::Tor,
-        _ => Route::Direct,
-    };
+    let route = if view.offline { Route::Offline } else { tab.route };
     let own = frame_colors(route);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
     let round = Rounding { nw: 6.0, ne: 6.0, sw: 0.0, se: 0.0 };
@@ -282,6 +330,7 @@ fn draw_tab(ui: &mut Ui, tab: &TabView, active: bool, view: &ChromeView, width: 
     let via = match route {
         Route::Direct => "direct connection",
         Route::Tor => "through Tor",
+        Route::Vpn => "through your VPN’s proxy",
         Route::Offline => "offline",
     };
     let name = format!("{}, {via}", tab.title);
@@ -333,11 +382,18 @@ fn toolbar(ctx: &egui::Context, view: &ChromeView, colors: &FrameColors, p: &Pal
                 out.push("home".into());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, "Vault", "Keep your library on this computer, encrypted", false, colors, mem) {
-                    out.push("open_vault".into());
+                let open = mem.panel == Some(Panel::Menu);
+                if text_button(ui, "Menu", "Everything else in OpenSearch", open, colors, mem) {
+                    mem.panel = if open { None } else { Some(Panel::Menu) };
                 }
                 if text_button(ui, "Library", "Pages and files you can search offline", false, colors, mem) {
                     out.push("open_index".into());
+                }
+                if view.website {
+                    let open = mem.panel == Some(Panel::Page);
+                    if text_button(ui, "This page", "Save, read or check this page", open, colors, mem) {
+                        mem.panel = if open { None } else { Some(Panel::Page) };
+                    }
                 }
                 ui.add_space(4.0);
                 address_bar(ui, view, colors, p, mem, out);
@@ -353,27 +409,29 @@ fn address_bar(ui: &mut Ui, view: &ChromeView, colors: &FrameColors, p: &Palette
     ui.painter().rect(rect, 6.0, p.field, if focused { Stroke::new(2.0_f32, MARK) } else { Stroke::NONE });
 
     // The connection, which opens the panel.
+    let panel_open = mem.panel == Some(Panel::Connection);
     let route = view.route();
     let label = match route {
         Route::Direct => "Direct",
         Route::Tor => "Tor",
+        Route::Vpn => "VPN",
         Route::Offline => "Offline",
     };
     let galley = ui.painter().layout_no_wrap(label.to_string(), semibold(13.5), FRAME_INK);
     let button = Rect::from_min_size(rect.min + Vec2::splat(4.0), Vec2::new(galley.size().x + 34.0, 26.0));
     let resp = ui.interact(button, Id::new("connection"), Sense::click());
-    let fill = if resp.hovered() || mem.panel_open { colors.hover } else { colors.bar };
+    let fill = if resp.hovered() || panel_open { colors.hover } else { colors.bar };
     ui.painter().rect_filled(button, 4.0, fill);
     ui.painter().galley(Pos2::new(button.left() + 10.0, button.center().y - galley.size().y / 2.0), galley, FRAME_INK);
     let c = Pos2::new(button.right() - 13.0, button.center().y);
-    let up = if mem.panel_open { -1.0 } else { 1.0 };
+    let up = if panel_open { -1.0 } else { 1.0 };
     ui.painter().add(Shape::line(
         vec![c + Vec2::new(-3.5, -1.75 * up), c + Vec2::new(0.0, 1.75 * up), c + Vec2::new(3.5, -1.75 * up)],
         Stroke::new(1.5_f32, FRAME_INK),
     ));
     finish(ui, &resp, WidgetType::Button, &format!("Connection: {label}"), "Change the connection and what is blocked", mem);
     if resp.clicked() {
-        mem.panel_open = !mem.panel_open;
+        mem.panel = if panel_open { None } else { Some(Panel::Connection) };
     }
 
     // The address, with the site's name darker than the rest so a lookalike is easier to spot.
@@ -438,19 +496,33 @@ fn site_range(text: &str) -> (usize, usize) {
     (start, end)
 }
 
-fn error_bar(ctx: &egui::Context, error: &str, p: &Palette, out: &mut Vec<String>) {
-    let frame = Frame::none().fill(p.danger_ground).inner_margin(Margin::symmetric(16.0, 9.0));
-    egui::TopBottomPanel::top("error").frame(frame).show_separator_line(false).show(ctx, |ui| {
+#[allow(clippy::too_many_arguments)]
+fn message_bar(
+    ctx: &egui::Context,
+    id: &str,
+    text: &str,
+    choices: &[(&str, &str)],
+    ground: Color32,
+    accent: Color32,
+    p: &Palette,
+    out: &mut Vec<String>,
+) {
+    let frame = Frame::none().fill(ground).inner_margin(Margin::symmetric(16.0, 9.0));
+    let show = |ui: &mut Ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let button = egui::Button::new(RichText::new("Dismiss").font(semibold(14.0)).color(p.danger)).frame(false);
-            if ui.add(button).clicked() {
-                out.push("dismiss".into());
+            ui.spacing_mut().item_spacing.x = 18.0;
+            for (label, command) in choices.iter().rev() {
+                let button = egui::Button::new(RichText::new(*label).font(semibold(14.5)).color(accent)).frame(false);
+                if ui.add(button).clicked() {
+                    out.push(command.to_string());
+                }
             }
             ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
-                ui.label(RichText::new(error).font(regular(14.5)).color(p.ink));
+                ui.label(RichText::new(text).font(regular(14.5)).color(p.ink));
             });
         });
-    });
+    };
+    egui::TopBottomPanel::top(id.to_string()).frame(frame).show_separator_line(false).show(ctx, show);
 }
 
 fn status_bar(ctx: &egui::Context, view: &ChromeView, p: &Palette, hint: Option<String>) {
@@ -475,24 +547,119 @@ fn status_bar(ctx: &egui::Context, view: &ChromeView, p: &Palette, hint: Option<
     });
 }
 
-fn connection_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
-    // Beside the page rather than over it: a page is a separate window that would cover a menu.
-    let frame = Frame::none().fill(p.page).inner_margin(Margin { left: 20.0, right: 20.0, top: 0.0, bottom: 0.0 });
-    let panel = egui::SidePanel::left("connection-panel").frame(frame).exact_width(330.0).resizable(false).show_separator_line(false);
-    let shown = panel.show(ctx, |ui| {
+/// A panel on one side of the page, scrolling when the window is short.
+fn side_panel(ctx: &egui::Context, right: bool, width: f32, p: &Palette, content: impl FnOnce(&mut Ui)) {
+    let frame = Frame::none().fill(p.page).inner_margin(Margin::symmetric(20.0, 0.0));
+    let panel = if right { egui::SidePanel::right("right-panel") } else { egui::SidePanel::left("left-panel") };
+    let shown = panel.frame(frame).exact_width(width).resizable(false).show_separator_line(false).show(ctx, |ui| {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(18.0);
+            content(ui);
+            ui.add_space(18.0);
+        });
+    });
+    let edge = shown.response.rect;
+    let x = if right { edge.left() + 0.5 } else { edge.right() - 0.5 };
+    ctx.layer_painter(egui::LayerId::background()).vline(x, edge.y_range(), Stroke::new(1.0_f32, p.line));
+}
+
+fn page_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
+    let bookmark = if view.bookmarked { "Remove bookmark" } else { "Bookmark" };
+    let groups: [(&str, &[(&str, &str)]); 3] = [
+        ("Keep", &[(bookmark, "bookmark"), ("Save to library", "save_page"), ("Earlier versions", "versions")]),
+        (
+            "Read",
+            &[
+                ("Reader view", "reader"),
+                ("Read aloud", "read_aloud"),
+                ("Summarise, explain or translate", "page_help"),
+                ("Compare open tabs", "compare_tabs"),
+            ],
+        ),
+        ("Check", &[("What this site tried to collect", "report")]),
+    ];
+    links(ctx, &groups, p, mem, out);
+}
+
+fn menu_panel(ctx: &egui::Context, p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
+    let groups: [(&str, &[(&str, &str)]); 4] = [
+        (
+            "Your pages",
+            &[
+                ("Library", "open_index"),
+                ("Pages you’ve read", "go:opensearch://memory"),
+                ("Bookmarks", "go:opensearch://bookmarks"),
+                ("Projects", "go:opensearch://projects"),
+                ("Saved for offline", "go:opensearch://offline"),
+                ("Ask your library", "go:opensearch://ask"),
+            ],
+        ),
+        (
+            "Privacy",
+            &[
+                ("Vault", "open_vault"),
+                ("Passwords", "go:opensearch://passwords"),
+                ("Personas", "go:opensearch://personas"),
+                ("Connections made", "go:opensearch://receipt"),
+                ("Leak check", "go:opensearch://leaks"),
+            ],
+        ),
+        (
+            "Bring in and send",
+            &[("Import", "go:opensearch://import"), ("Nearby devices", "go:opensearch://nearby")],
+        ),
+        ("OpenSearch", &[("Settings", "go:opensearch://settings"), ("Add-ons", "go:opensearch://addons"), ("Setup", "open_welcome")]),
+    ];
+    links(ctx, &groups, p, mem, out);
+}
+
+/// Grouped rows that each send a command and close the panel.
+fn links(ctx: &egui::Context, groups: &[(&str, &[(&str, &str)])], p: &Palette, mem: &mut Memory, out: &mut Vec<String>) {
+    side_panel(ctx, true, 280.0, p, |ui| {
+        for (i, (title, rows)) in groups.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(16.0);
+            }
+            ui.label(RichText::new(*title).font(semibold(16.0)).color(p.ink));
+            ui.add_space(2.0);
+            for (label, command) in *rows {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+                let row = rect.expand2(Vec2::new(8.0, 0.0));
+                if resp.hovered() {
+                    ui.painter().rect_filled(row, 5.0, p.ground);
+                }
+                if resp.has_focus() {
+                    ui.painter().rect_stroke(row.shrink(1.0), 5.0, Stroke::new(2.0_f32, p.lamp));
+                }
+                ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, *label, regular(14.5), p.ink);
+                resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, *label));
+                if resp.clicked() {
+                    out.push(command.to_string());
+                    mem.panel = None;
+                }
+            }
+        }
+    });
+}
+
+fn connection_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, out: &mut Vec<String>) {
+    side_panel(ctx, false, 330.0, p, |ui| {
             heading(ui, "Connection", p);
             let route = match view.route() {
                 Route::Direct => "direct",
                 Route::Tor => "tor",
+                Route::Vpn => "vpn",
                 Route::Offline => "offline",
             };
             for (value, name, effect) in [
                 ("direct", "Direct", "Fastest. Your provider sees which sites you visit, and sites see your IP address."),
                 ("tor", "Tor", "Slower. Sites see a Tor address instead of yours."),
+                ("vpn", "VPN", "Through your VPN’s proxy. Sites see its address instead of yours."),
                 ("offline", "Offline", "Nothing is sent, from any tab."),
             ] {
+                if value == "vpn" && !view.vpn {
+                    continue;
+                }
                 if option(ui, Kind::Radio, value == route, name, effect, p) {
                     out.push(format!("set_mode:{value}"));
                 }
@@ -519,25 +686,7 @@ fn connection_panel(ctx: &egui::Context, view: &ChromeView, p: &Palette, mem: &m
                     out.push(format!("{key}:{}", if on { "off" } else { "on" }));
                 }
             }
-            ui.add_space(16.0);
-            for (label, command) in [("Setup page", Some("open_welcome")), ("Close", None)] {
-                let text = RichText::new(label).font(semibold(14.5)).color(p.lamp);
-                if ui.add(egui::Button::new(text).frame(false)).clicked() {
-                    match command {
-                        Some(c) => out.push(c.into()),
-                        None => mem.panel_open = false,
-                    }
-                }
-                ui.add_space(8.0);
-            }
-            ui.add_space(12.0);
-        });
     });
-    let edge = shown.response.rect;
-    ctx.layer_painter(egui::LayerId::background()).vline(edge.right() - 0.5, edge.y_range(), Stroke::new(1.0_f32, p.line));
-    if ctx.input(|i| i.key_pressed(Key::Escape)) && !mem.editing {
-        mem.panel_open = false;
-    }
 }
 
 fn heading(ui: &mut Ui, text: &str, p: &Palette) {

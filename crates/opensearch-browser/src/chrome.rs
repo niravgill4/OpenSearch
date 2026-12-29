@@ -27,7 +27,7 @@ impl OpenSearchApp {
                 .map(|t| TabView {
                     id: t.id,
                     title: t.title.clone(),
-                    tor: t.routing == TabRoutingMode::TorIsolated,
+                    route: if t.routing == TabRoutingMode::TorIsolated { Route::Tor } else { Route::Direct },
                     loading: false,
                 })
                 .collect(),
@@ -46,6 +46,11 @@ impl OpenSearchApp {
             tor_for_new_tabs: self.tor_default,
             saved: self.broker.index.read().unwrap().docs.len(),
             error: self.ui_error.clone(),
+            alert: None,
+            prompt: None,
+            website: tab.url.starts_with("http"),
+            bookmarked: false,
+            vpn: false,
             status: match tor {
                 Some(TorStatus::Error(e)) => format!("Tor could not connect: {e}"),
                 _ => self.status_line.clone(),

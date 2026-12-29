@@ -30,6 +30,8 @@ pub struct ImageResult {
 pub enum Route {
     Direct,
     Tor,
+    /// The user's own VPN, through its proxy.
+    Vpn,
     Offline,
 }
 
@@ -263,6 +265,7 @@ pub fn render_home_html(view: &HomeView) -> String {
     let (route, reach) = match view.route {
         Route::Direct => ("direct", "Searches your library first, then the web over a direct connection."),
         Route::Tor => ("tor", "Searches your library first, then the web through Tor."),
+        Route::Vpn => ("vpn", "Searches your library first, then the web through your VPN."),
         Route::Offline => ("offline", "You are offline. Only your library is searched."),
     };
     let library = if view.saved == 0 {
