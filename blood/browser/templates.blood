@@ -465,7 +465,7 @@ pub const VAULT: str = r##"<!DOCTYPE html>
   {{banner}}
   <div class="panel">
     <div class="meta-row"><span class="mk">Status</span><span class="mv" style="color:{{state_col}}">{{state_text}}</span></div>
-    <div class="meta-row"><span class="mk">Key Binding</span><span class="mv">{{hw_text}}</span></div>
+    <div class="meta-row"><span class="mk">Key Binding</span><span class="mv">Passphrase and Device Key</span></div>
     <div class="meta-row"><span class="mk">Cached Documents</span><span class="mv">{{doc_count}}</span></div>
   </div>
 

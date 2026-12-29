@@ -163,3 +163,35 @@ test "jobs open pages, add web results, crawl, and obey the offline lock" {
         assert (state.with_mutex { mut s => s.error.clone() ?? "" }).contains("Offline Lock")
     }
 }
+
+test "a wipe deletes the files, says what it could not delete, and outlives a late unlock" {
+    provide { std.sys.Host, opensearch.vault.KeyMemory.Off } {
+        let dir = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "opensearch-wipe-${std.sys.Process.pid()}")
+        std.sys.Fs.make_dir_all(dir)?
+        defer std.sys.Fs.remove_tree(dir) catch { _ => () }
+        let paths = Paths { vault: std.path.join(dir, "v"), device_key: std.path.join(dir, "k"), helper: "" }
+        std.sys.Fs.write(paths.vault, [1])?
+        std.sys.Fs.write(paths.device_key, [2])?
+        assert wipe_files([], paths).is_empty()
+        assert !std.sys.Fs.exists(paths.vault)? && !std.sys.Fs.exists(paths.device_key)?
+        // A folder with something in it cannot be removed as a file.
+        std.sys.Fs.make_dir_all(std.path.join(paths.vault, "in"))?
+        assert wipe_files([], paths) == [paths.vault.clone()]
+        std.sys.Fs.remove_tree(paths.vault)?
+
+        let first = fresh()?
+        let _ = first.index.add_document(opensearch.index.DocumentInput { url: "file:///a", body: "secret plan" })
+        let state = std.sync.Shared.new_mutex(first)
+        defer std.sync.Shared.release_mutex(move state)
+        let device: [u8; 32] = [3; 32]
+        let pass = std.bytes.of_str("pass")
+        let v = opensearch.vault.Vault.create(paths.vault, pass, opensearch.vault.KdfParams.testing(), .Some(device))?
+        defer v.close_quiet()
+        state.with_mutex { mut s => s.index.clone() }.save_to_vault(mut v)?
+        state.with_mutex { mut s => s.run("vault_wipe") }
+        let _ = load(state, pass, device, paths.vault, 0)?
+        assert state.with_mutex { mut s => s.index.docs.is_empty() }
+        let _ = load(state, pass, device, paths.vault, 1)?
+        assert state.with_mutex { mut s => s.index.docs.len() } == 1
+    }
+}

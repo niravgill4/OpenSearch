@@ -42,7 +42,6 @@ pub fn welcome_page(mode: Mode) -> str {
 pub struct VaultView {
     pub exists: bool
     pub unlocked: bool
-    pub device_bound: bool
     pub documents: u64
     pub notice: Option<str>
 }
@@ -53,7 +52,6 @@ pub fn vault_page(v: VaultView) -> str {
     if v.exists && !v.unlocked && v.documents > 0 { notice.push(notice_box(.Some("Unlocking replaces the ${v.documents} documents in memory with the saved ones."))) }
     fill(templates.VAULT, [
         ("state_text", state), ("state_col", color), ("doc_count", "${v.documents}"), ("banner", notice)
-        ("hw_text", if v.device_bound { "Passphrase and Device Key" } else { "Passphrase Only" })
         ("btn_label", if v.exists { "Unlock &amp; Load Vault" } else { "Create Encrypted Vault" })
         ("save_btn", if v.unlocked { "<button type=\"button\" class=\"btn-sec\" data-send=\"vault_save\">Save Current Index</button>" } else { "" })
     ])

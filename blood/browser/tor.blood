@@ -59,7 +59,7 @@ priv fn run_tor(session: std.sync.Shared<std.sync.Mutex<Session>>, helper: str, 
     }
 }
 
-priv fn follow(session: std.sync.Shared<std.sync.Mutex<Session>>, listener: std.os.Fd, secret: str) needs { std.sys.Net, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn follow(session: std.sync.Shared<std.sync.Mutex<Session>>, listener: std.os.Fd, secret: str) needs { std.sys.Net } fails { std.sys.IoError } {
     let client = std.sys.Net.accept(listener)?
     defer std.sys.Net.close_quiet(move client)
     let port: Option<u16> = .None

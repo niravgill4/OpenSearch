@@ -53,6 +53,8 @@ pub struct Session {
     pub tor_port: Option<u16> = .None
     /// Set by the first use of Tor; nothing contacts the Tor network before.
     pub tor_wanted: bool = false
+    /// Counts panic wipes, so that work begun before one cannot bring data back.
+    pub wipes: u64 = 0
     pub tor_status: str = "Standby"
     pub vault_path: str
     pub vault_exists: bool
@@ -159,7 +161,7 @@ pub fn Session.run(mut s: Session, command: str) needs { std.sys.Clock, std.sys.
 }
 
 /// Goes to `url` and forgets the pages that were ahead.
-priv fn Session.visit(mut s: Session, url: str) needs { std.sys.Clock, std.sys.Fs } {
+priv fn Session.visit(mut s: Session, url: str) needs { std.sys.Clock } {
     if s.url() != url {
         let i = s.active
         let keep = s.tabs[i].at + 1
@@ -170,7 +172,7 @@ priv fn Session.visit(mut s: Session, url: str) needs { std.sys.Clock, std.sys.F
     s.show(url)
 }
 
-priv fn Session.step(mut s: Session, forward: bool) needs { std.sys.Clock, std.sys.Fs } {
+priv fn Session.step(mut s: Session, forward: bool) needs { std.sys.Clock } {
     let i = s.active
     let at = s.tabs[i].at
     if forward {
@@ -428,6 +430,7 @@ priv fn Session.wipe(mut s: Session) {
     s.index.clear()
     s.vectors = opensearch.ai.Vectors.new(opensearch.ai.EMBED_DIM)
     s.dedup = opensearch.crawler.Dedup.new(3)
+    s.wipes += 1
     s.unlocked = false
     s.vault_exists = false
     s.device = .None
@@ -438,7 +441,7 @@ priv fn Session.wipe(mut s: Session) {
     s.active = 0
     s.error = .None
     s.notice = .None
-    s.status = "Panic wipe: vault, key, index and history destroyed"
+    s.status = "Panic wipe: index and history cleared, deleting the files"
 }
 
 /// The page on screen as HTML without scripts.
@@ -447,7 +450,7 @@ pub fn Session.page(s: Session) -> str needs { std.sys.Fs } {
     let docs = s.index.docs.len()
     let t = s.tabs[s.active]
     if url == WELCOME { return welcome_page(s.mode()) }
-    if url == VAULT { return vault_page(VaultView { exists: s.vault_exists, unlocked: s.unlocked, device_bound: s.device is .Some(_), documents: docs, notice: s.notice.clone() }) }
+    if url == VAULT { return vault_page(VaultView { exists: s.vault_exists, unlocked: s.unlocked, documents: docs, notice: s.notice.clone() }) }
     if url == INDEX { return index_page(docs, s.crawl_url, s.folder, s.notice.clone()) }
     if t.results is .Some(r) { return results_page(r, docs, if s.offline { "Offline" } else if t.tor { "Tor + Tracker Block" } else { "DoH + Tracker Block" }) }
     if t.document is .Some(d) { return web_page(url, d) }

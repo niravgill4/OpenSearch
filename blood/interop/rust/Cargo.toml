@@ -5,6 +5,7 @@ name = "opensearch-interop"
 version = "0.1.0"
 edition = "2021"
 publish = false
+default-run = "opensearch-interop"
 
 [workspace]
 
@@ -20,3 +21,10 @@ opensearch-ipc = { path = "../../../crates/opensearch-ipc" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 reqwest = { version = "0.12", default-features = false }
 blake3 = "1"
+
+# As the main Rust build, so speeds compare.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,129 @@
+/// The Blood half of the speed comparison with `interop/rust/src/bin/speed.rs`: same documents,
+/// same queries, same order. Prints `name  milliseconds  check`; equal checks mean both did the
+/// same work.
+namespace opensearch.bench
+
+const DOCS: u64 = 5000
+const VOCABULARY: u64 = 4000
+
+fn roll(mut state: u64) -> u64 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    state >> 33
+}
+
+/// Low words come up far more often, as in real text.
+fn words(mut state: u64, n: u64) -> str {
+    let out: Vec<str> = []
+    for _ in 0..n {
+        let r = roll(mut state)
+        out.push(word((r % VOCABULARY) * (r / VOCABULARY % VOCABULARY) / VOCABULARY))
+    }
+    std.text.join(out, " ")
+}
+
+fn word(number: u64) -> str {
+    let part = ["ra", "ne", "to", "li", "mus", "ker", "do", "van", "si", "pel"]
+    let out = ""
+    let n = number + 10
+    while n > 0 {
+        out = "$out${part[n % 10]}"
+        n /= 10
+    }
+    out
+}
+
+fn report(name: str, from: u64, check: u64) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let us = (std.sys.Clock.now() - from) / 1000
+    let part = "${us % 1000}"
+    while part.len() < 3 { part = "0$part" }
+    std.sys.Stdio.write_out("$name\t${us / 1000}.$part\t$check\n")?
+}
+
+pub fn main() needs { std.sys.Host } fails { opensearch.vault.VaultError, opensearch.ai.AiError, std.sys.IoError } {
+    provide { opensearch.vault.KeyMemory.Off } { run()? }
+}
+
+fn run() needs { std.sys.Host, opensearch.vault.KeyMemory } fails { opensearch.vault.VaultError, opensearch.ai.AiError, std.sys.IoError } {
+    let args = std.os.args()
+    let state: u64 = 7
+    let titles: Vec<str> = []
+    let bodies: Vec<str> = []
+    for _ in 0..DOCS {
+        titles.push(words(mut state, 6))
+        bodies.push(words(mut state, 200))
+    }
+    let queries: Vec<str> = []
+    for _ in 0..200 { queries.push(words(mut state, 3)) }
+
+    let t = std.sys.Clock.now()
+    let x = opensearch.index.InvertedIndex.new()?
+    for i in 0..DOCS {
+        let _ = x.add_document(opensearch.index.DocumentInput {
+            url: "https://site${i % 10}.example/doc/$i"
+            domain: "site${i % 10}.example"
+            title: titles[i].clone()
+            body: bodies[i].clone()
+            timestamp_unix: 1760000000 + i
+        })
+    }
+    x.commit_lexicon()
+    report("index", t, x.docs.len())?
+
+    t = std.sys.Clock.now()
+    let vectors = opensearch.ai.Vectors.new(opensearch.ai.EMBED_DIM)
+    for i in 0..1000 { vectors.insert(i.to_u32(), opensearch.ai.embed(bodies[i]))? }
+    report("embed", t, vectors.len())?
+
+    t = std.sys.Clock.now()
+    let n: u64 = 0
+    for i in 0..2000 { n += x.autocomplete(word(i)[0..3], 10).len() }
+    report("autocomplete", t, n)?
+
+    t = std.sys.Clock.now()
+    n = 0
+    for q in queries { n += opensearch.ranker.search(x, q, 10).total_hits }
+    report("search", t, n)?
+
+    t = std.sys.Clock.now()
+    n = 0
+    for q in queries { n += opensearch.ai.hybrid_search(x, vectors, q, 10)?.len() }
+    report("hybrid", t, n)?
+
+    let blocker = opensearch.net.TrackerBlocker.builtin()?
+    t = std.sys.Clock.now()
+    n = 0
+    for i in 0..100000 {
+        let url = if i % 2 == 0 { "https://ad.doubleclick.net/pixel.gif" } else { "https://www.site.example/page" }
+        if blocker.blocks(url) { n += 1 }
+    }
+    report("trackers", t, n)?
+
+    t = std.sys.Clock.now()
+    let salt: Vec<u8> = Vec.filled(32, 7)
+    let key = opensearch.vault.derive_master_key(std.bytes.of_str("correct horse battery"), salt, opensearch.vault.KdfParams.production(), .None)?
+    report("passphrase", t, key[0].to_u64())?
+
+    let v = opensearch.vault.Vault.create(std.path.join(args[0], "blood.osvault"), std.bytes.of_str("p"), opensearch.vault.KdfParams.testing(), .None)?
+    defer v.close_quiet()
+    let page: Vec<u8> = Vec.filled(opensearch.vault.PAGE_PAYLOAD_SIZE, 42)
+    t = std.sys.Clock.now()
+    for _ in 0..1000 {
+        let id = v.allocate_page()?
+        v.write_page(id, page)?
+    }
+    v.commit()?
+    report("vault-write", t, v.page_count())?
+    t = std.sys.Clock.now()
+    n = 0
+    for id in 0..1000 { n += v.read_page(id)?[9].to_u64() }
+    report("vault-read", t, n)?
+
+    t = std.sys.Clock.now()
+    n = 0
+    for _ in 0..200 {
+        let pair = opensearch.vault.HybridKeypair.generate()?
+        let sent = opensearch.vault.encapsulate(pair.public)?
+        if pair.decapsulate(sent.ciphertext)? == sent.shared { n += 1 }
+    }
+    report("key-exchange", t, n)?
+}

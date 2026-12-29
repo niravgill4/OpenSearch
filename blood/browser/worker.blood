@@ -46,7 +46,13 @@ priv fn do_job(session: std.sync.Shared<std.sync.Mutex<Session>>, job: Job, bloc
             let text = match done { .Ok { value } => "Saved $value documents to the vault.", .Err { error } => "Vault save failed: ${why(error)}" }
             session.with_mutex { mut s => s.tell(text) }
         }
-        .Wipe { passphrase } => wipe_files(passphrase, paths)
+        .Wipe { passphrase } => {
+            let left = wipe_files(passphrase, paths)
+            session.with_mutex { mut s =>
+                if left.is_empty() { s.status = "Panic wipe: vault, key, index and history destroyed" }
+                else { s.error = .Some("The wipe could not delete ${std.text.join(left, " and ")}. Delete it yourself.") }
+            }
+        }
         .Open { tab, visit, url, tor } => reach(session, job, tor, "${opensearch.net.site_of(url) ?? ""}-$tab", blocker)
         .WebSearch { tab, tor, .. } => reach(session, job, tor, "search-$tab", blocker)
         .Images { tab, tor, .. } => reach(session, job, tor, "images-$tab", blocker)
@@ -80,7 +86,7 @@ priv fn reach(session: std.sync.Shared<std.sync.Mutex<Session>>, job: Job, tor: 
 }
 
 priv fn direct(session: std.sync.Shared<std.sync.Mutex<Session>>, job: Job, blocker: opensearch.net.TrackerBlocker)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks }
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks }
     fails { std.sys.IoError } {
     provide { http.HostLookup = NumbersOnly } {
         provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
@@ -141,11 +147,13 @@ pub fn online(session: std.sync.Shared<std.sync.Mutex<Session>>, job: Job, block
             session.with_mutex { mut s => s.add_images(tab, visit, found) }
         }
         .Crawl { url, .. } => {
+            let era = session.with_mutex { mut s => s.wipes }
             let seen = opensearch.crawler.Dedup.new(3)
             provide { opensearch.crawler.PageFetcher = UnlockedPages(session, blocker) } {
                 let got: Option<opensearch.crawler.CrawlReport> = try opensearch.crawler.crawl([url.clone()], opensearch.crawler.CrawlConfig { max_pages: CRAWL_PAGES, max_depth: 1 }, mut seen)
                 let pages: Vec<opensearch.index.DocumentInput> = if got is .Some(r) { r.pages } else { [] }
                 session.with_mutex { mut s =>
+                    if s.wipes != era { return }
                     let before = s.index.docs.len()
                     for p in pages { if !s.dedup.seen(p.body) { let _ = s.index.add_document(p.clone()) } }
                     s.learn_from(before)

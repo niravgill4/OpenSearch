@@ -1,13 +1,14 @@
 namespace opensearch.browser
 
 @derive(Copy)
-enum VaultFailure { WrongKey, NoDeviceKey, Unreadable }
+enum VaultFailure { WrongKey, NoDeviceKey, Unreadable, Wiped }
 
 priv fn why(f: VaultFailure) -> str {
     match f {
         .WrongKey => "wrong passphrase, or a vault from another device."
         .NoDeviceKey => "the device key could not be read or made."
         .Unreadable => "the file is damaged or cannot be reached."
+        .Wiped => "everything was wiped meanwhile."
     }
 }
 
@@ -16,22 +17,31 @@ priv fn unlock(session: std.sync.Shared<std.sync.Mutex<Session>>, passphrase: Ve
     needs { std.sys.Fs, std.sys.Random, std.sys.Process, opensearch.vault.KeyMemory }
     fails { VaultFailure } {
     if passphrase.is_empty() { fail VaultFailure.WrongKey }
+    let era = session.with_mutex { mut s => s.wipes }
     let exists = std.sys.Fs.exists(paths.vault) catch { _ => fail VaultFailure.Unreadable }
     let secret: Option<[u8; 32]> = try device_secret(paths, !exists)
     let .Some(device) = secret else { fail VaultFailure.NoDeviceKey }
-    let text = if exists { load(session, passphrase, device, paths.vault)? } else {
+    let text = if exists { load(session, passphrase, device, paths.vault, era)? } else {
         opensearch.browser.create(session, passphrase, device, paths.vault)?
     }
-    session.with_mutex { mut s =>
-        s.passphrase = passphrase.clone()
-        s.device = .Some(device)
-        s.vault_exists = true
-        s.unlocked = true
+    let kept = session.with_mutex { mut s =>
+        if s.wipes != era { false } else {
+            s.passphrase = passphrase.clone()
+            s.device = .Some(device)
+            s.vault_exists = true
+            s.unlocked = true
+            true
+        }
+    }
+    if !kept {
+        // The wipe may have looked before this made its files.
+        let _ = wipe_files(passphrase, paths)
+        fail VaultFailure.Wiped
     }
     text
 }
 
-priv fn load(session: std.sync.Shared<std.sync.Mutex<Session>>, passphrase: Vec<u8>, device: [u8; 32], path: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Process, opensearch.vault.KeyMemory } fails { VaultFailure } {
+priv fn load(session: std.sync.Shared<std.sync.Mutex<Session>>, passphrase: Vec<u8>, device: [u8; 32], path: str, era: u64) -> str needs { std.sys.Fs, std.sys.Random, opensearch.vault.KeyMemory } fails { VaultFailure } {
     let v = opensearch.vault.Vault.open(path, passphrase, .Some(device)) catch {
         opensearch.vault.VaultError.AuthenticationFailed => fail VaultFailure.WrongKey
         _ => fail VaultFailure.Unreadable
@@ -40,6 +50,8 @@ priv fn load(session: std.sync.Shared<std.sync.Mutex<Session>>, passphrase: Vec<
     let got: Option<opensearch.index.InvertedIndex> = try opensearch.index.InvertedIndex.load_from_vault(v)
     let .Some(x) = got else { return "Vault unlocked. It holds no index yet." }
     session.with_mutex { mut s =>
+        // `unlock` reports the wipe.
+        if s.wipes != era { return "" }
         s.index = x.clone()
         s.vectors = opensearch.ai.Vectors.new(opensearch.ai.EMBED_DIM)
         s.learn_from(0)
@@ -47,7 +59,7 @@ priv fn load(session: std.sync.Shared<std.sync.Mutex<Session>>, passphrase: Vec<
     }
 }
 
-priv fn create(session: std.sync.Shared<std.sync.Mutex<Session>>, passphrase: Vec<u8>, device: [u8; 32], path: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Process, opensearch.vault.KeyMemory } fails { VaultFailure } {
+priv fn create(session: std.sync.Shared<std.sync.Mutex<Session>>, passphrase: Vec<u8>, device: [u8; 32], path: str) -> str needs { std.sys.Fs, std.sys.Random, opensearch.vault.KeyMemory } fails { VaultFailure } {
     let v = opensearch.vault.Vault.create(path, passphrase, opensearch.vault.KdfParams.production(), .Some(device)) catch {
         opensearch.vault.VaultError.AuthenticationFailed => fail VaultFailure.WrongKey
         _ => fail VaultFailure.Unreadable
@@ -77,15 +89,21 @@ pub fn save(session: std.sync.Shared<std.sync.Mutex<Session>>) -> u64 needs { st
     x.docs.len()
 }
 
-/// Overwrites the vault's keys if the passphrase opens it, and removes both files either way.
-priv fn wipe_files(passphrase: Vec<u8>, paths: Paths) needs { std.sys.Fs, std.sys.Random, std.sys.Process, opensearch.vault.KeyMemory } {
+/// Overwrites the vault's keys if the passphrase opens it, removes both files either way, and
+/// returns the ones that are still there.
+priv fn wipe_files(passphrase: Vec<u8>, paths: Paths) -> Vec<str> needs { std.sys.Fs, std.sys.Random, std.sys.Process, opensearch.vault.KeyMemory } {
     let device: Option<[u8; 32]> = try device_secret(paths, false)
     if !passphrase.is_empty() { let _: Option<()> = try wipe_keys(paths.vault, passphrase, device) }
-    let _ = try std.sys.Fs.remove(paths.vault)
-    let _ = try std.sys.Fs.remove(paths.device_key)
+    let left: Vec<str> = []
+    for path in [paths.vault.clone(), paths.device_key.clone()] {
+        let _ = try std.sys.Fs.remove(path)
+        let there = std.sys.Fs.exists(path) catch { _ => true }
+        if there { left.push(path.clone()) }
+    }
+    left
 }
 
-priv fn wipe_keys(path: str, passphrase: Vec<u8>, device: Option<[u8; 32]>) needs { std.sys.Fs, std.sys.Random, std.sys.Process, opensearch.vault.KeyMemory } fails { opensearch.vault.VaultError, std.sys.IoError } {
+priv fn wipe_keys(path: str, passphrase: Vec<u8>, device: Option<[u8; 32]>) needs { std.sys.Fs, std.sys.Random, opensearch.vault.KeyMemory } fails { opensearch.vault.VaultError, std.sys.IoError } {
     let v = opensearch.vault.Vault.open(path, passphrase, device)?
     defer v.close_quiet()
     v.panic_wipe()?
