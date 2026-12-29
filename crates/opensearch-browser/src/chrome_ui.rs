@@ -611,12 +611,25 @@ fn message(ctx: &egui::Context, id: &str, text: &str, choices: &[(&str, &str)], 
         .outer_margin(Margin { left: SIDE, right: SIDE, top: 0.0, bottom: 12.0 })
         .inner_margin(Margin { left: 24.0, right: 10.0, top: 9.0, bottom: 9.0 });
     egui::TopBottomPanel::top(id.to_string()).frame(frame).show_separator_line(false).show(ctx, |ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            for (i, (label, command)) in choices.iter().enumerate().rev() {
+        // The bar is as high as its text, which gets the space the choices leave.
+        let labels: Vec<_> = choices
+            .iter()
+            .enumerate()
+            .map(|(i, (label, _))| {
                 // The first choice stands out; the rest are plain.
                 let (back, ink) = if i == 0 { (BLACK, Color32::WHITE) } else { (Color32::from_white_alpha(120), BLACK) };
                 let galley = ui.painter().layout_no_wrap(label.to_string(), semibold(14.0), ink);
-                let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(32.0, 17.0), Sense::click());
+                (galley.size() + Vec2::new(32.0, 17.0), back, galley, ink)
+            })
+            .collect();
+        let taken: f32 = labels.iter().map(|(size, ..)| size.x + ui.spacing().item_spacing.x).sum();
+        let room = (ui.available_width() - taken - 8.0).max(120.0);
+        let text = ui.painter().layout(text.to_string(), medium(14.5), BLACK, room);
+        let height = labels.iter().map(|(size, ..)| size.y).fold(text.size().y, f32::max);
+        let size = Vec2::new(ui.available_width(), height);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+            for ((label, command), (size, back, galley, ink)) in choices.iter().zip(labels).rev() {
+                let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                 let back = if resp.hovered() { back.gamma_multiply(0.85) } else { back };
                 ui.painter().rect_filled(rect, rect.height() / 2.0, back);
                 ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
@@ -626,9 +639,7 @@ fn message(ctx: &egui::Context, id: &str, text: &str, choices: &[(&str, &str)], 
                     out.push(command.to_string());
                 }
             }
-            ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
-                ui.label(RichText::new(text).font(medium(14.5)).color(BLACK));
-            });
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(text));
         });
     });
 }
