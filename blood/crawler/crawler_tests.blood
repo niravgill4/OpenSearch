@@ -95,8 +95,9 @@ test "a crawl follows links, obeys robots.txt and records the link graph" {
     provide { std.sys.Random.Live, std.sys.Clock.Test, FakeSite } {
         let x = opensearch.index.InvertedIndex.new()?
         let d = Dedup.new(3)
-        let r = crawl(["https://opensearch.local/"], CrawlConfig { max_pages: 10, max_depth: 2 }, mut x, mut d)?
-        assert r.pages_indexed == 2
+        let r = crawl(["https://opensearch.local/"], CrawlConfig { max_pages: 10, max_depth: 2 }, mut d)?
+        assert r.pages.len() == 2
+        for p in r.pages { let _ = x.add_document(p.clone()) }
         assert r.edges == [(0, 1)]
         x.set_pageranks(opensearch.ranker.LinkGraph.from_edges(2, r.edges).pagerank(0.85, 10))
         let found = opensearch.ranker.search(x, "search engine", 5)

@@ -1,3 +1,115 @@
 namespace opensearch
 
-pub fn main() -> u8 { 0 }
+const USAGE: str = "usage: opensearch [--data DIR] [--helper PATH] [--browser PATH] [--port N] [--no-window]"
+
+struct Options {
+    data: str = "."
+    helper: str = ""
+    browser: str = ""
+    port: u16 = 0
+    window: bool = true
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let parsed: Option<Options> = parse(std.os.args())
+    let .Some(o) = parsed else {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    provide { std.tasks.PoolTasks, vault.KeyMemory.Live } {
+        try { run(o)? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("opensearch: could not start or stopped early")
+                return 1
+            }
+        }
+    }
+    0
+}
+
+fn parse(args: Vec<str>) -> Option<Options> {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--no-window" {
+            o.window = false
+            i += 1
+            continue
+        }
+        if i + 1 == args.len() { return .None }
+        let value = args[i + 1].clone()
+        match args[i] {
+            "--data" => o.data = value
+            "--helper" => o.helper = value
+            "--browser" => o.browser = value
+            "--port" => {
+                let n: Option<u64> = try std.text.parse_u64(value)
+                let .Some(p) = n else { return .None }
+                if p > 65535 { return .None }
+                o.port = p.to_u16()
+            }
+            _ => return .None
+        }
+        i += 2
+    }
+    .Some(o)
+}
+
+/// Runs until the window closes or Ctrl-C, and then saves an unlocked vault.
+fn run(o: Options) needs { std.sys.Host, std.tasks.Tasks, vault.KeyMemory } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.Fs.make_dir_all(o.data)?
+    let started = std.path.join(o.data, ".opensearch.onboarded")
+    let paths = browser.Paths {
+        vault: std.path.join(o.data, "opensearch.osvault")
+        device_key: std.path.join(o.data, "opensearch.device.key")
+        helper: if o.helper.is_empty() { helper_beside(std.sys.Process.self_path()?) } else { o.helper }
+    }
+    let state = std.sync.Shared.new_mutex(browser.Session.new(paths.vault, std.sys.Fs.exists(paths.vault)?, o.data, !std.sys.Fs.exists(started)?)?)
+    defer std.sync.Shared.release_mutex(move state)
+    std.sys.Fs.write(started, std.bytes.of_str("blood"))?
+
+    let blocker = net.TrackerBlocker.builtin()?
+    let key = browser.Key.new()?
+    let listener = http.listen(o.port)?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let address = "http://127.0.0.1:$port/?k=${key.ticket}"
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let inherited = browser.helper_environment()
+    let engine = if !o.window { Option.None<str> } else if o.browser.is_empty() { browser.find_engine() } else { Option.Some(o.browser.clone()) }
+    let closed = std.sync.Atomic.new(false)
+    scope {
+        let tor = fork { browser.keep_tor(state, paths.helper, inherited) }
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..browser.WORKERS { workers.push_linear(fork { browser.work(state, blocker, paths) }) }
+        let window = fork {
+            let shown = engine is .Some(program) && browser.show_window(program, address, std.path.join(o.data, ".opensearch-window-${std.sys.Process.pid()}"))
+            if shown { closed.store(true, .Release) } else { std.sys.Stdio.eprintln("Open this address, which works once: $address") }
+        }
+        let served: Option<()> = try serve_window(state, key, port, listener, signals, closed)
+        if served is .None { std.sys.Stdio.eprintln("opensearch: the window's server failed") }
+        window.cancel()
+        tor.cancel()
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move workers) { move t => t.cancel() }
+    }
+    let unlocked = state.with_mutex { mut s => s.unlocked }
+    if unlocked {
+        let saved: Option<u64> = try browser.save(state)
+        if saved is .None { std.sys.Stdio.eprintln("opensearch: the vault could not be saved") }
+    }
+}
+
+fn serve_window(state: std.sync.Shared<std.sync.Mutex<browser.Session>>, key: browser.Key, port: u16, listener: std.os.Fd, signals: std.sys.SignalWatcher, closed: std.sync.Atomic<bool>)
+    needs { std.sys.Host }
+    fails { std.sys.IoError, http.RouteConflict } {
+    provide { browser.Window(state, key, port) } {
+        http.serve_on_signals(listener, signals, http.ServeOptions { tick_ms: .Some(250), drain_ms: 500 }, { _ => if closed.load(.Acquire) { .Stop } else { .Continue } })?
+    }
+}
+
+/// The helper program next to this one.
+fn helper_beside(own: str) -> str {
+    let name = if std.os.target() is .Windows { "opensearch-helper.exe" } else { "opensearch-helper" }
+    std.path.join(std.path.parent(own) ?? ".", name)
+}

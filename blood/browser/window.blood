@@ -1,0 +1,134 @@
+namespace opensearch.browser
+
+const COOKIE: str = "opensearch_window"
+
+// No document may load anything from outside, and pages in the frame run no script.
+const SHELL_POLICY: str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+const PAGE_POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-same-origin allow-forms"
+
+@derive(std.Json)
+struct TabView { id: u64, title: str, tor: bool }
+
+@derive(std.Json)
+struct View {
+    tabs: Vec<TabView>
+    active: u64
+    url: str
+    address: str
+    external: bool
+    can_back: bool
+    can_forward: bool
+    tor: bool
+    offline: bool
+    tor_default: bool
+    web_search: bool
+    unlocked: bool
+    busy: bool
+    revision: u64
+    documents: u64
+    status: str
+    tor_status: str
+    error: str
+}
+
+/// What lets the window in, and nobody else on this computer: a ticket that opens it once, and the
+/// secret cookie the ticket is exchanged for.
+pub struct Key {
+    pub ticket: str
+    pub cookie: str
+    pub used: std.sync.Atomic<bool>
+}
+
+pub fn Key.new() -> Key needs { std.sys.Random } fails { std.os.Errno } {
+    Key { ticket: std.enc.hex_str(std.sys.Random.bytes(32)?), cookie: std.enc.hex_str(std.sys.Random.bytes(32)?), used: std.sync.Atomic.new(false) }
+}
+
+/// Serves the window on `http://127.0.0.1:port`. A website cannot reach it: the cookie, the exact
+/// `Host` and, for commands, a header no other origin may send are all required.
+pub layer Window(session: std.sync.Shared<std.sync.Mutex<Session>>, key: Key, port: u16): http.App needs { std.sys.Fs, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/shell.js", 1)?
+        b.add(.Get, "/shell.css", 2)?
+        b.add(.Get, "/view", 3)?
+        b.add(.Get, "/state", 4)?
+        b.add(.Post, "/do", 5)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let own = "127.0.0.1:$port"
+        if (req.header("Host") ?? "") != own { return refuse() }
+        if req.route_id() == 0 && !req.query().is_empty() { return enter(req, key) }
+        if !holds_cookie(req, key.cookie) { return refuse() }
+        match req.route_id() {
+            0 => reply(SHELL_HTML, "text/html; charset=utf-8", SHELL_POLICY)
+            1 => reply(SHELL_JS, "text/javascript; charset=utf-8", SHELL_POLICY)
+            2 => reply(SHELL_CSS, "text/css; charset=utf-8", SHELL_POLICY)
+            3 => reply(session.with_mutex { mut s => s.page() }, "text/html; charset=utf-8", PAGE_POLICY)
+            4 => state_of(session)
+            _ => {
+                if (req.header("X-OpenSearch") ?? "") != "1" || (req.header("Origin") ?? "") != "http://$own" { return refuse() }
+                let command = std.bytes.to_str(req.body_bytes()) ?? ""
+                session.with_mutex { mut s => s.run(command) }
+                state_of(session)
+            }
+        }
+    }
+}
+
+priv fn refuse() -> http.Response { http.Response.text(403, "Open OpenSearch from its own window.") }
+
+priv fn holds_cookie(req: http.Request, secret: str) -> bool {
+    let sent = http.Cookie.get(req.header("Cookie") ?? "", COOKIE) ?? ""
+    std.crypto.ct_eq(sent, secret)
+}
+
+/// Exchanges the ticket for the cookie, once.
+priv fn enter(req: http.Request, key: Key) -> http.Response {
+    let sent = std.bytes.to_str(req.query()) ?? ""
+    if !std.crypto.ct_eq(sent, "k=${key.ticket}") || key.used.swap(true, .AcqRel) { return refuse() }
+    http.Response.text(303, "")
+        .with_header("Location", "/")
+        .with_header("Set-Cookie", "$COOKIE=${key.cookie}; HttpOnly; SameSite=Strict; Path=/")
+}
+
+priv fn reply(body: str, kind: str, policy: str) -> http.Response {
+    http.Response.text(200, body.clone())
+        .with_content_type(kind)
+        .with_header("Content-Security-Policy", policy)
+        .with_header("Cache-Control", "no-store")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+priv fn state_of(session: std.sync.Shared<std.sync.Mutex<Session>>) -> http.Response {
+    let view = session.with_mutex { mut s => s.view() }
+    http.Response.json(200, view).with_header("Cache-Control", "no-store")
+}
+
+priv fn Session.view(s: Session) -> View {
+    let t = s.tabs[s.active]
+    let url = s.url()
+    let tabs: Vec<TabView> = s.tabs.map { x => TabView { id: x.id, title: x.title.clone(), tor: x.tor } }
+    View {
+        tabs
+        active: s.active
+        url: url.clone()
+        address: if t.results is .Some(r) { r.query.clone() } else if url == HOME { "" } else { url }
+        external: s.is_external()
+        can_back: t.at > 0
+        can_forward: t.at + 1 < t.history.len()
+        tor: t.tor
+        offline: s.offline
+        tor_default: s.tor_default
+        web_search: s.web_search
+        unlocked: s.unlocked
+        busy: s.running > 0 || !s.jobs.is_empty()
+        revision: s.revision
+        documents: s.index.docs.len()
+        status: s.status.clone()
+        tor_status: s.tor_status.clone()
+        error: s.error.clone() ?? ""
+    }
+}

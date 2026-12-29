@@ -1,0 +1,92 @@
+namespace opensearch.browser
+
+const LOOK_AGAIN: std.time.Duration = std.time.millis(200)
+
+/// Starts the helper's Tor client once somebody wants Tor, and keeps the session told how it is
+/// doing. `inherited` is its environment. Runs until the task scope around it is cancelled.
+pub fn keep_tor(session: std.sync.Shared<std.sync.Mutex<Session>>, helper: str, inherited: Vec<str>) needs { std.sys.Net, std.sys.Random, std.sys.Process, std.tasks.Tasks } {
+    while true {
+        std.tasks.sleep(LOOK_AGAIN) catch { _ => return }
+        let start = session.with_mutex { mut s => s.tor_wanted && !s.offline }
+        if !start { continue }
+        set_tor(session, .None, "Starting")
+        let why = "stopped"
+        run_tor(session, helper, inherited) catch { _ => why = "could not start" }
+        // Only a new use of Tor starts it again.
+        session.with_mutex { mut s =>
+            s.tor_wanted = false
+            s.tor_port = .None
+            s.tor_status = if s.offline { "Standby" } else { "Unavailable, the helper $why" }
+        }
+    }
+}
+
+priv fn set_tor(session: std.sync.Shared<std.sync.Mutex<Session>>, port: Option<u16>, status: str) {
+    session.with_mutex { mut s =>
+        s.tor_port = port
+        s.tor_status = status.clone()
+    }
+}
+
+/// The part of this program's environment that the helper needs, as `NAME=value`: where a program
+/// may keep its files.
+pub fn helper_environment() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for name in ["HOME", "PATH", "XDG_CACHE_HOME", "XDG_DATA_HOME", "SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    env
+}
+
+/// Runs the helper until it stops, the session goes offline, or the task is cancelled. The helper
+/// reports over a loopback connection and ends when that closes, even if this program crashes.
+priv fn run_tor(session: std.sync.Shared<std.sync.Mutex<Session>>, helper: str, inherited: Vec<str>) needs { std.sys.Net, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    // Goes through the environment, which other users of this computer cannot read.
+    let secret = std.enc.hex_str(std.sys.Random.bytes(32)?)
+    let cmd = std.sys.command(helper)
+    std.sys.arg(mut cmd, "tor")
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    let env = inherited.clone()
+    env.push("OPENSEARCH_REPORT=${std.sys.Net.local_port(listener)?} $secret")
+    cmd.env = .Some(env)
+    scope {
+        let reports = fork { let _: Option<()> = try follow(session, listener, secret) }
+        defer reports.cancel()
+        let _ = std.sys.Process.run_status(cmd)?
+    }
+}
+
+priv fn follow(session: std.sync.Shared<std.sync.Mutex<Session>>, listener: std.os.Fd, secret: str) needs { std.sys.Net, std.sys.Random, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let client = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move client)
+    let port: Option<u16> = .None
+    let trusted = false
+    let got = std.bytes.Bytes.new()
+    while true {
+        // The helper reports every second, so this wait is short and cancellation is noticed.
+        if std.sys.Net.recv_upto(client, mut got, 4096)? == 0 { return }
+        if session.with_mutex({ mut s => s.offline }) { return }
+        let text = got.to_str() ?? ""
+        let end: Option<u64> = try std.text.rfind(text, "\n")
+        let .Some(to) = end else { continue }
+        for line in std.text.lines(std.text.concat("", text[0..to])) {
+            if !trusted {
+                if !std.crypto.ct_eq(line, secret) { return }
+                trusted = true
+            }
+            if line.starts_with("port ") {
+                let n: Option<u64> = try std.text.parse_u64(line[5..line.len()])
+                if n is .Some(p) { port = .Some(p.to_u16()) }
+            }
+            if line.starts_with("status ") {
+                let status = std.text.concat("", line[7..line.len()])
+                // The port answers before Tor can carry anything, so it counts only from here.
+                set_tor(session, if status == "Connected" { port } else { .None }, status)
+            }
+        }
+        got = std.bytes.Bytes.from_vec(std.bytes.of_str(text[to + 1..text.len()]))
+    }
+}

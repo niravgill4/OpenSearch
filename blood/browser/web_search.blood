@@ -1,0 +1,136 @@
+/// Reads the web search's answers. The addresses are DuckDuckGo's script-free page and image list,
+/// and Wikimedia Commons for images when that list is empty.
+namespace opensearch.browser.web_search
+
+const MAX_HITS: u64 = 30
+const MAX_IMAGES: u64 = 24
+
+pub struct Hit {
+    pub url: str
+    pub title: str
+    pub snippet: str
+}
+
+pub struct Found {
+    pub hits: Vec<Hit>
+    /// The query string of the next page.
+    pub more: Option<str>
+}
+
+pub fn results_url(query_string: str) -> str { "https://html.duckduckgo.com/html/?$query_string" }
+
+/// `text` as a form value, such as `q=${form_value(query)}`.
+pub fn form_value(text: str) -> str {
+    let out = ""
+    std.url.encode_form(mut out, text)
+    out
+}
+
+pub fn read_results(page: str) -> Found {
+    let dom = opensearch.markup.parse(page)
+    let hits: Vec<Hit> = []
+    for r in dom.find_all(0, { d, i => d.has_class(i, "result") }) {
+        if hits.len() == MAX_HITS { break }
+        let links = dom.find_all(r, { d, i => d.nodes[i].name == "a" && d.has_class(i, "result__a") })
+        if links.is_empty() { continue }
+        let title = tidy(dom.text(links[0]))
+        let url = target_of(dom.attribute(links[0], "href") ?? "")
+        if title.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")) { continue }
+        let bodies = dom.find_all(r, { d, i => d.has_class(i, "result__snippet") })
+        hits.push(Hit { url, title, snippet: if bodies.is_empty() { "" } else { tidy(dom.text(bodies[0])) } })
+    }
+    Found { hits, more: next_page(dom) }
+}
+
+/// The hidden fields of the "Next" form, as a query string.
+priv fn next_page(dom: opensearch.markup.Dom) -> Option<str> {
+    let out = ""
+    for box in dom.find_all(0, { d, i => d.has_class(i, "nav-link") }) {
+        for i in dom.find_all(box, { d, i => d.nodes[i].name == "input" && (d.attribute(i, "type") ?? "") == "hidden" }) {
+            let .Some(name) = dom.attribute(i, "name") else { continue }
+            if !out.is_empty() { out.push("&") }
+            std.url.encode_form(mut out, name)
+            out.push("=")
+            std.url.encode_form(mut out, dom.attribute(i, "value") ?? "")
+        }
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// The address behind DuckDuckGo's redirect link, so that opening a result does not report it.
+pub fn target_of(href: str) -> str {
+    let at: Option<u64> = try std.text.find_from(href, "uddg=", 0)
+    if at is .Some(i) {
+        let piece = std.text.split(std.text.concat("", href[i..href.len()]), "&")[0].clone()
+        let value = opensearch.crawler.decode_pair(piece).value
+        if !value.is_empty() { return value }
+    }
+    if href.starts_with("//") { "https:$href" } else { href.clone() }
+}
+
+/// Collapses white space and drops the space markup leaves before punctuation.
+pub fn tidy(raw: str) -> str {
+    let out = std.text.join(std.text.split_whitespace(raw), " ")
+    for mark in [",", ".", "!", "?", ":", ";"] { out = out.replace(" $mark", mark) }
+    out
+}
+
+/// The token the image list asks for, from the ordinary search page.
+pub fn image_token(page: str) -> Option<str> {
+    for mark in ["vqd=\"", "vqd='", "vqd="] {
+        let at: Option<u64> = try std.text.find_from(page, mark, 0)
+        let .Some(i) = at else { continue }
+        let b: [u8] = page
+        let from = i + mark.len()
+        let to = from
+        while to < b.len && (b[to] == '-' || (b[to] >= '0' && b[to] <= '9') || (b[to] >= 'a' && b[to] <= 'z') || (b[to] >= 'A' && b[to] <= 'Z')) { to += 1 }
+        if to - from >= 8 { return .Some(std.text.concat("", page[from..to])) }
+    }
+    .None
+}
+
+pub fn image_list_url(query: str, token: str) -> str { "https://duckduckgo.com/i.js?l=us-en&o=json&q=${form_value(query)}&vqd=$token&f=,,,&p=1" }
+
+pub fn commons_url(query: str) -> str {
+    "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${form_value(query)}&gsrnamespace=6&gsrlimit=20&prop=imageinfo&iiprop=url&iiurlwidth=400&format=json"
+}
+
+/// Pictures from DuckDuckGo's image list; empty when `json` is something else.
+pub fn read_images(json: str) -> Vec<opensearch.browser.ImageHit> {
+    let got: Option<Vec<opensearch.browser.ImageHit>> = try images_of(json)
+    got ?? []
+}
+
+priv fn images_of(json: str) -> Vec<opensearch.browser.ImageHit> fails { std.json.Bad } {
+    let out: Vec<opensearch.browser.ImageHit> = []
+    let list = std.json.Cursor.new(json).field("results")?
+    while out.len() < MAX_IMAGES && list.next_elem()? is .Some(item) {
+        let image = item.str_or("image", "")?
+        push_image(mut out, item.str_or("title", "Image")?, item.str_or("url", image)?, item.str_or("thumbnail", image)?)
+    }
+    out
+}
+
+/// Pictures from Wikimedia Commons; empty when `json` is something else.
+pub fn read_commons(json: str) -> Vec<opensearch.browser.ImageHit> {
+    let got: Option<Vec<opensearch.browser.ImageHit>> = try commons_of(json)
+    got ?? []
+}
+
+priv fn commons_of(json: str) -> Vec<opensearch.browser.ImageHit> fails { std.json.Bad } {
+    let out: Vec<opensearch.browser.ImageHit> = []
+    let pages = std.json.Cursor.new(json).field("query")?.field("pages")?
+    while pages.next_field()? is .Some(page) {
+        let title = page.value.str_or("title", "Image")?.replace("File:", "")
+        let .Some(infos) = page.value.get_field("imageinfo")? else { continue }
+        let .Some(info) = infos.next_elem()? else { continue }
+        let image = info.str_or("url", "")?
+        push_image(mut out, title, info.str_or("descriptionurl", image)?, info.str_or("thumburl", image)?)
+    }
+    out
+}
+
+priv fn push_image(mut out: Vec<opensearch.browser.ImageHit>, title: str, source: str, thumb: str) {
+    if source.is_empty() || thumb.is_empty() { return }
+    out.push(opensearch.browser.ImageHit { title: title.clone(), source_url: source.clone(), domain: opensearch.browser.host_of(source), thumb_url: thumb.clone() })
+}

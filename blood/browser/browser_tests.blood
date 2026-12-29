@@ -1,0 +1,165 @@
+namespace opensearch.browser
+
+fn fresh() -> Session needs { std.sys.Random } fails { std.sys.IoError } { Session.new("/nowhere/x.osvault", false, ".", false)? }
+
+test "a page keeps its words and links and loses everything else" {
+    let d = read_document("https://a.example/dir/", "<title>T</title><script>evil()</script><h1>Hi <b>there</b></h1>loose text<p>See <a href='next?x=1'>the\n next</a> page.</p><a href='javascript:evil()'>no</a><ul><li><p>one</p></li></ul><pre>a\n  b</pre><noscript>gone</noscript>")
+    assert d.title == "T"
+    assert d.blocks[0].kind == .Heading { level: 1 }
+    assert std.text.join(d.blocks[0].parts.map { p => p.text.clone() }, "") == "Hi there"
+    assert d.blocks[1].parts == [Part { text: "loose text", link: .None }]
+    assert d.blocks[2].parts[1] == Part { text: "the next", link: .Some("https://a.example/dir/next?x=1") }
+    let page = web_page("https://a.example/", d)
+    assert !page.contains("evil") && !page.contains("gone")
+    assert page.contains("<li>one</li>") && page.contains("<pre>a\n  b</pre>")
+}
+
+test "hostile titles and addresses stay text in every page" {
+    let bad = "\"><script>x</script>'"
+    let hit = opensearch.ranker.SearchResult { doc_id: 0, url: "https://a.example/$bad", title: bad.clone(), snippet: bad.clone(), score: 1.0 }
+    let r = Results {
+        query: bad.clone()
+        response: opensearch.ranker.SearchResponse { results: [hit], total_hits: 1, terms: ["script"] }
+        elapsed_ns: 1234567
+        overview: .Some(opensearch.ai.Overview { summary: bad.clone(), citations: [opensearch.ai.Citation { number: 1, title: bad.clone(), url: bad.clone() }] })
+        images: [ImageHit { title: bad.clone(), source_url: bad.clone(), domain: bad.clone(), thumb_url: bad.clone(), thumb: bad.clone() }]
+    }
+    let pages: Vec<str> = [results_page(r, 1, "x"), index_page(1, bad, bad, .Some(bad.clone())), home_page(1, [bad.clone()], false), local_file_page(bad, bad)]
+    r.section = "images"
+    pages.push(results_page(r, 1, "x"))
+    for p in pages {
+        assert !p.contains("<script>")
+        assert !p.contains("https://a.example/\"")
+        assert !p.contains("{{")
+    }
+    assert pages[0].contains("0.0012 seconds")
+    // Showing results must not contact the sites in them.
+    assert !pages[0].contains("<img")
+}
+
+test "web results are read, unwrapped and paged" {
+    let found = web_search.read_results("<div class='result results_links'><a class='result__a' href='//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.example%2Fx%3Fy%3D1&rut=z'>Best <b>pie</b> , ever .</a><a class='result__snippet'>Try  it !</a></div><div class='result'><a class='result__a' href='ftp://x'>bad</a></div><div class='nav-link'><form><input type='submit' value='Next'><input type='hidden' name='q' value='a b'><input type='hidden' name='s' value='30'></form></div>")
+    assert found.hits.len() == 1
+    assert found.hits[0].url == "https://a.example/x?y=1"
+    assert found.hits[0].title == "Best pie, ever."
+    assert found.hits[0].snippet == "Try it!"
+    assert found.more == .Some("q=a+b&s=30")
+    assert web_search.image_token("x vqd=\"4-12345678\" y") == .Some("4-12345678")
+    let images = web_search.read_images(r#"{"results":[{"title":"P","image":"https://i.example/a.jpg","thumbnail":"https://t.example/a.jpg","url":"https://www.site.example/p","height":3},{"title":"none"}]}"#)
+    assert images.len() == 1
+    assert images[0].domain == "site.example"
+    let commons = web_search.read_commons(r#"{"query":{"pages":{"12":{"title":"File:Cat.jpg","imageinfo":[{"url":"https://u.example/c.jpg","thumburl":"https://u.example/t.jpg","descriptionurl":"https://commons.wikimedia.org/wiki/Cat"}]}}}}"#)
+    assert commons[0].title == "Cat.jpg"
+    assert web_search.read_images("not json").is_empty()
+}
+
+test "tabs keep their own history and the last one stays" {
+    provide { std.sys.Host } {
+        let s = fresh()?
+        s.run("submit:first words")
+        s.run("open_vault")
+        assert s.url() == "opensearch://vault"
+        s.run("back")
+        assert s.url() == "opensearch://search?q=first words"
+        s.run("home")
+        s.run("forward")
+        assert s.url() == "opensearch://home"
+        s.run("new_tor_tab")
+        assert s.tabs.len() == 2 && s.tabs[1].tor && s.active == 1
+        s.run("close_tab:1")
+        assert s.active == 0 && s.tabs[0].id == 2
+        s.run("close_tab:2")
+        assert s.tabs.len() == 1
+        s.run("no_such_command:x")
+        s.run("page:99999999999999999999999")
+    }
+}
+
+test "a web page can only link to web pages, and plain http is upgraded" {
+    provide { std.sys.Host } {
+        let s = fresh()?
+        s.run("submit:a.example/x")
+        assert s.url() == "https://a.example/x" && s.is_external()
+        for bad in ["link:file:///etc/passwd", "link:opensearch://vault", "link:vault_wipe", "link:javascript:x"] {
+            s.run(bad)
+            assert s.url() == "https://a.example/x"
+        }
+        s.run("link:http://b.example/")
+        assert s.url() == "https://b.example/"
+    }
+}
+
+test "a new route reloads the page, offline asks nothing, and late answers are dropped" {
+    provide { std.sys.Host } {
+        let s = fresh()?
+        s.run("submit:a.example")
+        assert s.jobs.len() == 1
+        let old = s.tabs[0].visit
+        s.run("set_mode:tor")
+        assert s.jobs[1] is .Open { tor: true, .. }
+        s.add_document_view(1, old, Document { title: "late", blocks: [] })
+        assert s.tabs[0].document is .None
+        s.jobs = []
+        s.run("set_mode:offline")
+        s.run("submit:b.example")
+        s.run("submit:some words")
+        s.run("tab:images")
+        s.run("crawl:c.example")
+        assert s.jobs.is_empty()
+    }
+}
+
+test "panic wipe leaves nothing in memory" {
+    provide { std.sys.Host } {
+        let s = fresh()?
+        let _ = s.index.add_document(opensearch.index.DocumentInput { url: "file:///a", title: "secret plan", body: "secret plan" })
+        s.learn_from(0)
+        s.passphrase = std.bytes.of_str("pass")
+        s.unlocked = true
+        s.run("submit:secret")
+        s.run("vault_wipe")
+        assert s.index.docs.is_empty() && s.vectors.len() == 0 && s.passphrase.is_empty() && !s.unlocked
+        assert s.index.autocomplete("sec", 5).is_empty()
+        assert s.tabs.len() == 1 && s.tabs[0].history == ["opensearch://home"]
+        assert s.jobs.len() == 1
+        s.run("submit:secret")
+        assert opensearch.ranker.search(s.index, "secret", 5).total_hits == 0
+    }
+}
+
+fn html_headers() -> http.ClientHeaders fails { http.InvalidHeader } {
+    let h = http.ClientHeaders.new()
+    h.append("Content-Type", "text/html")?
+    h
+}
+
+test "jobs open pages, add web results, crawl, and obey the offline lock" {
+    let config = http.ClientStubConfig {
+        routes: [
+            http.StubRoute.ok(.Get, .Url { url: "https://a.example/p" }, 200, html_headers()?, std.bytes.of_str("<title>Pie page</title><p>All about pie and apples in one place.</p>"))
+            http.StubRoute.ok(.Get, .Url { url: "https://html.duckduckgo.com/html/?q=pie" }, 200, html_headers()?, std.bytes.of_str("<div class='result'><a class='result__a' href='https://b.example/pie'>Pie</a><a class='result__snippet'>Good pie.</a></div>"))
+        ]
+    }
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, http.Client.Stub(move config) } {
+        let blocker = opensearch.net.TrackerBlocker.builtin()?
+        let first = fresh()?
+        first.run("submit:https://a.example/p")
+        let state = std.sync.Shared.new_mutex(first)
+        defer std.sync.Shared.release_mutex(move state)
+        online(state, state.with_mutex { mut s => s.jobs.remove(0) ?? Job.Save }, blocker)
+        assert state.with_mutex { mut s => s.tabs[0].title.clone() } == "Pie page"
+        online(state, .Crawl { url: "https://a.example/p", tor: false }, blocker)
+        assert state.with_mutex { mut s => s.index.docs.len() } == 1
+        state.with_mutex { mut s => s.run("submit:pie") }
+        online(state, state.with_mutex { mut s => s.jobs.remove(0) ?? Job.Save }, blocker)
+        let page = state.with_mutex { mut s => s.page() }
+        assert page.contains("https://b.example/pie") && page.contains("Pie page")
+        state.with_mutex { mut s => s.run("submit:https://a.example/p") }
+        let job = state.with_mutex { mut s =>
+            s.offline = true
+            s.jobs.remove(0) ?? Job.Save
+        }
+        online(state, job, blocker)
+        assert (state.with_mutex { mut s => s.error.clone() ?? "" }).contains("Offline Lock")
+    }
+}

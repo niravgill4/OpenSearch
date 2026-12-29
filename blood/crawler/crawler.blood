@@ -25,13 +25,15 @@ pub struct CrawlConfig {
 }
 
 pub struct CrawlReport {
-    pub pages_indexed: u64
-    /// Links between indexed pages, for [[opensearch.ranker.LinkGraph.from_edges]].
+    /// The pages found, to hand to [[opensearch.index.InvertedIndex.add_document]].
+    pub pages: Vec<opensearch.index.DocumentInput>
+    /// Links between `pages`, by position.
     pub edges: Vec<(u32, u32)>
 }
 
-/// Follows links from `seeds`, breadth first per host, and indexes the HTML pages it finds.
-pub fn crawl(seeds: Vec<str>, config: CrawlConfig, mut index: opensearch.index.InvertedIndex, mut dedup: Dedup) -> CrawlReport
+/// Follows links from `seeds`, breadth first per host, and collects the HTML pages it finds. It
+/// touches no index, so a slow crawl holds nothing up.
+pub fn crawl(seeds: Vec<str>, config: CrawlConfig, mut dedup: Dedup) -> CrawlReport
     needs { PageFetcher, std.sys.Clock, std.sys.Random }
     fails { std.sys.IoError } {
     let frontier = Frontier.new(config.max_depth)?
@@ -39,9 +41,9 @@ pub fn crawl(seeds: Vec<str>, config: CrawlConfig, mut index: opensearch.index.I
     let robots: std.SecureMap<str, Robots> = std.SecureMap.new()?
     let ids: std.SecureMap<str, u32> = std.SecureMap.new()?
     let links: Vec<(u32, str)> = []
-    let indexed: u64 = 0
+    let pages: Vec<opensearch.index.DocumentInput> = []
 
-    while indexed < config.max_pages && !frontier.is_empty() {
+    while pages.len() < config.max_pages && !frontier.is_empty() {
         let .Some(task) = frontier.pop(std.sys.Clock.now()) else {
             std.sys.Clock.sleep(std.time.millis(10))
             continue
@@ -59,7 +61,8 @@ pub fn crawl(seeds: Vec<str>, config: CrawlConfig, mut index: opensearch.index.I
         let page = read_page(task.url, reply.body)
         if page.body.is_empty() || dedup.seen(page.body) { continue }
 
-        let id = index.add_document(opensearch.index.DocumentInput {
+        let id = pages.len().to_u32()
+        pages.push(opensearch.index.DocumentInput {
             url: task.url.clone(),
             domain: task.host,
             title: if page.title.is_empty() { task.url.clone() } else { page.title },
@@ -68,7 +71,6 @@ pub fn crawl(seeds: Vec<str>, config: CrawlConfig, mut index: opensearch.index.I
             timestamp_unix: (std.sys.Clock.wall().ns / 1000000000).to_u64(),
         })
         ids.insert(task.url.clone(), id)
-        indexed += 1
         for l in page.links {
             links.push((id, l.url.clone()))
             let _ = frontier.push(l.url, task.depth + 1)
@@ -79,7 +81,7 @@ pub fn crawl(seeds: Vec<str>, config: CrawlConfig, mut index: opensearch.index.I
     for l in links {
         if ids.get_cloned_str(l.1) is .Some(to) { edges.push((l.0, to)) }
     }
-    CrawlReport { pages_indexed: indexed, edges }
+    CrawlReport { pages, edges }
 }
 
 priv fn is_page(r: Fetched) -> bool {

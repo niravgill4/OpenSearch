@@ -1,0 +1,465 @@
+namespace opensearch.browser
+
+const HOME: str = "opensearch://home"
+const WELCOME: str = "opensearch://welcome"
+const VAULT: str = "opensearch://vault"
+const INDEX: str = "opensearch://index"
+const SEARCH: str = "opensearch://search?q="
+const RESULTS_WANTED: u64 = 100
+/// Below this many local results, the web is asked too.
+const ENOUGH_LOCAL: u64 = 15
+const MAX_FILE_BYTES: u64 = 4194304
+
+pub struct Tab {
+    pub id: u64
+    pub title: str
+    /// The addresses visited, and which one is open.
+    pub history: Vec<str>
+    pub at: u64
+    pub tor: bool
+    pub results: Option<Results>
+    pub document: Option<Document>
+    /// Changes with every navigation, so that a late answer to an older one is dropped.
+    pub visit: u64
+}
+
+/// Work that may take long. A worker does it while the window stays usable.
+pub enum Job {
+    Open { tab: u64, visit: u64, url: str, tor: bool }
+    WebSearch { tab: u64, visit: u64, query: str, form: str, tor: bool }
+    Images { tab: u64, visit: u64, query: str, tor: bool }
+    Crawl { url: str, tor: bool }
+    Unlock { passphrase: Vec<u8> }
+    Save
+    /// Destroys the vault's keys and its file. The memory is already empty by then.
+    Wipe { passphrase: Vec<u8> }
+}
+
+/// Everything the browser holds in memory. One lock guards it, and nobody waits for the network
+/// or the vault's key derivation while holding that lock.
+pub struct Session {
+    pub tabs: Vec<Tab>
+    pub active: u64
+    pub jobs: Vec<Job> = []
+    /// Jobs taken but not finished.
+    pub running: u64 = 0
+    pub index: opensearch.index.InvertedIndex
+    pub vectors: opensearch.ai.Vectors
+    pub dedup: opensearch.crawler.Dedup
+    pub offline: bool = false
+    pub tor_default: bool = false
+    pub web_search: bool = true
+    /// Where Tor listens, once it does.
+    pub tor_port: Option<u16> = .None
+    /// Set by the first use of Tor; nothing contacts the Tor network before.
+    pub tor_wanted: bool = false
+    pub tor_status: str = "Standby"
+    pub vault_path: str
+    pub vault_exists: bool
+    pub unlocked: bool = false
+    pub passphrase: Vec<u8> = []
+    pub device: Option<[u8; 32]> = .None
+    pub crawl_url: str = "https://en.wikipedia.org/wiki/Blood"
+    pub folder: str
+    pub error: Option<str> = .None
+    pub notice: Option<str> = .None
+    pub status: str = "Shielded"
+    /// Changes whenever the page on screen may differ.
+    pub revision: u64 = 1
+    priv next_id: u64 = 2
+}
+
+pub fn Session.new(vault_path: str, vault_exists: bool, folder: str, first_run: bool) -> Session needs { std.sys.Random } fails { std.sys.IoError } {
+    Session {
+        tabs: [new_tab(1, false, if first_run { WELCOME } else { HOME })]
+        active: 0
+        index: opensearch.index.InvertedIndex.new()?
+        vectors: opensearch.ai.Vectors.new(opensearch.ai.EMBED_DIM)
+        dedup: opensearch.crawler.Dedup.new(3)
+        vault_path: vault_path.clone()
+        vault_exists
+        folder: folder.clone()
+    }
+}
+
+priv fn new_tab(id: u64, tor: bool, url: str) -> Tab {
+    Tab { id, title: page_title(url), history: [url.clone()], at: 0, tor, results: .None, document: .None, visit: 0 }
+}
+
+priv fn page_title(url: str) -> str {
+    if url == HOME { return "New Tab" }
+    if url == WELCOME { return "Welcome (Beta)" }
+    if url == VAULT { return "Encrypted Vault" }
+    if url == INDEX { return "Index Library" }
+    if url.starts_with("file://") {
+        let slash: Option<std.text.Pair> = try std.text.rsplit_once(url, "/")
+        if slash is .Some(p) { return p.after }
+    }
+    let query = search_of(url)
+    if query is .Some(q) { "$q - OpenSearch" } else { host_of(url) }
+}
+
+priv fn search_of(url: str) -> Option<str> {
+    if url.starts_with(SEARCH) { .Some(std.text.concat("", url[SEARCH.len()..url.len()])) } else { .None }
+}
+
+pub fn Session.url(s: Session) -> str {
+    let t = s.tabs[s.active]
+    t.history[t.at].clone()
+}
+
+/// Whether the open page came from the web. Its links may lead only to other web pages.
+pub fn Session.is_external(s: Session) -> bool { is_web(s.url()) }
+
+priv fn is_web(url: str) -> bool { url.starts_with("http://") || url.starts_with("https://") }
+
+/// Does what the window asked for, in the Rust version's command words (`search:cats`, `home`).
+/// Unknown commands do nothing.
+pub fn Session.run(mut s: Session, command: str) needs { std.sys.Clock, std.sys.Fs } {
+    s.revision += 1
+    let colon: Option<std.text.Pair> = try std.text.split_once(command, ":")
+    let (word, rest) = if colon is .Some(p) { (p.before, p.after) } else { (command.clone(), "") }
+    match word {
+        "search" => s.search(rest)
+        "nav" | "submit" => s.submit(rest)
+        "link" => if is_web(rest) { s.open(rest) }
+        "home" => s.visit(HOME)
+        "open_welcome" => s.visit(WELCOME)
+        "open_vault" => s.visit(VAULT)
+        "open_index" => s.visit(INDEX)
+        "finish_onboarding" => s.visit(HOME)
+        "open_vault_onboarding" => s.visit(VAULT)
+        "back" => s.step(false)
+        "forward" => s.step(true)
+        "reload" => {
+            let url = s.url()
+            s.show(url)
+        }
+        "new_tab" => s.add_tab(s.tor_default)
+        "new_tor_tab" => s.add_tab(true)
+        "switch_tab" => s.switch_to(rest)
+        "close_tab" => s.close_tab(rest)
+        "tab" => s.show_section(rest)
+        "more" | "next_page" => s.turn_page(s.page_number() + 1)
+        "prev_page" => s.turn_page(std.num.max<u64>(s.page_number(), 2) - 1)
+        "page" => {
+            let n: Option<u64> = try std.text.parse_u64(rest)
+            s.turn_page(n ?? 1)
+        }
+        "vault_submit" => s.jobs.push(.Unlock { passphrase: std.bytes.of_str(rest) })
+        "vault_save" => if s.unlocked { s.jobs.push(.Save) } else { s.error = .Some("Unlock your vault before saving.") }
+        "vault_wipe" => s.wipe()
+        "crawl" => s.crawl(std.text.trim(rest))
+        "index_folder" => s.add_folder(std.text.trim(rest))
+        "set_mode" => s.set_mode(rest)
+        "set_web_search" => s.web_search = rest == "on"
+        "dismiss" => s.error = .None
+        _ => {}
+    }
+}
+
+/// Goes to `url` and forgets the pages that were ahead.
+priv fn Session.visit(mut s: Session, url: str) needs { std.sys.Clock, std.sys.Fs } {
+    if s.url() != url {
+        let i = s.active
+        let keep = s.tabs[i].at + 1
+        s.tabs[i].history.truncate(keep)
+        s.tabs[i].history.push(url.clone())
+        s.tabs[i].at = keep
+    }
+    s.show(url)
+}
+
+priv fn Session.step(mut s: Session, forward: bool) needs { std.sys.Clock, std.sys.Fs } {
+    let i = s.active
+    let at = s.tabs[i].at
+    if forward {
+        if at + 1 >= s.tabs[i].history.len() { return }
+        s.tabs[i].at = at + 1
+    } else {
+        if at == 0 { return }
+        s.tabs[i].at = at - 1
+    }
+    let url = s.url()
+    s.show(url)
+}
+
+/// Loads what the open tab shows for `url`, its current address.
+priv fn Session.show(mut s: Session, url: str) needs { std.sys.Clock } {
+    let i = s.active
+    s.error = .None
+    if url == VAULT || url == INDEX { s.notice = .None }
+    s.tabs[i].visit += 1
+    s.tabs[i].title = page_title(url)
+    s.tabs[i].results = .None
+    s.tabs[i].document = .None
+    let query = search_of(url)
+    if query is .Some(q) { return s.find(q) }
+    if !is_web(url) { return }
+    if s.offline {
+        s.error = .Some("Offline Lock is active, so websites cannot open.")
+        return
+    }
+    let t = s.tabs[i]
+    s.jobs.push(.Open { tab: t.id, visit: t.visit, url: url.clone(), tor: t.tor })
+}
+
+/// What the address bar holds: an address, or words to search for.
+priv fn Session.submit(mut s: Session, raw: str) needs { std.sys.Clock, std.sys.Fs } {
+    let input = std.text.trim(raw)
+    if input.is_empty() { return }
+    match input {
+        "opensearch://home" | "opensearch://welcome" | "opensearch://vault" | "opensearch://index" => return s.visit(input)
+        _ => {}
+    }
+    if is_web(input) || input.starts_with("file://") || (!input.contains(" ") && input.contains(".")) { s.open(input) } else { s.search(input) }
+}
+
+priv fn Session.search(mut s: Session, raw: str) needs { std.sys.Clock, std.sys.Fs } {
+    let query = std.text.trim(raw)
+    if !query.is_empty() { s.visit("$SEARCH$query") }
+}
+
+/// Opens an address. Plain `http` becomes `https`.
+priv fn Session.open(mut s: Session, raw: str) needs { std.sys.Clock, std.sys.Fs } {
+    let url = if is_web(raw) || raw.starts_with("file://") { raw.clone() } else { "https://$raw" }
+    if url.starts_with("http://") { url = "https://${url[7..url.len()]}" }
+    s.visit(url)
+}
+
+/// Searches the local index, and asks for web results and pictures when they are wanted.
+priv fn Session.find(mut s: Session, query: str) needs { std.sys.Clock } {
+    let i = s.active
+    let from = std.sys.Clock.now()
+    let response = opensearch.ranker.search(s.index, query, RESULTS_WANTED)
+    let few = response.results.len() < ENOUGH_LOCAL
+    let overview = if response.results.is_empty() { Option.None<opensearch.ai.Overview> } else { s.overview_of(query) }
+    s.tabs[i].results = .Some(Results { query: query.clone(), response, elapsed_ns: std.sys.Clock.now() - from, overview })
+    if few { s.ask_web("q=${web_search.form_value(query)}") }
+}
+
+priv fn Session.overview_of(s: Session, query: str) -> Option<opensearch.ai.Overview> {
+    let near: Option<Vec<opensearch.ai.HybridResult>> = try opensearch.ai.hybrid_search(s.index, s.vectors, query, 5)
+    let .Some(found) = near else { return .None }
+    if found.is_empty() { .None } else { .Some(opensearch.ai.overview(query, found)) }
+}
+
+priv fn Session.ask_web(mut s: Session, form: str) {
+    if s.offline || !s.web_search { return }
+    let t = s.tabs[s.active]
+    let .Some(r) = t.results else { return }
+    s.jobs.push(.WebSearch { tab: t.id, visit: t.visit, query: r.query.clone(), form: form.clone(), tor: t.tor })
+}
+
+priv fn Session.show_section(mut s: Session, section: str) {
+    let i = s.active
+    let t = s.tabs[i].clone()
+    let .Some(r) = t.results else { return }
+    r.section = section.clone()
+    if section == "images" && !r.images_loaded {
+        if s.offline || !s.web_search { r.images_loaded = true }
+        else { s.jobs.push(.Images { tab: t.id, visit: t.visit, query: r.query.clone(), tor: t.tor }) }
+    }
+    s.tabs[i].results = .Some(r)
+}
+
+priv fn Session.page_number(s: Session) -> u64 { if s.tabs[s.active].results is .Some(r) { r.page } else { 1 } }
+
+priv fn Session.turn_page(mut s: Session, page: u64) {
+    let i = s.active
+    let .Some(r) = s.tabs[i].results.clone() else { return }
+    r.page = std.num.max<u64>(page, 1)
+    let form = r.more.clone()
+    let ask = r.page * PER_PAGE > r.response.results.len() && form is .Some(_)
+    if ask { r.more = .None }
+    s.tabs[i].results = .Some(r)
+    if ask { s.ask_web(form ?? "") }
+}
+
+priv fn Session.add_tab(mut s: Session, tor: bool) {
+    if tor { s.want_tor() }
+    s.tabs.push(new_tab(s.next_id, tor, HOME))
+    s.next_id += 1
+    s.active = s.tabs.len() - 1
+    s.error = .None
+}
+
+/// Has Tor started, unless it runs already.
+pub fn Session.want_tor(mut s: Session) {
+    if s.tor_wanted || s.offline { return }
+    s.tor_wanted = true
+    s.tor_status = "Starting"
+}
+
+priv fn Session.position(s: Session, id: str) -> Option<u64> {
+    let n: Option<u64> = try std.text.parse_u64(id)
+    let .Some(want) = n else { return .None }
+    s.tabs.find_index { t => t.id == want }
+}
+
+priv fn Session.switch_to(mut s: Session, id: str) {
+    if s.position(id) is .Some(i) {
+        s.active = i
+        s.error = .None
+    }
+}
+
+/// Closes a tab and everything it held. The last tab stays.
+priv fn Session.close_tab(mut s: Session, id: str) {
+    let .Some(i) = s.position(id) else { return }
+    if s.tabs.len() == 1 { return }
+    let _ = try s.tabs.remove(i)
+    if s.active > i || s.active == s.tabs.len() { s.active -= 1 }
+}
+
+/// Switches the open tab and the default for new ones. A web page on screen loads again over the
+/// new route; the Rust version kept using the old one until the tab closed.
+priv fn Session.set_mode(mut s: Session, mode: str) needs { std.sys.Clock } {
+    match mode {
+        "offline" => {
+            s.offline = true
+            return
+        }
+        "direct" | "tor" => {}
+        _ => return
+    }
+    let tor = mode == "tor"
+    s.offline = false
+    s.tor_default = tor
+    if tor { s.want_tor() }
+    let i = s.active
+    if s.tabs[i].tor == tor { return }
+    s.tabs[i].tor = tor
+    let url = s.url()
+    if is_web(url) || search_of(url) is .Some(_) { s.show(url) }
+}
+
+pub fn Session.mode(s: Session) -> Mode { if s.offline { .Offline } else if s.tor_default { .Tor } else { .Direct } }
+
+priv fn Session.crawl(mut s: Session, raw: str) {
+    if raw.is_empty() { return }
+    s.crawl_url = raw.clone()
+    if s.offline {
+        s.notice = .Some("Offline Lock is active, so crawling is off.")
+        return
+    }
+    s.notice = .Some("Crawling $raw...")
+    s.jobs.push(.Crawl { url: if raw.starts_with("https://") { raw.clone() } else { "https://${raw.replace("http://", "")}" }, tor: s.tabs[s.active].tor })
+}
+
+priv fn Session.add_folder(mut s: Session, folder: str) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    s.folder = folder.clone()
+    let before = s.index.docs.len()
+    let added: Option<u64> = try opensearch.crawler.index_folder(folder, mut s.index, mut s.dedup)
+    s.learn_from(before)
+    s.notice = if added is .Some(n) { .Some("Indexed $n local files (${s.index.docs.len()} total).") } else { .Some("Could not read the folder $folder.") }
+}
+
+/// Makes the documents from index `from` on searchable by word start and by meaning.
+pub fn Session.learn_from(mut s: Session, from: u64) {
+    s.index.commit_lexicon()
+    for i in from..s.index.docs.len() {
+        let d = s.index.docs[i]
+        let _ = try s.vectors.insert(d.doc_id, opensearch.ai.embed("${d.title} ${d.body_preview}"))
+    }
+}
+
+/// Puts web results under the local ones, if the tab still shows that search.
+pub fn Session.add_web_results(mut s: Session, tab: u64, visit: u64, found: web_search.Found) needs { std.sys.Clock } {
+    let i = s.tab_showing(tab, visit) ?? return
+    let .Some(r) = s.tabs[i].results.clone() else { return }
+    let before = s.index.docs.len()
+    let now = (std.sys.Clock.wall().ns / 1000000000).to_u64()
+    let score: f32 = 100.0
+    for h in found.hits {
+        if !s.dedup.seen("${h.url} ${h.snippet}") {
+            let _ = s.index.add_document(opensearch.index.DocumentInput { url: h.url.clone(), domain: host_of(h.url), title: h.title.clone(), body: "${h.title}. ${h.snippet}", timestamp_unix: now })
+        }
+        if r.response.results.any({ x => x.url == h.url }) { continue }
+        r.response.results.push(opensearch.ranker.SearchResult { doc_id: 0, url: h.url.clone(), title: h.title.clone(), snippet: h.snippet.clone(), score })
+        score -= 1.0
+    }
+    s.learn_from(before)
+    r.response.total_hits = r.response.results.len()
+    if r.response.terms.is_empty() { r.response.terms = opensearch.index.tokenize(r.query) }
+    r.more = found.more.clone()
+    r.overview = s.overview_of(r.query)
+    s.tabs[i].results = .Some(r)
+    s.revision += 1
+}
+
+pub fn Session.add_images(mut s: Session, tab: u64, visit: u64, images: Vec<ImageHit>) {
+    let i = s.tab_showing(tab, visit) ?? return
+    let .Some(r) = s.tabs[i].results.clone() else { return }
+    r.images = images.clone()
+    r.images_loaded = true
+    s.tabs[i].results = .Some(r)
+    s.revision += 1
+}
+
+pub fn Session.add_document_view(mut s: Session, tab: u64, visit: u64, d: Document) {
+    let i = s.tab_showing(tab, visit) ?? return
+    s.tabs[i].title = d.title.clone()
+    s.tabs[i].document = .Some(d.clone())
+    s.revision += 1
+}
+
+/// Reports a failure of tab `tab`, unless it has moved on.
+pub fn Session.add_failure(mut s: Session, tab: u64, visit: u64, why: str) {
+    if s.tab_showing(tab, visit) is .Some(i) && i == s.active {
+        s.error = .Some(why.clone())
+        s.revision += 1
+    }
+}
+
+priv fn Session.tab_showing(s: Session, tab: u64, visit: u64) -> Option<u64> { s.tabs.find_index { t => t.id == tab && t.visit == visit } }
+
+/// Shows the outcome of vault or index work.
+pub fn Session.tell(mut s: Session, text: str) {
+    s.notice = .Some(text.clone())
+    s.revision += 1
+}
+
+priv fn Session.wipe(mut s: Session) {
+    let pass = s.passphrase.clone()
+    opensearch.vault.wipe(mut s.passphrase)
+    s.passphrase = []
+    s.index.clear()
+    s.vectors = opensearch.ai.Vectors.new(opensearch.ai.EMBED_DIM)
+    s.dedup = opensearch.crawler.Dedup.new(3)
+    s.unlocked = false
+    s.vault_exists = false
+    s.device = .None
+    // Jobs still waiting could bring wiped data back.
+    s.jobs = [.Wipe { passphrase: pass }]
+    s.tabs = [new_tab(s.next_id, s.tor_default, HOME)]
+    s.next_id += 1
+    s.active = 0
+    s.error = .None
+    s.notice = .None
+    s.status = "Panic wipe: vault, key, index and history destroyed"
+}
+
+/// The page on screen as HTML without scripts.
+pub fn Session.page(s: Session) -> str needs { std.sys.Fs } {
+    let url = s.url()
+    let docs = s.index.docs.len()
+    let t = s.tabs[s.active]
+    if url == WELCOME { return welcome_page(s.mode()) }
+    if url == VAULT { return vault_page(VaultView { exists: s.vault_exists, unlocked: s.unlocked, device_bound: s.device is .Some(_), documents: docs, notice: s.notice.clone() }) }
+    if url == INDEX { return index_page(docs, s.crawl_url, s.folder, s.notice.clone()) }
+    if t.results is .Some(r) { return results_page(r, docs, if s.offline { "Offline" } else if t.tor { "Tor + Tracker Block" } else { "DoH + Tracker Block" }) }
+    if t.document is .Some(d) { return web_page(url, d) }
+    if url.starts_with("file://") { return local_file_page(url, read_file(std.text.concat("", url[7..url.len()]))) }
+    if is_web(url) { return web_page(url, Document { title: if s.error is .Some(_) { "This page did not open" } else { "Loading..." }, blocks: [] }) }
+    home_page(docs, s.index.autocomplete("", 60), s.offline)
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    let .Some(st) = stat else { return "Could not read this file." }
+    if st.len > MAX_FILE_BYTES { return "This file is too large to show." }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? "This file is not readable text."
+}

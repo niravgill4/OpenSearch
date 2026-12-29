@@ -115,6 +115,17 @@ pub fn InvertedIndex.new() -> InvertedIndex needs { std.sys.Random } fails { std
     }
 }
 
+/// Forgets every document and word.
+pub fn InvertedIndex.clear(mut x: InvertedIndex) {
+    x.stats = CorpusStats {}
+    x.docs = []
+    x.terms.clear()
+    x.postings = []
+    x.domains.clear()
+    x.filetypes.clear()
+    x.sorted = []
+}
+
 /// Adds a document and returns its id.
 pub fn InvertedIndex.add_document(mut x: InvertedIndex, move input: DocumentInput) -> u32 {
     let id = x.docs.len().to_u32()

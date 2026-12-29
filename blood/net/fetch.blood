@@ -19,9 +19,26 @@ pub struct Visitor {
     pub profile: str
 }
 
-/// Fetches a page as a tab would. Every redirect is checked again, unlike in the Rust version,
-/// where a redirect could reach a blocked address.
+/// A finished answer, before it is read as text or as a picture.
+pub struct Reply {
+    /// The address that answered, after any redirects.
+    pub url: str
+    pub status: u16
+    pub content_type: Option<str>
+    pub body: Vec<u8>
+}
+
+/// Fetches a page as a tab would and reads it as text. See [[fetch_raw]].
 pub fn fetch_shielded(blocker: TrackerBlocker, mut jar: CookieJar, who: Visitor, url: str) -> opensearch.crawler.Fetched
+    needs { http.Client }
+    fails { ShieldError } {
+    let r = fetch_raw(blocker, mut jar, who, url)?
+    opensearch.crawler.Fetched { status: r.status, content_type: r.content_type, body: std.bytes.Bytes.from_vec(r.body).into_str_lossy() }
+}
+
+/// Fetches an address as a tab would. Every redirect is checked again, unlike in the Rust version,
+/// where a redirect could reach a blocked address.
+pub fn fetch_raw(blocker: TrackerBlocker, mut jar: CookieJar, who: Visitor, url: str) -> Reply
     needs { http.Client }
     fails { ShieldError } {
     let at = url.clone()
@@ -32,11 +49,7 @@ pub fn fetch_shielded(blocker: TrackerBlocker, mut jar: CookieJar, who: Visitor,
         let got = http.Client.execute(req) catch { e => fail ShieldError.Failed { reason: "$e" } }
         for c in got.headers.get_all("Set-Cookie") { let _ = jar.store(who.top_site, who.profile, clean, c) }
         if !is_redirect(got.status) || got.header("Location") is .None {
-            return opensearch.crawler.Fetched {
-                status: got.status
-                content_type: got.header("Content-Type")
-                body: std.bytes.Bytes.from_vec(got.body).into_str_lossy()
-            }
+            return Reply { url: clean, status: got.status, content_type: got.header("Content-Type"), body: got.body }
         }
         let next = std.url.resolve(clean, got.header("Location").unwrap_or("")) catch { _ => fail ShieldError.BadRedirect }
         if next.scheme != "https" && (next.scheme != "http" || clean.starts_with("https:")) { fail ShieldError.BadRedirect }

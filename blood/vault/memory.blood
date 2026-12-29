@@ -3,19 +3,19 @@ namespace opensearch.vault
 /// Keeps key memory out of the swap file. `Live` asks the operating system; `Off` is for tests
 /// and for targets with no such call. A pin can be refused (`RLIMIT_MEMLOCK`), so `pin` reports
 /// whether it held.
-pub service KeyMemory default KeyMemory.Live {
+pub shareable service KeyMemory default KeyMemory.Live {
     fn pin(mut bytes: [u8]) -> bool;
     fn unpin(mut bytes: [u8]);
 }
 
 @target(os: "linux", os: "macos")
-pub extern service PosixLock {
+pub shareable extern service PosixLock {
     fn lock(mut bytes: [u8]) -> i32 = "mlock"
     fn unlock(mut bytes: [u8]) -> i32 = "munlock"
 }
 
 @target(os: "windows")
-pub extern service WinLock {
+pub shareable extern service WinLock {
     fn lock(mut bytes: [u8]) -> i32 = "VirtualLock"
     fn unlock(mut bytes: [u8]) -> i32 = "VirtualUnlock"
 }

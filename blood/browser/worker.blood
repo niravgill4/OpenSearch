@@ -1,0 +1,235 @@
+/// Does the slow work of a session: the network, and deriving the vault's key.
+namespace opensearch.browser
+
+/// Enough for one page load in each of a few tabs. Every worker holds one thread.
+pub const WORKERS: u64 = 4
+const IDLE: std.time.Duration = std.time.millis(40)
+const TOR_WAIT_STEPS: u64 = 1500
+const CRAWL_PAGES: u64 = 15
+const MAX_PICTURE_BYTES: u64 = 1048576
+
+pub struct Paths {
+    pub vault: str
+    pub device_key: str
+    /// The Rust helper that runs Tor and, on Windows, unseals the device key.
+    pub helper: str
+}
+
+/// Takes jobs until the task scope around it is cancelled.
+pub fn work(session: std.sync.Shared<std.sync.Mutex<Session>>, blocker: opensearch.net.TrackerBlocker, paths: Paths)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks, opensearch.vault.KeyMemory } {
+    while true {
+        let next = session.with_mutex { mut s =>
+            if s.jobs.is_empty() { Option.None } else {
+                s.running += 1
+                Option.Some(s.jobs.remove(0) ?? Job.Save)
+            }
+        }
+        let .Some(job) = next else {
+            std.tasks.sleep(IDLE) catch { _ => return }
+            continue
+        }
+        do_job(session, job, blocker, paths)
+        session.with_mutex { mut s => s.running -= 1 }
+    }
+}
+
+priv fn do_job(session: std.sync.Shared<std.sync.Mutex<Session>>, job: Job, blocker: opensearch.net.TrackerBlocker, paths: Paths) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks, opensearch.vault.KeyMemory } {
+    match job {
+        .Unlock { passphrase } => {
+            let done: Result<str, VaultFailure> = try unlock(session, passphrase, paths)
+            let text = match done { .Ok { value } => value, .Err { error } => "Failed to unlock vault: ${why(error)}" }
+            session.with_mutex { mut s => s.tell(text) }
+        }
+        .Save => {
+            let done: Result<u64, VaultFailure> = try save(session)
+            let text = match done { .Ok { value } => "Saved $value documents to the vault.", .Err { error } => "Vault save failed: ${why(error)}" }
+            session.with_mutex { mut s => s.tell(text) }
+        }
+        .Wipe { passphrase } => wipe_files(passphrase, paths)
+        .Open { tab, visit, url, tor } => reach(session, job, tor, "${opensearch.net.site_of(url) ?? ""}-$tab", blocker)
+        .WebSearch { tab, tor, .. } => reach(session, job, tor, "search-$tab", blocker)
+        .Images { tab, tor, .. } => reach(session, job, tor, "images-$tab", blocker)
+        .Crawl { url, tor } => reach(session, job, tor, "crawl-${opensearch.net.site_of(url) ?? ""}", blocker)
+    }
+}
+
+/// Knows no names. The encrypted lookup itself needs none, because its server is given by number.
+priv layer NumbersOnly: http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if http.parse_ip(host) is .None { fail http.FetchError.NoAddress { host: host.clone() } }
+        [host.clone()]
+    }
+}
+
+/// Runs `job` with its route to the internet: encrypted name lookup and a direct connection, or
+/// Tor with the circuits of `isolation`.
+priv fn reach(session: std.sync.Shared<std.sync.Mutex<Session>>, job: Job, tor: bool, isolation: str, blocker: opensearch.net.TrackerBlocker)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks } {
+    if !tor {
+        direct(session, job, blocker) catch { _ => report(session, job, "The system gave no random numbers, so no name can be looked up safely.") }
+        return
+    }
+    let .Some(port) = wait_for_tor(session) else { return report(session, job, "Tor is not connected yet. Its status is at the bottom of the window; try again in a moment.") }
+    let known = opensearch.net.virtual_names()
+    defer std.sync.Shared.release_mutex(move known)
+    provide { std.sys.Net = opensearch.net.TorNet(known, port, isolation), http.HostLookup = opensearch.net.TorNames(known) } {
+        // Every address Tor sees here is a virtual one, which the client would take for a private one.
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_private_ips: true }) } { online(session, job, blocker) }
+    }
+}
+
+priv fn direct(session: std.sync.Shared<std.sync.Mutex<Session>>, job: Job, blocker: opensearch.net.TrackerBlocker)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    provide { http.HostLookup = NumbersOnly } {
+        provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
+            provide { http.HostLookup = opensearch.net.EncryptedDns(opensearch.net.DEFAULT_DOH) } {
+                provide { http.ClientFetch(http.ClientFetchConfig.default()) } { online(session, job, blocker) }
+            }
+        }
+    }
+}
+
+priv fn wait_for_tor(session: std.sync.Shared<std.sync.Mutex<Session>>) -> Option<u16> needs { std.tasks.Tasks } {
+    for _ in 0..TOR_WAIT_STEPS {
+        let port = session.with_mutex { mut s =>
+            s.want_tor()
+            s.tor_port
+        }
+        if port is .Some(_) { return port }
+        std.tasks.sleep(IDLE) catch { _ => return .None }
+    }
+    .None
+}
+
+priv fn report(session: std.sync.Shared<std.sync.Mutex<Session>>, job: Job, text: str) {
+    session.with_mutex { mut s =>
+        match job {
+            .Open { tab, visit, .. } | .WebSearch { tab, visit, .. } | .Images { tab, visit, .. } => s.add_failure(tab, visit, text)
+            _ => s.tell(text)
+        }
+    }
+}
+
+/// The network part of a job. It checks the offline lock just before each request it makes itself.
+pub fn online(session: std.sync.Shared<std.sync.Mutex<Session>>, job: Job, blocker: opensearch.net.TrackerBlocker)
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    match job {
+        .Open { tab, visit, url, .. } => {
+            let got: Result<opensearch.net.Reply, opensearch.net.ShieldError> = try get(session, blocker, url)
+            match got {
+                .Ok { value: r } => {
+                    let d = view_of(r)
+                    session.with_mutex { mut s => s.add_document_view(tab, visit, d) }
+                }
+                .Err { error } => report(session, job, message(error))
+            }
+        }
+        .WebSearch { tab, visit, form, .. } => {
+            let got: Result<opensearch.net.Reply, opensearch.net.ShieldError> = try get(session, blocker, web_search.results_url(form))
+            match got {
+                .Ok { value: r } => {
+                    let found = web_search.read_results(text_of(r))
+                    session.with_mutex { mut s => s.add_web_results(tab, visit, found) }
+                }
+                .Err { error } => report(session, job, "Web search failed. ${message(error)}")
+            }
+        }
+        .Images { tab, visit, query, .. } => {
+            let found = find_images(session, blocker, query)
+            session.with_mutex { mut s => s.add_images(tab, visit, found) }
+        }
+        .Crawl { url, .. } => {
+            let seen = opensearch.crawler.Dedup.new(3)
+            provide { opensearch.crawler.PageFetcher = UnlockedPages(session, blocker) } {
+                let got: Option<opensearch.crawler.CrawlReport> = try opensearch.crawler.crawl([url.clone()], opensearch.crawler.CrawlConfig { max_pages: CRAWL_PAGES, max_depth: 1 }, mut seen)
+                let pages: Vec<opensearch.index.DocumentInput> = if got is .Some(r) { r.pages } else { [] }
+                session.with_mutex { mut s =>
+                    let before = s.index.docs.len()
+                    for p in pages { if !s.dedup.seen(p.body) { let _ = s.index.add_document(p.clone()) } }
+                    s.learn_from(before)
+                    s.tell("Crawled ${s.index.docs.len() - before} new pages from $url (${s.index.docs.len()} total).")
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The crawler's way to the web: shielded, and closed while the offline lock is on.
+priv layer UnlockedPages(session: std.sync.Shared<std.sync.Mutex<Session>>, blocker: opensearch.net.TrackerBlocker): opensearch.crawler.PageFetcher needs { http.Client } {
+    fn fetch(url: str) -> opensearch.crawler.Fetched fails { opensearch.crawler.FetchFailed } {
+        let r = get(session, blocker, url) catch { _ => fail opensearch.crawler.FetchFailed {} }
+        opensearch.crawler.Fetched { status: r.status, content_type: r.content_type.clone(), body: text_of(r) }
+    }
+}
+
+/// Fetches `url` with a cookie jar that lives only as long as the redirects do.
+priv fn get(session: std.sync.Shared<std.sync.Mutex<Session>>, blocker: opensearch.net.TrackerBlocker, url: str) -> opensearch.net.Reply needs { http.Client } fails { opensearch.net.ShieldError } {
+    let offline = session.with_mutex { mut s => s.offline }
+    if offline { fail opensearch.net.ShieldError.Failed { reason: "Offline Lock is active" } }
+    let jar = opensearch.net.CookieJar.new()
+    opensearch.net.fetch_raw(blocker, mut jar, opensearch.net.Visitor { top_site: opensearch.net.site_of(url) ?? "", profile: "" }, url)?
+}
+
+priv fn message(e: opensearch.net.ShieldError) -> str {
+    match e {
+        .Blocked { url } => "Blocked tracker or ad address: $url"
+        .BadUrl => "This is not an address that can be opened."
+        .BadRedirect => "The site redirected too often, or to an unencrypted address."
+        .Failed { reason } => "The site did not answer: $reason"
+    }
+}
+
+priv fn text_of(r: opensearch.net.Reply) -> str { std.bytes.Bytes.from_vec(r.body.clone()).into_str_lossy() }
+
+/// A web answer as something to read: a page, plain text, or a note about what it is.
+priv fn view_of(r: opensearch.net.Reply) -> Document {
+    let kind = std.text.lower(r.content_type ?? "text/html")
+    if kind.contains("html") {
+        let d = read_document(r.url, text_of(r))
+        if d.blocks.is_empty() { d.blocks.push(plain(.Paragraph, "This page has no text without its scripts.")) }
+        return d
+    }
+    let block = if kind.starts_with("text/") || kind.contains("json") || kind.contains("xml") { plain(.Code, text_of(r)) }
+        else { plain(.Paragraph, "This address holds a file ($kind, ${r.body.len()} bytes), not a page.") }
+    Document { title: host_of(r.url), blocks: [block] }
+}
+
+priv fn plain(kind: BlockKind, text: str) -> Block { Block { kind, parts: [Part { text: text.clone(), link: .None }] } }
+
+priv fn find_images(session: std.sync.Shared<std.sync.Mutex<Session>>, blocker: opensearch.net.TrackerBlocker, query: str) -> Vec<ImageHit> needs { http.Client, std.tasks.Tasks } {
+    let found: Vec<ImageHit> = []
+    let page: Option<opensearch.net.Reply> = try get(session, blocker, "https://duckduckgo.com/?q=${web_search.form_value(query)}")
+    if page is .Some(p) && web_search.image_token(text_of(p)) is .Some(token) {
+        let list: Option<opensearch.net.Reply> = try get(session, blocker, web_search.image_list_url(query, token))
+        if list is .Some(l) { found = web_search.read_images(text_of(l)) }
+    }
+    if found.is_empty() {
+        let list: Option<opensearch.net.Reply> = try get(session, blocker, web_search.commons_url(query))
+        if list is .Some(l) { found = web_search.read_commons(text_of(l)) }
+    }
+    let urls: Vec<str> = found.map { g => g.thumb_url.clone() }
+    let thumbs: Vec<str> = []
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<str, std.tasks.NoError>>()
+        for i in 0..urls.len() { tasks.push_linear(fork { picture(session, blocker, urls[i]) }) }
+        Vec.drain_with<std.tasks.Task<str, std.tasks.NoError>>(move tasks) { move t => thumbs.push(t.join_ok()) }
+    }
+    for i in 0..found.len() { found[i].thumb = thumbs[i].clone() }
+    found
+}
+
+/// The picture at `url` as a `data:` address, or an empty string.
+priv fn picture(session: std.sync.Shared<std.sync.Mutex<Session>>, blocker: opensearch.net.TrackerBlocker, url: str) -> str needs { http.Client } {
+    let got: Option<opensearch.net.Reply> = try get(session, blocker, url)
+    let .Some(r) = got else { return "" }
+    let kind = std.text.trim(std.text.split(std.text.lower(r.content_type ?? ""), ";")[0])
+    match kind {
+        "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/avif" => {}
+        _ => return ""
+    }
+    if r.status != 200 || r.body.len() > MAX_PICTURE_BYTES { return "" }
+    "data:$kind;base64,${std.enc.base64_str(r.body, .Standard)}"
+}
