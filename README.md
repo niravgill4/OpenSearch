@@ -11,7 +11,7 @@
 [![Crypto](https://img.shields.io/badge/Vault-OS--Cascade%20%2B%20ML--KEM--1024-38BDF8)](#cryptography--privacy-architecture)
 [![Tor](https://img.shields.io/badge/Tor-Embedded%20arti--client-FBBF24)](#live-web-browsing)
 
-OpenSearch combines a sub-5 ms local search & RAG engine (`BM25F` + `PageRank` + `SQ8` vectors) with an **Obsidian-Glass** WebView2 browser shell, **OS-Cascade** 3-layer local encryption, embedded **Tor (`arti-client`)** per-tab stream isolation, an **Ad/Popup/New-Window Shield**, and tested **Beyond-Tor** modules (`2-Server XOR-PIR`, `ML-KEM-1024` Sphinx Mixnet with constant-rate cover traffic, and Oblivious Split-State).
+OpenSearch combines a sub-5 ms local search & RAG engine (`BM25F` + `PageRank` + `SQ8` vectors) with a WebView2 browser shell whose frame colour shows the connection in use, **OS-Cascade** 3-layer local encryption, embedded **Tor (`arti-client`)** per-tab stream isolation, an **Ad/Popup/New-Window Shield**, and tested **Beyond-Tor** modules (`2-Server XOR-PIR`, `ML-KEM-1024` Sphinx Mixnet with constant-rate cover traffic, and Oblivious Split-State).
 
 ---
 
@@ -34,7 +34,7 @@ cargo run -p opensearch-browser --release
 
 ```mermaid
 flowchart LR
-    UI["OpenSearch Browser (egui + WebView2)\nObsidian-Glass UI • Per-Tab WebContext • 200x100 Letterboxing"]
+    UI["OpenSearch Browser (egui + WebView2)\nPer-Tab WebContext • 200x100 Letterboxing"]
     UI -->|"Local Query (<2ms)"| IDX["opensearch-index & ranker\nFST + Roaring + BM25F + SQ8 AI"]
     IDX <-->|"64 KiB Pages"| VAULT["opensearch-vault (OS-Cascade)\nBLAKE3 XOF -> XChaCha20-Poly1305 -> AES-256-GCM\nArgon2id + DPAPI + VirtualLock + Merkle Root"]
 
@@ -79,7 +79,7 @@ flowchart LR
 | `opensearch-crawler` | Async crawler, `robots.txt`, `BLAKE3` + `SimHash` dedup, local folder ingestion |
 | `opensearch-net` | `arti-client` Tor bridge, DoH resolver, `TrackerBlocker`, `FingerprintShield`, `PQ Sphinx Mixnet`, `Oblivious Split-State` |
 | `opensearch-ipc` | Framed IPC + Windows Job Object sandbox |
-| `opensearch-browser` | `egui` Obsidian-Glass browser shell, WebView2 tabs, Google-style SERP & pagination |
+| `opensearch-browser` | `egui` browser window, WebView2 tabs, internal pages (`examples/chrome.rs` and `examples/pages.rs` show them on their own) |
 | `opensearch-ai` | `SQ8` quantized vector index + hybrid RRF + extractive AI Overview |
 | `opensearch-bench` | Fuzz & throughput audit suite |
 

@@ -106,7 +106,7 @@ const LIGHT: Palette = Palette {
     ink: Color32::from_rgb(0x17, 0x21, 0x1d),
     ink_2: Color32::from_rgb(0x51, 0x60, 0x5a),
     line: Color32::from_rgb(0xd3, 0xdb, 0xd7),
-    line_strong: Color32::from_rgb(0x8d, 0x9b, 0x95),
+    line_strong: Color32::from_rgb(0x7c, 0x8a, 0x84),
     lamp: Color32::from_rgb(0x0b, 0x5d, 0x46),
     danger: Color32::from_rgb(0xa3, 0x27, 0x1b),
     danger_ground: Color32::from_rgb(0xfb, 0xec, 0xea),
@@ -187,6 +187,8 @@ pub fn install(ctx: &egui::Context) {
         fonts.families.insert(family, list);
     }
     ctx.set_fonts(fonts);
+    // Pages are light when the system does not say, so the window is too.
+    ctx.options_mut(|o| o.fallback_theme = Theme::Light);
 
     for (theme, p) in [(Theme::Light, &LIGHT), (Theme::Dark, &DARK)] {
         ctx.style_mut_of(theme, |style| {

@@ -129,7 +129,7 @@ pub fn render_welcome_html(tor_default: bool, sec_level: &str, offline_only: boo
         "Welcome",
         "",
         &format!(
-            r#"<main>
+            r#"<main class="setup">
 <h1>Set up OpenSearch</h1>
 <p>OpenSearch searches the pages and files you add to your library, and the web. Your library stays on this computer. This is beta 0.1, so expect rough edges.</p>
 <fieldset><legend>How should pages load?</legend>{routes}</fieldset>
@@ -193,7 +193,7 @@ pub fn render_vault_html(
             )
         };
         format!(
-            r#"<form data-send="vault_submit:"><label for="pass">{label}</label>
+            r#"<form data-send="vault_submit:" data-exact><label for="pass">{label}</label>
 <div class="row"><input id="pass" type="password" autocomplete="{auto}" autofocus required><button type="button" data-show="pass" aria-pressed="false">Show</button><button class="primary">{button}</button></div>{warning}</form>"#
         )
     };
@@ -602,7 +602,7 @@ pub fn normalize_snippet(raw: &str) -> String {
         .replace(" ;", ";")
 }
 
-/// Marks each query word in `snippet` and escapes the rest.
+/// Marks words in `snippet` that start with a query word, and escapes the rest.
 fn highlight_query_terms(snippet: &str, query: &str) -> String {
     let clean = normalize_snippet(&snippet.replace("<b>", "").replace("</b>", ""));
     let text: Vec<char> = clean.chars().collect();
@@ -617,8 +617,10 @@ fn highlight_query_terms(snippet: &str, query: &str) -> String {
     let mut plain = String::new();
     let mut at = 0;
     while at < text.len() {
+        let word_start = at == 0 || !text[at - 1].is_alphanumeric();
         let found = terms
             .iter()
+            .filter(|_| word_start)
             .filter(|t| text[at..].len() >= t.len() && t.iter().zip(&text[at..]).all(|(a, b)| *a == fold(*b)))
             .map(Vec::len)
             .max();
