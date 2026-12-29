@@ -4,6 +4,7 @@
 use opensearch_browser::OpenSearchApp;
 
 fn main() -> eframe::Result<()> {
+    opensearch_browser::begin();
     opensearch_vault::harden_process_memory();
 
     #[cfg(target_os = "linux")]
@@ -25,10 +26,16 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    // Made before the window, so that what is slow to start does so while the window is made.
+    let app = if std::env::var_os("OPENSEARCH_OLD_START").is_none() { Some(OpenSearchApp::new()) } else { None };
     let ended = eframe::run_native(
         "OpenSearch",
         native_options,
-        Box::new(|_cc| Ok(Box::new(OpenSearchApp::new()))),
+        Box::new(|window| {
+            let app = app.unwrap_or_else(OpenSearchApp::new);
+            app.dress(&window.egui_ctx);
+            Ok(Box::new(app))
+        }),
     );
     // There is no console to print to, and closing without a word looks like nothing happened.
     #[cfg(windows)]

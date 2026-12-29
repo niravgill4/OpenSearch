@@ -229,12 +229,16 @@ fn local_file_html(path: &str) -> String {
     }
 }
 
+impl OpenSearchApp {
+    /// Gives the window its fonts and colours. Call before its first frame.
+    pub fn dress(&self, ctx: &egui::Context) {
+        chrome_ui::install(ctx);
+        crate::reached("window made");
+    }
+}
+
 impl eframe::App for OpenSearchApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if !self.theme_applied {
-            chrome_ui::install(ctx);
-            self.theme_applied = true;
-        }
         self.tick(ctx);
         for command in chrome_ui::draw(ctx, &self.view()) {
             self.command(&command);

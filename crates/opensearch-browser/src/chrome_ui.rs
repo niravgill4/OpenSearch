@@ -887,6 +887,54 @@ fn progress(ui: &Ui, bar: Rect, tab: &TabView, p: &Palette) {
     ui.painter().rect_filled(filled, 1.5, p.violet.gamma_multiply(shown));
 }
 
+/// The start page's tiles, where `base.css` puts them, until the page itself is there.
+pub fn start_page(ctx: &egui::Context, area: Rect) {
+    // Narrower pages arrange their tiles in another way.
+    if area.width() < 810.0 {
+        return;
+    }
+    const GAP: f32 = 14.0;
+    const PHOTO: Color32 = Color32::from_rgb(0x3d, 0x3f, 0x4a);
+    let dark = ctx.theme() == Theme::Dark;
+    let p = if dark { &DARK } else { &LIGHT };
+    let painter = ctx.layer_painter(egui::LayerId::background()).with_clip_rect(area);
+    let board = Rect::from_min_size(
+        area.min + Vec2::new(GAP, 2.0),
+        Vec2::new((area.width() - 2.0 * GAP).min(1650.0), (area.height() - 16.0).max(570.0)),
+    );
+    let board = board.translate(Vec2::new((area.width() - 2.0 * GAP - board.width()) / 2.0, 0.0));
+    let (column, row) = ((board.width() + GAP) / 12.0, (board.height() + GAP) / 6.0);
+    // Like `grid-area`: the lines a tile begins and ends at.
+    let place = |top: f32, left: f32, bottom: f32, right: f32| {
+        Rect::from_min_max(
+            board.min + Vec2::new((left - 1.0) * column, (top - 1.0) * row),
+            board.min + Vec2::new((right - 1.0) * column - GAP, (bottom - 1.0) * row - GAP),
+        )
+    };
+    let find = place(1.0, 1.0, 3.0, 9.0);
+    let vault = if dark { Color32::from_rgb(0x3a, 0x36, 0x48) } else { BLACK };
+    for (tile, color) in [
+        (find, p.tile),
+        (place(1.0, 9.0, 4.0, 13.0), PHOTO),
+        (place(3.0, 1.0, 7.0, 5.0), YELLOW),
+        (place(3.0, 5.0, 5.0, 9.0), CORAL),
+        (place(5.0, 5.0, 7.0, 7.0), vault),
+        (place(5.0, 7.0, 7.0, 9.0), MINT),
+        (place(4.0, 9.0, 7.0, 13.0), PHOTO),
+    ] {
+        painter.rect_filled(tile, 26.0, color);
+    }
+    let inside = find.shrink2(Vec2::new(26.0, 24.0));
+    let size = (inside.height() - 153.0).clamp(19.05, 52.5);
+    painter.text(inside.min, Align2::LEFT_TOP, "What are you looking for?", semibold(size), p.ink);
+    let heading = size * 1.05;
+    let quick = if inside.height() > 165.0 { 41.25 } else { 0.0 };
+    let field = 71.25;
+    let above = if quick > 0.0 { (inside.height() - heading - field - quick) / 2.0 } else { inside.height() - heading - field };
+    let field = Rect::from_min_size(inside.min + Vec2::new(0.0, heading + above), Vec2::new(inside.width(), field));
+    painter.rect_filled(field, field.height() / 2.0, p.ground);
+}
+
 /// Fills the place of a website that has not answered yet.
 pub fn opening(ctx: &egui::Context, area: Rect, host: &str, tor: bool, waited: f32) {
     let p = if ctx.theme() == Theme::Dark { &DARK } else { &LIGHT };

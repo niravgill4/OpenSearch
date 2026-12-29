@@ -108,6 +108,18 @@ function Outside {
     ForEach-Object { "$($_.RemoteAddress):$($_.RemotePort) by $((Get-Process -Id $_.OwningProcess).ProcessName)" }
 }
 
+# How long starting takes, before and after. For an experiment.
+foreach ($old in '1', $null, '1', $null, '1', $null) {
+  $env:OPENSEARCH_OLD_START = $old
+  $log = "screenshots/errors-start$($script:n++)$old.txt"
+  $a = Start-Process $Browser -PassThru -RedirectStandardError $log
+  $look = [System.Diagnostics.Stopwatch]::StartNew(); $k = 0
+  while ($look.Elapsed.TotalSeconds -lt 14) { if ($script:n -ge 3 -and $k -lt 5) { Shot "start-$old-$([int]$look.ElapsedMilliseconds)"; $k++ }; Start-Sleep -Milliseconds 400 }
+  Write-Host "old=$old"; Get-Content $log | Select-Object -First 30 | Write-Host
+  $a.Refresh(); $a.CloseMainWindow() | Out-Null; if (-not $a.WaitForExit(20000)) { Write-Host 'did not close'; $a.Kill() }
+  Start-Sleep 2
+}
+$env:OPENSEARCH_OLD_START = $null
 Start-Browser; Shot 'home'; Start-Sleep 10; Shot 'home-later'
 # vctip reports how the Visual Studio compiler of this build machine is used. The build starts it, and
 # Windows can have given its parent's number to a program of the browser since.

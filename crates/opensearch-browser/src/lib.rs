@@ -4,6 +4,8 @@ mod app_tests;
 pub mod broker;
 pub mod chrome;
 pub mod chrome_ui;
+#[cfg(windows)]
+mod engine_windows;
 mod features;
 mod filters;
 pub mod ipc_guard;
@@ -36,6 +38,24 @@ pub use app::OpenSearchApp;
 pub use broker::{BrowserBroker, BrowserTab};
 pub use renderer::{RenderNode, RenderTree};
 pub use sandbox::{JobSandbox, SandboxConfig, SandboxError};
+
+/// When the browser was started.
+static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Remembers when the browser was started. Call first.
+pub fn begin() {
+    BEGAN.get_or_init(std::time::Instant::now);
+}
+
+/// Writes how long after the start something was reached, once for each `what`.
+pub(crate) fn reached(what: &'static str) {
+    static REACHED: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+    let mut reached = REACHED.lock().unwrap();
+    if let (Some(began), false) = (BEGAN.get(), reached.contains(&what)) {
+        reached.push(what);
+        timing(&format!("start: {what}"), *began);
+    }
+}
 
 /// Writes how long something took since `began`, for the check in `.github/try-it.ps1`.
 pub(crate) fn timing(what: &str, began: std::time::Instant) {

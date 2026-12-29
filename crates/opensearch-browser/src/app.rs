@@ -156,7 +156,6 @@ pub struct OpenSearchApp {
     pub(crate) crawl_address: String,
     pub(crate) folder: String,
     pub(crate) status: String,
-    pub(crate) theme_applied: bool,
     window_title: String,
     /// A tab number whose start page is drawn already, for the next new tab, and its route.
     ready_tab: Option<(u64, Route)>,
@@ -164,9 +163,28 @@ pub struct OpenSearchApp {
     busy_at: Instant,
     /// Something could not be made ahead of time, so it is not tried again.
     ahead_failed: bool,
+    /// Until the first page is there, which the window draws a likeness of meanwhile.
+    starting: Option<Starting>,
     counted_at: Option<Instant>,
     /// The tab whose page was told whether the window has the keyboard, and what it was told.
     told_away: Option<(u64, bool)>,
+}
+
+struct Starting {
+    began: Instant,
+    #[cfg(windows)]
+    engine: Option<crate::engine_windows::Engine>,
+}
+
+impl Starting {
+    /// Whether making a page now would make the window stand still for long.
+    fn is_waiting(&self) -> bool {
+        #[cfg(windows)]
+        let ready = self.engine.as_ref().is_none_or(crate::engine_windows::Engine::is_ready);
+        #[cfg(not(windows))]
+        let ready = true;
+        !ready && self.began.elapsed() < LONGEST_WAIT
+    }
 }
 
 impl Default for OpenSearchApp {
@@ -274,11 +292,11 @@ impl OpenSearchApp {
             crawl_address: String::new(),
             folder: String::new(),
             status: String::new(),
-            theme_applied: false,
             window_title: String::new(),
             ready_tab: None,
             busy_at: Instant::now(),
             ahead_failed: false,
+            starting: None,
             counted_at: None,
             told_away: None,
             settings,
@@ -286,7 +304,27 @@ impl OpenSearchApp {
         };
         let route = app.default_route();
         app.add_first_tab(route, first_page);
+        app.start_engine();
+        crate::reached("browser made");
         app
+    }
+
+    /// Begins what the first page needs, before there is a window to show it in.
+    fn start_engine(&mut self) {
+        if std::env::var_os("OPENSEARCH_OLD_START").is_some() {
+            return;
+        }
+        #[cfg(windows)]
+        let engine = {
+            let key = own_container(self.tab().route, self.tab().id);
+            // Showing the page reports what went wrong here.
+            self.ensure_container(&key).ok().and_then(|()| self.webviews.start_engine(&key))
+        };
+        self.starting = Some(Starting {
+            began: Instant::now(),
+            #[cfg(windows)]
+            engine,
+        });
     }
 
     pub(crate) fn add_first_tab(&mut self, route: Route, url: &str) {
@@ -645,9 +683,17 @@ impl OpenSearchApp {
         if self.webviews.is_missing(id, pane, &key, level) {
             // Making the first page takes a while, so draw the window before it.
             if ctx.cumulative_pass_nr() < 2 {
+                self.draw_likeness(ctx, area);
                 ctx.request_repaint();
                 return;
             }
+            crate::reached("window shown");
+            // Everything else in the window can be used meanwhile.
+            if !on_web && self.starting.as_ref().is_some_and(Starting::is_waiting) {
+                self.draw_likeness(ctx, area);
+                return;
+            }
+            crate::reached("engine started");
             let began = Instant::now();
             let ready = on_web && self.webviews.use_spare(id, &key, level, &source_name(&key));
             let built = if ready {
@@ -687,6 +733,22 @@ impl OpenSearchApp {
             self.webviews.draw(id, &html, &url, position, &self.ipc_token);
             self.tab_mut().needs_redraw = false;
         }
+        // The first page is shown when it is whole.
+        if self.starting.as_ref().is_some_and(|s| s.began.elapsed() > LONGEST_WAIT) {
+            self.starting = None;
+        }
+        let mut arrived = false;
+        if !on_web && self.starting.is_some() {
+            if !self.webviews.has_arrived(id) {
+                self.webviews.hide_all();
+                self.draw_likeness(ctx, area);
+                #[cfg(target_os = "linux")]
+                self.webviews.keep_hidden();
+                return;
+            }
+            self.starting = None;
+            arrived = self.tab().url() == HOME;
+        }
         // Until a website answers, its view is an empty sheet over the window.
         let waiting = on_web && self.tab().loading && self.tab().asked.elapsed() < LONGEST_WAIT;
         if waiting && self.webviews.is_blank(id, pane) {
@@ -708,11 +770,19 @@ impl OpenSearchApp {
         #[cfg(target_os = "linux")]
         self.webviews.keep_hidden();
         // The home page's search field is ready to type in, unless the user is in the address bar.
-        if home_drawn && ctx.memory(|m| m.focused().is_none()) {
+        if (home_drawn || arrived) && ctx.memory(|m| m.focused().is_none()) {
             if let Some(webview) = self.webviews.get(id, pane) {
                 let _ = webview.focus();
             }
         }
+    }
+
+    /// Draws what the first page will look like in its place.
+    fn draw_likeness(&self, ctx: &egui::Context, area: egui::Rect) {
+        if self.starting.is_some() && self.tab().url() == HOME {
+            crate::chrome_ui::start_page(ctx, area);
+        }
+        ctx.request_repaint_after(Duration::from_millis(16));
     }
 
     /// Makes what the user is likely to want next while nothing else is going on, because making
@@ -727,7 +797,7 @@ impl OpenSearchApp {
             ready != route || self.webviews.is_missing(id, Pane::Own, &own_container(ready, id), level)
         });
         let site = route == Route::Direct && level != SecurityLevel::Safest && !self.webviews.has_spare(level);
-        if self.ahead_failed || !(page || site) {
+        if self.ahead_failed || !(page || site) || self.starting.as_ref().is_some_and(Starting::is_waiting) {
             return;
         }
         if let Some(wait) = QUIET.checked_sub(self.busy_at.elapsed()) {
@@ -1080,6 +1150,7 @@ impl OpenSearchApp {
                     self.webviews.is_drawn(number);
                     let tab = self.tab();
                     if !tab.is_website() && self.webviews.is_current(tab.id, number) {
+                        crate::reached("first page");
                         crate::timing(&format!("own page {}", tab.url()), tab.asked);
                     }
                 }
@@ -1205,6 +1276,7 @@ impl OpenSearchApp {
         self.insecure_hosts.lock().unwrap().clear();
         self.masked.clear();
         self.ready_tab = None;
+        self.starting = None;
         self.webviews.clear()
     }
 }

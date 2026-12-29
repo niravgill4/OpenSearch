@@ -44,6 +44,7 @@ webview2-com = "0.33"
 windows = { version = "0.58", features = [
   "Foundation",
   "Security_Credentials_UI",
+  "Win32_Globalization",
   "Win32_Media_Audio",
   "Win32_Media_Speech",
   "Win32_NetworkManagement_IpHelper",
