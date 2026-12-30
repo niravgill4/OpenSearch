@@ -1,25 +1,32 @@
 <p align="center">
-  <img src="assets/opensearch-social-preview.png" alt="OpenSearch Logo & Banner" width="840" />
+  <img src="assets/opensearch-social-preview.png" alt="OpenSearch, a private browser that searches your own library and the web" width="840" />
 </p>
 
 # OpenSearch
 
-**Local-first encrypted search engine, post-quantum vault, and Tor-isolated privacy browser built in Rust.**
+**A private browser for Windows that also searches your own library: the files you add and the pages you save.**
 
-[![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
-[![Tests](https://img.shields.io/badge/workspace%20tests-45%20passing-34D399)](#verification)
-[![Crypto](https://img.shields.io/badge/Vault-OS--Cascade%20%2B%20ML--KEM--1024-38BDF8)](#cryptography--privacy-architecture)
-[![Tor](https://img.shields.io/badge/Tor-Embedded%20arti--client-FBBF24)](#live-web-browsing)
+[![Check](https://github.com/niravgill4/OpenSearch/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/niravgill4/OpenSearch/actions/workflows/check.yml)
 
-OpenSearch combines a sub-5 ms local search & RAG engine (`BM25F` + `PageRank` + `SQ8` vectors) with a WebView2 browser shell whose frame colour shows the connection in use, **OS-Cascade** 3-layer local encryption, embedded **Tor (`arti-client`)** per-tab stream isolation, an **Ad/Popup/New-Window Shield**, a **mix network** with its own relay program (`opensearch-relay`), and tested **Beyond-Tor** modules (`2-Server XOR-PIR` and Oblivious Split-State).
+- **One search box for your library and the web.** Your library is searched on your computer. Turn web search off and nothing you type there leaves it.
+- **An encrypted vault.** Your library, history, bookmarks, passwords and passkeys are saved only inside it. Until you create one, OpenSearch forgets them when it closes.
+- **Tor in any tab.** Tor is built in, and each Tor tab gets its own circuit.
+- **Ads and trackers blocked**, with a list of the connections each page made. Four protection levels run from Standard to Text only.
+- **Questions answered from your own library** by a model that runs on your computer, through [Ollama](https://ollama.com) if you have it.
+- **Pages kept for later.** Save sites, maps and topic packs to use offline, and go back to earlier versions of pages you have read.
+- **No telemetry.**
+
+It is written in Rust. Pages are shown by WebView2, the web engine that comes with Windows.
 
 ---
 
 ## Quick Start
 
-### Option 1: Prebuilt Windows Binary (10 seconds)
-1. Download `OpenSearch-v0.1.0-windows-x64.zip` from [Releases](https://github.com/niravgill4/OpenSearch/releases).
-2. Extract and run `opensearch-browser.exe` (keep `WebView2Loader.dll` in the same folder).
+### Option 1: Prebuilt Windows Binary
+1. Download the Windows zip from [Releases](https://github.com/niravgill4/OpenSearch/releases/latest).
+2. Extract it and run the program inside.
+
+The code here can be newer than the latest release. Build from source to get everything described above.
 
 ### Option 2: Build from Source
 ```powershell
@@ -82,6 +89,11 @@ flowchart LR
 | `opensearch-ipc` | Framed IPC + Windows Job Object sandbox |
 | `opensearch-browser` | `egui` browser window, WebView2 tabs, internal pages (`examples/chrome.rs` and `examples/pages.rs` show them on their own) |
 | `opensearch-ai` | `SQ8` quantized vector index + hybrid RRF + extractive AI Overview |
+| `opensearch-assist` | Search by meaning, local models, page help, the assistant and add-ons |
+| `opensearch-docs` | PDF, Word and ZIM files, clean article view, page versions, topic packs |
+| `opensearch-guard` | Ad blocking, connection receipts, scam alerts and per-site rules |
+| `opensearch-identity` | Passwords, import, recovery, nearby transfer, sync, email aliases and proof of age |
+| `opensearch-gecko` | Masked windows, shown by an installed Firefox |
 | `opensearch-bench` | Fuzz & throughput audit suite |
 
 ---
@@ -101,6 +113,7 @@ npm run render
 ## Verification
 
 ```powershell
-cargo test --workspace --offline
+cargo test --workspace
 ```
-- **45 passed, 0 failed** across all workspace crates.
+
+Every change is also [checked on Windows and Linux](https://github.com/niravgill4/OpenSearch/actions/workflows/check.yml), and the real app is driven on Windows.

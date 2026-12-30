@@ -3,7 +3,7 @@ name = "opensearch-browser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Windows-sandboxed multi-tab browser with Google-style search UI and pure-Rust renderer"
+description = "The OpenSearch window: private tabs, the start page and search over your own library"
 
 [dependencies]
 opensearch-vault = { path = "../opensearch-vault" }
