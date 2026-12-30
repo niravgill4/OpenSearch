@@ -1,166 +1,87 @@
-import React from "react";
-import { AbsoluteFill } from "remotion";
-import { THEME } from "./theme";
+import React, { useEffect, useState } from "react";
+import { AbsoluteFill, Img, continueRender, delayRender } from "remotion";
+import logo from "../../assets/opensearch-logo.svg";
+import onest from "../../crates/opensearch-browser/assets/fonts/Onest-SemiBold.ttf";
 
-export const LogoSvg: React.FC<{ size?: number }> = ({ size = 512 }) => (
-  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width={size} height={size} fill="none">
-    <rect x="20" y="20" width="472" height="472" rx="112" fill="#090A0D" stroke="#222630" strokeWidth="4" />
-    <path
-      d="M 320.6 320.6 A 114 114 0 1 1 320.6 159.4"
-      stroke="#F8FAFC"
-      strokeWidth="34"
-      strokeLinecap="butt"
-    />
-    <path
-      d="M 338.7 183.0 A 114 114 0 0 1 338.7 297.0"
-      stroke="#52525B"
-      strokeWidth="34"
-      strokeLinecap="butt"
-    />
-    <path
-      d="M 312 312 L 392 392"
-      stroke="#F8FAFC"
-      strokeWidth="34"
-      strokeLinecap="butt"
-    />
-    <path d="M 240 192 L 288 240 L 240 288 L 192 240 Z" fill="#F8FAFC" />
-    <path d="M 240 218 L 262 240 L 240 262 L 218 240 Z" fill="#090A0D" />
-  </svg>
-);
+// The start page's tile colours, from crates/opensearch-browser/assets/ui/base.css.
+const PAGE = "#e9e6f0";
+const INK = "#17181c";
+const YELLOW = "#ffd43b";
+const CORAL = "#ff7a59";
+const GREEN = "#a8e6c1";
 
-export const LogoIcon: React.FC = () => (
-  <AbsoluteFill style={{ backgroundColor: "transparent", alignItems: "center", justifyContent: "center" }}>
-    <LogoSvg size={512} />
-  </AbsoluteFill>
-);
+export const LogoIcon: React.FC = () => <Img src={logo} width={512} height={512} />;
 
-export const SocialBanner: React.FC = () => (
-  <AbsoluteFill
+const Tile: React.FC<{ color: string; ink?: string; area: string; children: React.ReactNode }> = ({
+  color,
+  ink = INK,
+  area,
+  children,
+}) => (
+  <div
     style={{
-      backgroundColor: "#090A0D",
+      gridArea: area,
+      backgroundColor: color,
+      color: ink,
+      borderRadius: 40,
+      padding: 32,
       display: "flex",
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      padding: "0 80px",
-      gap: 56,
-      overflow: "hidden",
+      alignItems: "flex-end",
+      fontSize: 27,
+      lineHeight: 1.2,
+      letterSpacing: "-0.01em",
     }}
   >
-    {/* Left Editorial Brand Anchor */}
-    <div style={{ display: "flex", flexDirection: "column", gap: 22, maxWidth: 530 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-        <LogoSvg size={64} />
-        <span
-          style={{
-            fontFamily: THEME.fontMono,
-            fontSize: 13,
-            letterSpacing: "0.14em",
-            color: "#A1A1AA",
-            border: "1px solid rgba(255, 255, 255, 0.12)",
-            padding: "5px 12px",
-            borderRadius: 6,
-          }}
-        >
-          PUBLIC BETA · v0.1.0
-        </span>
-      </div>
+    {children}
+  </div>
+);
 
-      <div
-        style={{
-          fontFamily: THEME.fontSans,
-          fontSize: 70,
-          fontWeight: 800,
-          letterSpacing: "-0.045em",
-          lineHeight: 0.98,
-          color: "#FAFAFA",
-        }}
-      >
-        OpenSearch
-      </div>
+export const SocialBanner: React.FC = () => {
+  const [font] = useState(() => delayRender("Loading Onest"));
+  useEffect(() => {
+    new FontFace("Onest", `url(${onest})`, { weight: "600" }).load().then((face) => {
+      document.fonts.add(face);
+      continueRender(font);
+    });
+  }, [font]);
 
-      <div
-        style={{
-          fontFamily: THEME.fontSans,
-          fontSize: 24,
-          color: "#A1A1AA",
-          lineHeight: 1.44,
-          fontWeight: 400,
-        }}
-      >
-        Local encrypted search engine and Tor-isolated Rust browser. Zero telemetry.
-      </div>
-    </div>
-
-    {/* Right Authentic Product Surface Crop */}
-    <div
+  return (
+    <AbsoluteFill
       style={{
-        width: 500,
-        height: 416,
-        backgroundColor: "#111319",
-        border: "1px solid rgba(255, 255, 255, 0.09)",
-        borderRadius: 14,
-        boxShadow: "0 2px 6px rgba(0,0,0,0.4), 0 24px 48px -12px rgba(0,0,0,0.75)",
-        padding: 24,
-        display: "flex",
-        flexDirection: "column",
-        gap: 18,
+        backgroundColor: PAGE,
+        fontFamily: "Onest",
+        fontWeight: 600,
+        padding: 28,
+        display: "grid",
+        gap: 20,
+        gridTemplateColumns: "480px 1fr 1fr 1fr",
+        gridTemplateRows: "1fr 188px",
+        gridTemplateAreas: '"mark name name name" "mark tor vault local"',
       }}
     >
-      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-        <div style={{ display: "flex", gap: 7 }}>
-          <div style={{ width: 10, height: 10, borderRadius: "50%", backgroundColor: "#27272A" }} />
-          <div style={{ width: 10, height: 10, borderRadius: "50%", backgroundColor: "#27272A" }} />
-          <div style={{ width: 10, height: 10, borderRadius: "50%", backgroundColor: "#27272A" }} />
-        </div>
-        <div
-          style={{
-            flex: 1,
-            height: 34,
-            borderRadius: 999,
-            backgroundColor: "#090A0D",
-            border: "1px solid rgba(255,255,255,0.08)",
-            display: "flex",
-            alignItems: "center",
-            padding: "0 14px",
-            gap: 10,
-          }}
-        >
-          <div style={{ width: 7, height: 7, borderRadius: "50%", backgroundColor: "#34D399" }} />
-          <span style={{ fontFamily: THEME.fontMono, fontSize: 13, color: "#E4E4E7" }}>
-            opensearch://search?q=privacy
-          </span>
-        </div>
+      <div
+        style={{
+          gridArea: "mark",
+          backgroundColor: CORAL,
+          borderRadius: 40,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Img src={logo} width={500} height={500} />
       </div>
-
-      <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 4 }}>
-        {[
-          { host: "rust-lang.org", title: "Zero-Telemetry Search Architecture", time: "1.4 ms" },
-          { host: "torproject.org", title: "Per-Tab Isolated Arti Circuits", time: "Tor Ready" },
-          { host: "opensearch.vault", title: "OS-Cascade 64 KiB Encrypted Pages", time: "AES + XChaCha" },
-        ].map((item, idx) => (
-          <div
-            key={item.host}
-            style={{
-              padding: "14px 16px",
-              borderRadius: 10,
-              backgroundColor: idx === 0 ? "#161922" : "transparent",
-              border: idx === 0 ? "1px solid rgba(255,255,255,0.08)" : "1px solid rgba(255,255,255,0.04)",
-              display: "flex",
-              flexDirection: "column",
-              gap: 5,
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontFamily: THEME.fontMono, fontSize: 12, color: "#71717A" }}>{item.host}</span>
-              <span style={{ fontFamily: THEME.fontMono, fontSize: 11, color: "#A1A1AA" }}>{item.time}</span>
-            </div>
-            <div style={{ fontFamily: THEME.fontSans, fontSize: 16, fontWeight: 600, color: "#F4F4F5" }}>
-              {item.title}
-            </div>
+      <Tile color="#ffffff" area="name">
+        <div>
+          <div style={{ fontSize: 104, lineHeight: 1, letterSpacing: "-0.045em", marginLeft: -5 }}>OpenSearch</div>
+          <div style={{ marginTop: 22, fontSize: 30, lineHeight: 1.3, color: "#5d5b68" }}>
+            A private browser that searches your own library and the web.
           </div>
-        ))}
-      </div>
-    </div>
-  </AbsoluteFill>
-);
+        </div>
+      </Tile>
+      <Tile color={YELLOW} area="tor">Tor in any tab</Tile>
+      <Tile color={INK} ink="#ffffff" area="vault">Encrypted vault</Tile>
+      <Tile color={GREEN} area="local">No telemetry</Tile>
+    </AbsoluteFill>
+  );
+};

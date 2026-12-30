@@ -3,7 +3,7 @@ name = "opensearch-browser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Windows-sandboxed multi-tab browser with Google-style search UI and pure-Rust renderer"
+description = "The OpenSearch window: private tabs, the start page and search over your own library"
 
 [dependencies]
 opensearch-vault = { path = "../opensearch-vault" }
@@ -67,6 +67,10 @@ eframe = { workspace = true, features = ["x11"] }
 gtk = "0.19"
 # The version wry uses, whose types it hands out.
 webkit2gtk = "3"
+
+# Puts the logo on OpenSearch.exe.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 wat = "1"
