@@ -68,6 +68,10 @@ gtk = "0.19"
 # The version wry uses, whose types it hands out.
 webkit2gtk = "3"
 
+# Puts the logo on OpenSearch.exe.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [dev-dependencies]
 wat = "1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
