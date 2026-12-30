@@ -8,7 +8,7 @@
 
 [![Check](https://github.com/niravgill4/OpenSearch/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/niravgill4/OpenSearch/actions/workflows/check.yml)
 
-- **One search box for your library and the web.** Your library is searched on your computer. Turn web search off and nothing you type there leaves it.
+- **One search box for your library and the web.** Your library is searched on your computer. With web search turned off, your searches never leave it.
 - **An encrypted vault.** Your library, history, bookmarks, passwords and passkeys are saved only inside it. Until you create one, OpenSearch forgets them when it closes.
 - **Tor in any tab.** Tor is built in, and each Tor tab gets its own circuit.
 - **Ads and trackers blocked**, with a list of the connections each page made. Four protection levels run from Standard to Text only.
