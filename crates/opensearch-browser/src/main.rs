@@ -17,7 +17,7 @@ fn main() -> eframe::Result<()> {
             // The window draws its own buttons beside the tabs.
             .with_decorations(false)
             .with_icon(eframe::egui::IconData {
-                // assets/opensearch-logo.svg at 64 by 64, as plain pixels.
+                // assets/opensearch-logo-small.svg at 64 by 64, as plain pixels.
                 rgba: include_bytes!("../assets/icon-64.rgba").to_vec(),
                 width: 64,
                 height: 64,

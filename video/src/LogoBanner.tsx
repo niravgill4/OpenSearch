@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { AbsoluteFill, continueRender, delayRender } from "remotion";
+import { AbsoluteFill, Img, continueRender, delayRender } from "remotion";
+import logo from "../../assets/opensearch-logo.svg";
 import onest from "../../crates/opensearch-browser/assets/fonts/Onest-SemiBold.ttf";
 
 // The start page's tile colours, from crates/opensearch-browser/assets/ui/base.css.
@@ -9,24 +10,7 @@ const YELLOW = "#ffd43b";
 const CORAL = "#ff7a59";
 const GREEN = "#a8e6c1";
 
-// The same shape as assets/opensearch-logo.svg.
-const MARK =
-  "M256 80A176 176 0 0 1 432 256V388A44 44 0 0 1 388 432H256A176 176 0 0 1 256 80ZM256 152A104 104 0 1 0 256 360A104 104 0 1 0 256 152Z";
-
-const Mark: React.FC<{ size: number }> = ({ size }) => (
-  <svg viewBox="80 80 352 352" width={size} height={size}>
-    <path fill={INK} fillRule="evenodd" d={MARK} />
-  </svg>
-);
-
-export const LogoIcon: React.FC = () => (
-  <AbsoluteFill>
-    <svg viewBox="0 0 512 512" width={512} height={512}>
-      <rect width="512" height="512" rx="128" fill={YELLOW} />
-      <path fill={INK} fillRule="evenodd" d={MARK} />
-    </svg>
-  </AbsoluteFill>
-);
+export const LogoIcon: React.FC = () => <Img src={logo} width={512} height={512} />;
 
 const Tile: React.FC<{ color: string; ink?: string; area: string; children: React.ReactNode }> = ({
   color,
@@ -78,14 +62,14 @@ export const SocialBanner: React.FC = () => {
       <div
         style={{
           gridArea: "mark",
-          backgroundColor: YELLOW,
+          backgroundColor: CORAL,
           borderRadius: 40,
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
         }}
       >
-        <Mark size={320} />
+        <Img src={logo} width={500} height={500} />
       </div>
       <Tile color="#ffffff" area="name">
         <div>
@@ -95,7 +79,7 @@ export const SocialBanner: React.FC = () => {
           </div>
         </div>
       </Tile>
-      <Tile color={CORAL} area="tor">Tor in any tab</Tile>
+      <Tile color={YELLOW} area="tor">Tor in any tab</Tile>
       <Tile color={INK} ink="#ffffff" area="vault">Encrypted vault</Tile>
       <Tile color={GREEN} area="local">No telemetry</Tile>
     </AbsoluteFill>
